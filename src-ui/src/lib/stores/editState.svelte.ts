@@ -34,8 +34,15 @@ const EMPTY_ENTRY: TabEditEntry = {
 };
 
 let byDocId = $state<Record<string, TabEditEntry>>({});
+// Non-reactive active-session set: Svelte 5 teardown reads pre-transition `$state` via reverted_values.
+const activeEditDocs = new Set<string>();
 const draftStore = new Map<string, unknown>();
 const controllerStore = new Map<string, TabEditorController>();
+
+export function isTabActivelyEditing(docId: string | null | undefined): boolean {
+  if (!docId) return false;
+  return activeEditDocs.has(docId);
+}
 
 export function getTabEdit(docId: string | null | undefined): TabEditEntry {
   if (!docId) return EMPTY_ENTRY;
@@ -43,6 +50,7 @@ export function getTabEdit(docId: string | null | undefined): TabEditEntry {
 }
 
 export function setTabEditFromSession(session: EditSessionMeta): void {
+  activeEditDocs.add(session.docId);
   const prev = byDocId[session.docId] ?? EMPTY_ENTRY;
   byDocId = {
     ...byDocId,
@@ -59,6 +67,12 @@ export function setTabEditFromSession(session: EditSessionMeta): void {
 }
 
 export function patchTabEdit(docId: string, patch: Partial<TabEditEntry>): void {
+  if (!activeEditDocs.has(docId) && patch.editMode !== true) return;
+  if (patch.editMode === true) {
+    activeEditDocs.add(docId);
+  } else if (patch.editMode === false) {
+    activeEditDocs.delete(docId);
+  }
   const prev = byDocId[docId] ?? EMPTY_ENTRY;
   byDocId = {
     ...byDocId,
@@ -70,6 +84,7 @@ export function patchTabEdit(docId: string, patch: Partial<TabEditEntry>): void 
 }
 
 export function clearTabEdit(docId: string): void {
+  activeEditDocs.delete(docId);
   draftStore.delete(docId);
   controllerStore.delete(docId);
   if (!(docId in byDocId)) return;
@@ -79,6 +94,7 @@ export function clearTabEdit(docId: string): void {
 }
 
 export function registerTabEditorController(docId: string, ctrl: TabEditorController): void {
+  if (!activeEditDocs.has(docId)) return;
   controllerStore.set(docId, ctrl);
   patchTabEdit(docId, { hasEditor: true });
 }
@@ -88,11 +104,11 @@ export function unregisterTabEditorController(
   expectedCtrl?: TabEditorController,
 ): void {
   const current = controllerStore.get(docId);
-  if (expectedCtrl && current && current !== expectedCtrl) {
+  if (expectedCtrl && current !== expectedCtrl) {
     return;
   }
   controllerStore.delete(docId);
-  if (docId in byDocId) {
+  if (activeEditDocs.has(docId) && docId in byDocId) {
     patchTabEdit(docId, { hasEditor: false });
   }
 }

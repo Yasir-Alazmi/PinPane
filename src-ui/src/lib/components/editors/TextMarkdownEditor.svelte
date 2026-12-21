@@ -55,7 +55,7 @@
   } from '../../markdown/parser';
   import {
     getDraftSnapshot,
-    getTabEdit,
+    isTabActivelyEditing,
     patchTabEdit,
     registerTabEditorController,
     setDraftSnapshot,
@@ -488,12 +488,14 @@
     const docId = mountedDocId || tab.meta.id;
     draftTimer = setTimeout(() => {
       draftTimer = null;
+      if (!isTabActivelyEditing(docId)) return;
       void writeTextRecoveryDraft(docId, text).catch(() => undefined);
     }, 1500);
   }
 
   function syncDirtyAndTelemetry(text: string, cmState: EditorState) {
     const docId = mountedDocId || tab.meta.id;
+    if (!isTabActivelyEditing(docId)) return;
     const dirty = text !== savedBaselineContent || lineEnding !== savedLineEnding;
     const canUndo = undoDepth(cmState) > 0;
     const canRedo = redoDepth(cmState) > 0;
@@ -514,6 +516,7 @@
       lastSentCanRedo = canRedo;
       setEditDirty(docId, dirty, canUndo, canRedo)
         .then((session) => {
+          if (!isTabActivelyEditing(docId)) return;
           patchTabEdit(docId, { capabilities: session.capabilities });
         })
         .catch(() => undefined);
@@ -620,6 +623,7 @@
 
   async function applyLoadedPayload(payload: TextEditPayload) {
     const docId = mountedDocId || tab.meta.id;
+    if (!isTabActivelyEditing(docId)) return;
     const inMemoryDraft = editState?.isDirty ? getDraftSnapshot<string>(docId) : undefined;
     const initialContent = inMemoryDraft !== undefined ? inMemoryDraft : payload.content;
 
@@ -655,6 +659,7 @@
 
     loading = false;
     await tick();
+    if (!isTabActivelyEditing(docId)) return;
     mountEditor(initialContent);
     if (view) {
       syncDirtyAndTelemetry(initialContent, view.state);
@@ -663,6 +668,7 @@
   }
 
   async function loadDocument(encodingOverride: TextEncoding | null = null) {
+    const docId = mountedDocId || tab.meta.id;
     loading = true;
     loadErrorKind = 'none';
     loadErrorDetail = '';
@@ -670,6 +676,7 @@
       const payload = await readTextDocumentForEdit(tab.meta.id, encodingOverride);
       await applyLoadedPayload(payload);
     } catch (err) {
+      if (!isTabActivelyEditing(docId)) return;
       const msg = String(err);
       loading = false;
       if (msg.includes('INVALID_UTF8:')) {
@@ -1151,7 +1158,7 @@
     if (jsonCheckTimer) clearTimeout(jsonCheckTimer);
     const docId = mountedDocId || tab.meta.id;
     if (view) {
-      if (getTabEdit(docId).editMode) {
+      if (isTabActivelyEditing(docId)) {
         const currentText = view.state.doc.toString();
         const dirty = currentText !== savedBaselineContent || lineEnding !== savedLineEnding;
         setDraftSnapshot(docId, currentText);
