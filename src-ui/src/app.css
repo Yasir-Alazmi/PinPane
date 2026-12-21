@@ -1,0 +1,495 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  font-family: "IBM Plex Sans Arabic", "Segoe UI Variable", "Segoe UI", "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Light Theme: Warm-Neutral Desktop Paper & Mica */
+  --pin-viewport: #e7e7ec;
+  --pin-chrome: #f2f2f5;
+  --pin-canvas: #ffffff;
+  --pin-surface: #f7f7f9;
+  --pin-chrome-elevated: #ffffff;
+  --pin-card: #ffffff;
+
+  --pin-hover: rgb(0 0 0 / 0.055);
+  --pin-active: rgb(0 0 0 / 0.095);
+  --pin-control-bg: rgb(0 0 0 / 0.045);
+  --pin-control-hover: rgb(0 0 0 / 0.08);
+  --pin-segmented-bg: rgb(0 0 0 / 0.055);
+  --pin-segmented-active: #ffffff;
+  --pin-segmented-active-border: rgb(0 0 0 / 0.14);
+
+  --pin-border: rgb(0 0 0 / 0.11);
+  --pin-border-subtle: rgb(0 0 0 / 0.065);
+  --pin-border-strong: rgb(0 0 0 / 0.20);
+  --pin-inner-highlight: inset 0 1px 0 rgb(255 255 255 / 0.85);
+
+  --pin-text: #18181b;
+  --pin-text-muted: #52525b;
+  --pin-text-subtle: #6e6e78;
+  --pin-text-disabled: #a1a1aa;
+
+  --pin-accent: #059669;
+  --pin-accent-hover: #047857;
+  --pin-accent-soft: rgb(5 150 105 / 0.10);
+  --pin-accent-border: rgb(5 150 105 / 0.30);
+  --pin-accent-text: #047857;
+  --pin-accent-contrast: #ffffff;
+
+  --pin-amber: #d97706;
+  --pin-amber-soft: rgb(217 119 6 / 0.12);
+  --pin-amber-border: rgb(217 119 6 / 0.35);
+  --pin-amber-contrast: #ffffff;
+
+  --pin-danger: #dc2626;
+  --pin-danger-soft: rgb(220 38 38 / 0.10);
+  --pin-danger-hover: #b91c1c;
+
+  --pin-scrim: rgb(24 24 27 / 0.36);
+  --pin-scrollbar-track: transparent;
+  --pin-scrollbar-thumb: rgb(0 0 0 / 0.18);
+  --pin-scrollbar-thumb-hover: rgb(0 0 0 / 0.30);
+  --pin-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.08);
+  --pin-page-shadow: 0 2px 12px -2px rgb(0 0 0 / 0.10), 0 0 0 1px rgb(0 0 0 / 0.07);
+}
+
+:root.dark,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Dark Theme: Neutral Obsidian-Graphite Ladder (VS Code Dark Modern + Fluent 2) */
+  --pin-viewport: #141416;
+  --pin-chrome: #1b1b1e;
+  --pin-canvas: #202024;
+  --pin-surface: #27272b;
+  --pin-chrome-elevated: #2c2c31;
+  --pin-card: #2c2c31;
+
+  --pin-hover: rgb(255 255 255 / 0.065);
+  --pin-active: rgb(255 255 255 / 0.11);
+  --pin-control-bg: rgb(255 255 255 / 0.055);
+  --pin-control-hover: rgb(255 255 255 / 0.095);
+  --pin-segmented-bg: rgb(0 0 0 / 0.28);
+  --pin-segmented-active: #34343b;
+  --pin-segmented-active-border: rgb(255 255 255 / 0.18);
+
+  --pin-border: rgb(255 255 255 / 0.10);
+  --pin-border-subtle: rgb(255 255 255 / 0.06);
+  --pin-border-strong: rgb(255 255 255 / 0.18);
+  --pin-inner-highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
+
+  --pin-text: #ededf0;
+  --pin-text-muted: #a1a1aa;
+  --pin-text-subtle: #91919c;
+  --pin-text-disabled: #5c5c66;
+
+  --pin-accent: #10b981;
+  --pin-accent-hover: #0fa371;
+  --pin-accent-soft: rgb(16 185 129 / 0.13);
+  --pin-accent-border: rgb(16 185 129 / 0.34);
+  --pin-accent-text: #34d399;
+  --pin-accent-contrast: #032217;
+
+  --pin-amber: #f59e0b;
+  --pin-amber-soft: rgb(245 158 11 / 0.14);
+  --pin-amber-border: rgb(245 158 11 / 0.38);
+  --pin-amber-contrast: #181409;
+
+  --pin-danger: #fb7185;
+  --pin-danger-soft: rgb(244 63 94 / 0.15);
+  --pin-danger-hover: #e11d48;
+
+  --pin-scrim: rgb(0 0 0 / 0.58);
+  --pin-scrollbar-track: transparent;
+  --pin-scrollbar-thumb: rgb(255 255 255 / 0.16);
+  --pin-scrollbar-thumb-hover: rgb(255 255 255 / 0.28);
+  --pin-shadow: 0 14px 36px -8px rgb(0 0 0 / 0.62), 0 0 0 1px rgb(255 255 255 / 0.09);
+  --pin-page-shadow: 0 4px 20px -2px rgb(0 0 0 / 0.48), 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
+:root.light,
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--pin-canvas);
+  color: var(--pin-text);
+  line-height: 1.5;
+  accent-color: var(--pin-accent);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono-data {
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom themed scrollbars (no transition on scrollbar-color per WebKit guidelines) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--pin-scrollbar-thumb) var(--pin-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--pin-scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--pin-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--pin-scrollbar-thumb-hover);
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Accessible focus rings */
+:where(button, input, select, textarea, a, [tabindex], summary):focus-visible {
+  outline: 2px solid var(--pin-accent);
+  outline-offset: 2px;
+}
+
+/* Native top-layer modal containment & smooth entry/exit */
+dialog {
+  color: var(--pin-text);
+  background: transparent;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.16s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog {
+    transform: translateY(4px) scale(0.985);
+  }
+}
+
+dialog[open] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open] {
+      transform: translateY(4px) scale(0.985);
+    }
+  }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: transparent;
+  backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog[open]::backdrop {
+  background: var(--pin-scrim);
+  backdrop-filter: blur(4px);
+}
+
+@starting-style {
+  dialog[open]::backdrop {
+    background: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* Accessible visually-hidden utility */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Desktop Component Primitives */
+@layer components {
+  .pin-btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    color: var(--pin-text-muted);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .pin-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: var(--pin-hover);
+    color: var(--pin-text);
+  }
+
+  .pin-btn-ghost:active:not(:disabled):not([aria-disabled="true"]) {
+    background-color: var(--pin-active);
+  }
+
+  .pin-btn-ghost:disabled,
+  .pin-btn-ghost[aria-disabled="true"] {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .pin-btn-surface {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid var(--pin-border-subtle);
+    background-color: var(--pin-control-bg);
+    color: var(--pin-text);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .pin-btn-surface:hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: var(--pin-control-hover);
+    border-color: var(--pin-border);
+  }
+
+  .pin-btn-active {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: 1px solid var(--pin-accent-border);
+    background-color: var(--pin-accent-soft);
+    color: var(--pin-accent-text);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .pin-btn-active:hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: rgb(16 185 129 / 0.18);
+  }
+
+  .pin-segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background-color: var(--pin-segmented-bg);
+    border: 1px solid var(--pin-border-subtle);
+  }
+
+  .pin-segmented-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    color: var(--pin-text-muted);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .pin-segmented-item:hover:not(:disabled):not(.is-active):not([aria-pressed="true"]):not([aria-selected="true"]) {
+    color: var(--pin-text);
+    background-color: var(--pin-hover);
+  }
+
+  .pin-segmented-item.is-active,
+  .pin-segmented-item[aria-pressed="true"],
+  .pin-segmented-item[aria-selected="true"] {
+    background-color: var(--pin-segmented-active);
+    color: var(--pin-text);
+    font-weight: 600;
+    border-color: var(--pin-segmented-active-border);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.24), var(--pin-inner-highlight);
+  }
+
+  .pin-popover {
+    background-color: var(--pin-chrome-elevated);
+    border: 1px solid var(--pin-border);
+    box-shadow: var(--pin-shadow);
+    color: var(--pin-text);
+    border-radius: 10px;
+  }
+
+  .pin-card-group {
+    border-radius: 12px;
+    border: 1px solid var(--pin-border-subtle);
+    background-color: var(--pin-surface);
+  }
+
+  .pin-card-group > :not(:last-child) {
+    border-bottom: 1px solid var(--pin-border-subtle);
+  }
+
+  .pin-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 4px;
+    border-radius: 9999px;
+    background-color: var(--pin-control-hover);
+    border: 1px solid var(--pin-border-subtle);
+    outline: none;
+    cursor: pointer;
+  }
+
+  .pin-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background-color: var(--pin-accent);
+    border: 2px solid var(--pin-canvas);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+    cursor: pointer;
+    transition: transform 100ms ease, background-color 100ms ease;
+  }
+
+  .pin-slider:hover:not(:disabled)::-webkit-slider-thumb {
+    transform: scale(1.1);
+    background-color: var(--pin-accent-hover);
+  }
+
+  .pin-slider::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background-color: var(--pin-accent);
+    border: 2px solid var(--pin-canvas);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+    cursor: pointer;
+  }
+
+  .pin-slider:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .pin-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 36px;
+    height: 20px;
+    padding: 0;
+    border-radius: 9999px;
+    border: 1px solid var(--pin-border-strong);
+    background-color: var(--pin-control-bg);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .pin-switch[aria-checked="true"] {
+    background-color: var(--pin-accent);
+    border-color: var(--pin-accent);
+  }
+
+  .pin-switch-thumb {
+    position: absolute;
+    top: 2px;
+    inset-inline-start: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background-color: var(--pin-text-muted);
+    transition: inset-inline-start 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  }
+
+  .pin-switch[aria-checked="true"] .pin-switch-thumb {
+    inset-inline-start: 18px;
+    background-color: var(--pin-accent-contrast);
+  }
+}
+
+/* Neutral transparency checkerboards strictly for framed image canvases */
+.pin-checkerboard-dark {
+  background-color: #1c1c20;
+  background-image:
+    linear-gradient(45deg, #27272c 25%, transparent 25%),
+    linear-gradient(-45deg, #27272c 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #27272c 75%),
+    linear-gradient(-45deg, transparent 75%, #27272c 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+
+.pin-checkerboard-light {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #e7e7ec 25%, transparent 25%),
+    linear-gradient(-45deg, #e7e7ec 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e7e7ec 75%),
+    linear-gradient(-45deg, transparent 75%, #e7e7ec 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+
+@media (forced-colors: active) {
+  button,
+  [role="toolbar"],
+  dialog {
+    border: 1px solid ButtonText;
+  }
+  :where(button, input, select, a, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

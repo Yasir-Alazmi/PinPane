@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+  # Transitive-only via office2pdf -> typst-library -> hayagriva -> citationberg 0.7.0
+  # (latest crates.io release; pins quick-xml ^0.38). PinPane does not load untrusted CSL XML files.
+  "RUSTSEC-2026-0195",
+  "RUSTSEC-2026-0194",
+]

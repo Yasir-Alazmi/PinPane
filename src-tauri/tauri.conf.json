@@ -1,0 +1,100 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PinPane",
+  "version": "0.2.0",
+  "identifier": "io.pinpane.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm --dir ../src-ui dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm --dir ../src-ui build",
+    "frontendDist": "../src-ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "PinPane",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 360,
+        "minHeight": 280,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' http://pinpane.localhost pinpane: blob: data:; connect-src 'self' ipc: http://ipc.localhost http://pinpane.localhost pinpane:; style-src 'self' 'unsafe-inline'; object-src 'none';"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/*"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "name": "PDF Document",
+        "mimeType": "application/pdf"
+      },
+      {
+        "ext": ["pptx", "ppt"],
+        "name": "PowerPoint Presentation",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      },
+      {
+        "ext": ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"],
+        "name": "Spreadsheet",
+        "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      },
+      {
+        "ext": ["docx", "doc"],
+        "name": "Word Document",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      },
+      {
+        "ext": ["md", "markdown"],
+        "name": "Markdown Document",
+        "mimeType": "text/markdown"
+      },
+      {
+        "ext": ["txt", "json", "toml", "yaml", "yml", "log", "ini", "conf"],
+        "name": "Text Document",
+        "mimeType": "text/plain"
+      },
+      {
+        "ext": ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+        "name": "Image",
+        "mimeType": "image/png"
+      }
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyQjgzNzM2N0U1NEQwRTgKUldUbzBGUitOamU0SWgwc2ZuTG1ycEZnQVlsOTBSN2NzRFVsNW1aL0lWTnZXQy9ibXpIV1RZamEK",
+      "endpoints": [
+        "https://github.com/Yasir-Alazmi/PinPane/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

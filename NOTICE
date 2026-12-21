@@ -1,0 +1,28 @@
+PinPane
+Copyright (c) 2026 PinPane Contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3 only
+(`AGPL-3.0-only`), as published by the Free Software Foundation. See the root
+`LICENSE` file for the full verbatim license text.
+
+Trademark Notice:
+The "PinPane" name, logo, application icons (`src-tauri/icons/`), and
+"Official PinPane Build" designation are NOT granted under the AGPL-3.0
+license. See `TRADEMARK.md` for trademark and rebranding rules.
+
+Third-Party Dependencies Notice:
+- Rust workspace dependencies include crates licensed under:
+  - Apache-2.0 (`office2pdf`)
+  - MIT (`calamine`, `lopdf`, `umya-spreadsheet`)
+  - MIT OR Apache-2.0 (`tauri`, `pdfium-render`, `office_oxide`, `windows`,
+    and other ecosystem crates)
+  - MPL-2.0 (file-level weak copyleft transitive crates: `cssparser`,
+    `cssparser-macros`, `dtoa-short`, `option-ext`, `selectors`)
+- Frontend npm dependencies include packages licensed under:
+  - MIT (`@codemirror/*`, `@lezer/highlight`, `svelte`, `tailwindcss`)
+  - Apache-2.0 OR MIT (`@tauri-apps/api`, `@tauri-apps/plugin-dialog`,
+    `@tauri-apps/cli`)
+- PDFium binary distributions (`pdfium.dll` / `libpdfium.dylib` / `libpdfium.so`)
+  are distributed under the BSD-style / Apache-2.0 terms of PDFium and its
+  bundled third-party open-source components (non-V8 build; JavaScript disabled).

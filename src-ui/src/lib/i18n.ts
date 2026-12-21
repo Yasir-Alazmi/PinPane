@@ -1,0 +1,1051 @@
+import type { LanguageMode, OpenFilterCategory, WindowPreset } from './types';
+
+export type ResolvedLocale = 'ar' | 'en';
+
+export function resolveLocale(mode: LanguageMode): ResolvedLocale {
+  if (mode === 'ar' || mode === 'en') {
+    return mode;
+  }
+  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('ar')) {
+    return 'ar';
+  }
+  return 'en';
+}
+
+export interface UiStrings {
+  appName: string;
+  tagline: string;
+  welcomeSubtitle: string;
+  openFile: string;
+  openFileShort: string;
+  openSettings: string;
+  closeTab: string;
+  closeOtherTabs: string;
+  closeTabsToRight: string;
+  dropCueTitle: string;
+  dropCueSubtitle: string;
+  dropOverlayTitle: string;
+  supportedSummary: string;
+  recentFiles: string;
+  clearRecent: string;
+
+  // Titlebar & window controls
+  search: string;
+  searchPlaceholder: string;
+  searchNoResults: string;
+  searchSearching: string;
+  searchPrevMatch: string;
+  searchNextMatch: string;
+  searchMatchOf: (current: number, total: number) => string;
+  close: string;
+  minimize: string;
+  maximize: string;
+  restore: string;
+  fullscreen: string;
+  exitFullscreen: string;
+  alwaysOnTop: string;
+  alwaysOnTopShort: string;
+  pinned: string;
+  pin: string;
+  noActivate: string;
+  noActivateHint: string;
+  ghostMode: string;
+  ghost: string;
+  opacity: string;
+  overlayPopoverTitle: string;
+  windowPresets: string;
+  moreActions: string;
+  languageSwitch: string;
+  languageSwitchShort: string;
+  languageChip: string;
+  windowControlsLabel: string;
+  revealChrome: string;
+  ghostBanner: string;
+  disableGhost: string;
+
+  presets: Record<WindowPreset, { label: string; hint: string }>;
+
+  // Status Bar
+  readyStatus: string;
+  pageOfTotal: (current: number, total: number) => string;
+  gridDims: (rows: number, cols: number) => string;
+  autoRtlShort: string;
+  autoLtrShort: string;
+
+  // PDF & Document Viewport
+  pdfToolbarLabel: string;
+  thumbnails: string;
+  viewContinuous: string;
+  viewSingle: string;
+  viewGrid: string;
+  prevPage: string;
+  nextPage: string;
+  pageJumpLabel: string;
+  pageLabel: (page: number) => string;
+  fitWidth: string;
+  fitPage: string;
+  zoomOut: string;
+  zoomIn: string;
+  zoomPresetsLabel: string;
+  rotate90: string;
+  handPan: string;
+  paperModeNormal: string;
+  paperModeSepia: string;
+  paperModeNight: string;
+  retry: string;
+  frameLoadError: string;
+  matchBadge: string;
+
+  // Sheet Grid
+  sheetTabsLabel: string;
+  rowsCount: (n: number) => string;
+  colsCount: (n: number) => string;
+  freezeTopRow: string;
+  denseRows: string;
+  comfortableRows: string;
+  autoRtl: string;
+  copyMarkdown: string;
+  copyCsv: string;
+  copyCell: string;
+  copiedMarkdown: string;
+  copiedCsv: string;
+  copiedCell: string;
+  copiedSelection: string;
+  loadingSheet: string;
+  selectedCell: string;
+  emptySelection: string;
+  rangeStats: (count: number, sum: string, avg: string) => string;
+
+  // Markdown Viewer
+  loadingDocument: string;
+  fontSize: string;
+  decreaseFont: string;
+  increaseFont: string;
+  readingMeasure: string;
+  fullWidth: string;
+  renderedView: string;
+  rawSourceView: string;
+  dirAuto: string;
+  dirRtl: string;
+  dirLtr: string;
+  linesCount: (n: number) => string;
+  wordsCount: (n: number) => string;
+  copyCode: string;
+  copiedCode: string;
+  copyAllMarkdown: string;
+  copiedAllMarkdown: string;
+  legacyOfficeNotice: string;
+  blockedRemoteImage: (alt: string) => string;
+
+  // Image Viewer
+  fitImage: string;
+  actualSize: string;
+  resetView: string;
+  flipHorizontal: string;
+  flipVertical: string;
+  bgCheckerDark: string;
+  bgCheckerLight: string;
+  bgSolid: string;
+
+  // Settings Modal
+  settingsTitle: string;
+  tabAppearance: string;
+  tabWindow: string;
+  tabViewers: string;
+  tabShortcuts: string;
+  tabStorageUpdates: string;
+
+  themeLabel: string;
+  themeDark: string;
+  themeLight: string;
+  themeSystem: string;
+  languageLabel: string;
+  languageAr: string;
+  languageEn: string;
+  languageAuto: string;
+  defaultPresetLabel: string;
+  defaultAlwaysOnTopLabel: string;
+  defaultAlwaysOnTopDesc: string;
+  defaultNoActivateLabel: string;
+  defaultNoActivateDesc: string;
+  defaultOpacityLabel: string;
+  autoHideChromeLabel: string;
+  autoHideChromeDesc: string;
+  rememberBoundsLabel: string;
+  rememberBoundsDesc: string;
+
+  sectionPdf: string;
+  sectionSheetsMarkdown: string;
+  sectionOffice: string;
+  pdfViewModeLabel: string;
+  pdfZoomModeLabel: string;
+  pdfZoomModeCustom: string;
+  pdfDefaultZoomLabel: string;
+  pdfShowThumbnailsLabel: string;
+  pdfShowThumbnailsDesc: string;
+  officeHiddenSlidesLabel: string;
+  officeHiddenSlidesDesc: string;
+  officeXlsxScriptLabel: string;
+  officeXlsxScriptLatin: string;
+  officeXlsxScriptHangul: string;
+
+  sheetAutoRtlLabel: string;
+  sheetAutoRtlDesc: string;
+  sheetDenseRowsLabel: string;
+  sheetDenseRowsDesc: string;
+  markdownFontSizeLabel: string;
+  markdownSamplePreview: string;
+
+  shortcutsGlobalTitle: string;
+  shortcutsWorkspaceTitle: string;
+  globalShortcutItems: Array<{ keys: string; desc: string }>;
+  workspaceShortcutItems: Array<{ keys: string; desc: string }>;
+
+  storageTitle: string;
+  officeCacheDesc: string;
+  clearOfficeCache: string;
+  clearingCache: string;
+  cacheClearedMsg: (mb: string) => string;
+  resetAllSettings: string;
+  confirmReset: string;
+  cancel: string;
+
+  // Auto-Updater
+  updatesTitle: string;
+  currentVersionLabel: string;
+  autoCheckUpdatesLabel: string;
+  autoCheckUpdatesDesc: string;
+  privateTokenDisclosure: string;
+  privateTokenDesc: string;
+  privateTokenPlaceholder: string;
+  saveToken: string;
+  clearToken: string;
+  checkUpdatesNow: string;
+  checkingUpdates: string;
+  updateNow: string;
+  installingUpdate: string;
+  updateDownloadingPct: (pct: number) => string;
+  updateAvailableTitle: (version: string) => string;
+  updateUpToDate: string;
+  updateNoReleases: string;
+  updateAuthRequired: string;
+  updateErrorPrefix: string;
+  updateAuthSource: (source: string) => string;
+  updateBannerReady: (version: string) => string;
+  dismiss: string;
+
+  // Session Restore & Opt-in Edit Mode (Phase 0)
+  readModeLabel: string;
+  editModeLabel: string;
+  editModeTooltip: string;
+  switchToEditMode: string;
+  returnToReadMode: string;
+  exitEditMode: string;
+  editToggleFromStatusHint: string;
+  editBadge: string;
+  unsavedBadge: string;
+  unsavedChanges: string;
+  focusEditChip: string;
+  saveChanges: string;
+  saveAsCopy: string;
+  saveAndSwitch: string;
+  discardChanges: string;
+  keepEditing: string;
+  undoLabel: string;
+  redoLabel: string;
+  editModeReadyNotice: (format: string) => string;
+  openFilters: Record<OpenFilterCategory, string>;
+  unsavedTitleSingle: (title: string) => string;
+  unsavedTitleMulti: (count: number) => string;
+  unsavedSubtitle: string;
+  saveSelected: string;
+  dontSave: string;
+  restoreSessionLabel: string;
+  restoreSessionDesc: string;
+  clearSavedSession: string;
+  sessionClearedMsg: string;
+  sectionEditSafety: string;
+  editCreateBackupLabel: string;
+  editCreateBackupDesc: string;
+  editBackupPolicyLabel: string;
+  editBackupPolicyDesc: string;
+  editBackupPolicyOnce: string;
+  editBackupPolicyEvery: string;
+  editConfirmDiscardLabel: string;
+  editConfirmDiscardDesc: string;
+  editSaveModeLabel: string;
+  editSaveModeDesc: string;
+  editSaveModeSafeCopy: string;
+  editSaveModeDirect: string;
+  missingFileNotice: (path: string) => string;
+
+  // Phase 1: Markdown & Text Editor
+  savingLabel: string;
+  workingCopyBadge: string;
+  workingCopyEditingHint: (format: string) => string;
+  splitView: string;
+  sourceView: string;
+  previewView: string;
+  wordWrapLabel: string;
+  formatJsonLabel: string;
+  minifyJsonLabel: string;
+  jsonValidBadge: string;
+  jsonInvalidBadge: string;
+  jumpToErrorLabel: string;
+  fmtHeading: string;
+  fmtBold: string;
+  fmtItalic: string;
+  fmtStrike: string;
+  fmtInlineCode: string;
+  fmtCodeBlock: string;
+  fmtLink: string;
+  fmtUl: string;
+  fmtOl: string;
+  fmtTask: string;
+  fmtQuote: string;
+  fmtTable: string;
+  saveDialogTitle: string;
+  saveDialogWorkingCopyNote: string;
+  saveReplaceOriginal: string;
+  saveReplaceOriginalDesc: string;
+  saveAsNewFile: string;
+  saveAsNewFileDesc: string;
+  saveExportFormat: string;
+  saveExportFormatDesc: string;
+  saveReadOnlyWarning: string;
+  saveDirectModeHint: string;
+  exportFormatSelectLabel: string;
+  recoveryDraftNotice: string;
+  restoreDraftBtn: string;
+  discardDraftBtn: string;
+  externalConflictNotice: string;
+  reloadFromDiskBtn: string;
+  overwriteDiskBtn: string;
+  saveAsCopyBtn: string;
+  externalAutoReloadToast: string;
+  savedToast: string;
+  exportedToast: string;
+  invalidUtf8Notice: string;
+  openAsWindows1256Btn: string;
+  encodingLossNotice: string;
+  saveAsUtf8Btn: string;
+  fileTooLargeEditNotice: string;
+  binaryFileEditNotice: string;
+  fileLockedNotice: string;
+}
+
+const AR: UiStrings = {
+  appName: 'PinPane',
+  tagline: 'عارض المستندات والمرجع العائم',
+  welcomeSubtitle: 'اسحب أي ملف هنا لتثبيته فوق نوافذك، أو اختر ملفاً للفتح الفوري.',
+  openFile: 'فتح مستند',
+  openFileShort: 'فتح',
+  openSettings: 'الإعدادات',
+  closeTab: 'إغلاق التبويب',
+  closeOtherTabs: 'إغلاق التبويبات الأخرى',
+  closeTabsToRight: 'إغلاق التبويبات التالية',
+  dropCueTitle: 'أفلت الملفات هنا للعرض',
+  dropCueSubtitle: 'سحب وإفلات متعدد أو تصفح من الجهاز',
+  dropOverlayTitle: 'أفلت لفتح المستند',
+  supportedSummary: 'PDF · Word · PowerPoint · Excel · CSV · Markdown · الصور',
+  recentFiles: 'الملفات الأخيرة',
+  clearRecent: 'مسح',
+
+  search: 'بحث',
+  searchPlaceholder: 'ابحث في المستند أو الجدول أو النص...',
+  searchNoResults: '0 نتائج',
+  searchSearching: 'جاري البحث...',
+  searchPrevMatch: 'النتيجة السابقة',
+  searchNextMatch: 'النتيجة التالية',
+  searchMatchOf: (current, total) => `${current} / ${total}`,
+  close: 'إغلاق',
+  minimize: 'تصغير',
+  maximize: 'تكبير',
+  restore: 'استعادة',
+  fullscreen: 'ملء الشاشة (F11)',
+  exitFullscreen: 'خروج من ملء الشاشة (Esc)',
+  alwaysOnTop: 'تثبيت فوق النوافذ (Alt+Shift+T)',
+  alwaysOnTopShort: 'تثبيت فوق النوافذ',
+  pinned: 'مثبّت',
+  pin: 'تثبيت',
+  noActivate: 'عدم سرقة التركيز',
+  noActivateHint: 'منع سرقة تركيز الكتابة من التطبيقات الخلفية',
+  ghostMode: 'وضع الشبح — تمرير النقرات (Alt+Shift+G)',
+  ghost: 'شبح',
+  opacity: 'الشفافية',
+  overlayPopoverTitle: 'الطفو والشفافية',
+  windowPresets: 'أحجام وتخطيط النافذة',
+  moreActions: 'خيارات إضافية',
+  languageSwitch: 'تبديل اللغة والاتجاه',
+  languageSwitchShort: 'EN',
+  languageChip: 'AR · RTL',
+  windowControlsLabel: 'أزرار النافذة',
+  revealChrome: 'إظهار الشريط العلوي',
+  ghostBanner: 'وضع الشبح مفعّل — النقرات تمرّ للنوافذ الخلفية (Alt+Shift+G للإلغاء)',
+  disableGhost: 'إلغاء الشبح',
+
+  presets: {
+    compact: { label: 'بطاقة عائمة', hint: '420×560' },
+    sideRight: { label: 'نصف الشاشة يمين', hint: '50% يمين' },
+    sideLeft: { label: 'نصف الشاشة يسار', hint: '50% يسار' },
+    standard: { label: 'نافذة قياسية', hint: '1120×760' },
+    maximized: { label: 'مكبّرة', hint: 'ملء الشاشة' },
+    fullscreen: { label: 'ملء الشاشة', hint: 'F11' },
+  },
+
+  readyStatus: 'جاهز',
+  pageOfTotal: (current, total) => `صفحة ${current}/${total}`,
+  gridDims: (rows, cols) => `${rows.toLocaleString('en-US')}×${cols.toLocaleString('en-US')}`,
+  autoRtlShort: 'تلقائي RTL',
+  autoLtrShort: 'تلقائي LTR',
+
+  pdfToolbarLabel: 'أدوات عرض المستند',
+  thumbnails: 'المصغّرات',
+  viewContinuous: 'متصل',
+  viewSingle: 'صفحة',
+  viewGrid: 'شبكة',
+  prevPage: 'الصفحة السابقة',
+  nextPage: 'الصفحة التالية',
+  pageJumpLabel: 'رقم الصفحة',
+  pageLabel: (page) => `صفحة ${page}`,
+  fitWidth: 'ملاءمة العرض',
+  fitPage: 'ملاءمة الصفحة',
+  zoomOut: 'تصغير',
+  zoomIn: 'تكبير',
+  zoomPresetsLabel: 'خيارات التكبير والملاءمة',
+  rotate90: 'تدوير 90°',
+  handPan: 'سحب الصفحة باليد (Space + سحب)',
+  paperModeNormal: 'لون الورق: عادي',
+  paperModeSepia: 'لون الورق: دافئ مريح للعين',
+  paperModeNight: 'لون الورق: ليلي داكن',
+  retry: 'إعادة المحاولة',
+  frameLoadError: 'تعذّر تحميل إطار الصفحة. تأكد من توفر مكتبة PDFium وسلامة الملف.',
+  matchBadge: 'تطابق',
+
+  sheetTabsLabel: 'أوراق العمل',
+  rowsCount: (n) => `${n.toLocaleString('en-US')} صف`,
+  colsCount: (n) => `${n.toLocaleString('en-US')} عمود`,
+  freezeTopRow: 'تثبيت الصف 1',
+  denseRows: 'مضغوط',
+  comfortableRows: 'مريح',
+  autoRtl: 'RTL',
+  copyMarkdown: 'نسخ MD',
+  copyCsv: 'نسخ CSV',
+  copyCell: 'نسخ',
+  copiedMarkdown: 'تم نسخ MD',
+  copiedCsv: 'تم نسخ CSV',
+  copiedCell: 'تم نسخ الخلية',
+  copiedSelection: 'تم نسخ التحديد',
+  loadingSheet: 'جاري تحميل الجدول...',
+  selectedCell: 'الخلية',
+  emptySelection: 'انقر أو اسحب الخلايا للمعاينة · Ctrl+C للنسخ',
+  rangeStats: (count, sum, avg) => `العدد ${count} · المجموع ${sum} · المتوسط ${avg}`,
+
+  loadingDocument: 'جاري قراءة المستند...',
+  fontSize: 'حجم الخط',
+  decreaseFont: 'تصغير الخط',
+  increaseFont: 'تكبير الخط',
+  readingMeasure: '72ch',
+  fullWidth: 'كامل',
+  renderedView: 'منسّق',
+  rawSourceView: 'المصدر',
+  dirAuto: 'تلقائي',
+  dirRtl: 'RTL',
+  dirLtr: 'LTR',
+  linesCount: (n) => `${n.toLocaleString('en-US')} سطر`,
+  wordsCount: (n) => `${n.toLocaleString('en-US')} كلمة`,
+  copyCode: 'نسخ',
+  copiedCode: 'تم النسخ',
+  copyAllMarkdown: 'نسخ النص',
+  copiedAllMarkdown: 'تم النسخ',
+  legacyOfficeNotice: 'ملف Office ثنائي قديم (.doc/.ppt) — يُعرض النص المستخرج فقط.',
+  blockedRemoteImage: (alt) => `تم حظر صورة خارجية التزاماً بوضع الأمان المحلي (${alt || 'صورة'})`,
+
+  fitImage: 'ملاءمة',
+  actualSize: '100%',
+  resetView: 'إعادة ضبط',
+  flipHorizontal: 'قلب أفقي',
+  flipVertical: 'قلب عمودي',
+  bgCheckerDark: 'خلفية: مربعات داكنة',
+  bgCheckerLight: 'خلفية: مربعات فاتحة',
+  bgSolid: 'خلفية: صلبة',
+
+  settingsTitle: 'الإعدادات',
+  tabAppearance: 'المظهر',
+  tabWindow: 'النافذة والطفو',
+  tabViewers: 'عارضات المستندات',
+  tabShortcuts: 'الاختصارات',
+  tabStorageUpdates: 'التخزين والتحديثات',
+
+  themeLabel: 'السمة',
+  themeDark: 'داكن',
+  themeLight: 'فاتح',
+  themeSystem: 'النظام',
+  languageLabel: 'اللغة والاتجاه',
+  languageAr: 'العربية',
+  languageEn: 'English',
+  languageAuto: 'النظام',
+  defaultPresetLabel: 'حجم النافذة عند التشغيل',
+  defaultAlwaysOnTopLabel: 'التثبيت فوق النوافذ افتراضياً',
+  defaultAlwaysOnTopDesc: 'إبقاء PinPane عائماً فوق التطبيقات الأخرى عند التشغيل',
+  defaultNoActivateLabel: 'منع سرقة التركيز (No-Activate) افتراضياً',
+  defaultNoActivateDesc: 'النقر والتمرير دون سحب مؤشر الكتابة من المحرر أو المتصفح',
+  defaultOpacityLabel: 'الشفافية الافتراضية',
+  autoHideChromeLabel: 'إخفاء الشريط العلوي تلقائياً',
+  autoHideChromeDesc: 'تلاشي الشريط عند مغادرة المؤشر وإظهاره عند الاقتراب من الأعلى',
+  rememberBoundsLabel: 'تذكّر موضع وحجم النافذة',
+  rememberBoundsDesc: 'حفظ الأبعاد بين الجلسات مع الحماية من الشاشات المنفصلة',
+
+  sectionPdf: 'PDF والمستندات المحوّلة',
+  sectionSheetsMarkdown: 'الجداول وMarkdown',
+  sectionOffice: 'تحويل ملفات Office',
+  pdfViewModeLabel: 'نمط عرض الصفحات',
+  pdfZoomModeLabel: 'نمط التكبير الافتراضي',
+  pdfZoomModeCustom: 'مخصص',
+  pdfDefaultZoomLabel: 'نسبة التكبير المخصصة',
+  pdfShowThumbnailsLabel: 'إظهار شريط المصغّرات تلقائياً',
+  pdfShowThumbnailsDesc: 'يعرض فهرس الصفحات جانبياً عند عرض نافذة ≥ 640px',
+  officeHiddenSlidesLabel: 'تضمين شرائح PowerPoint المخفية',
+  officeHiddenSlidesDesc: 'تحويل الشرائح المخفية عند فتح عروض PPTX',
+  officeXlsxScriptLabel: 'خط واجهة جداول Excel المحوّلة',
+  officeXlsxScriptLatin: 'لاتيني / عربي',
+  officeXlsxScriptHangul: 'شرق آسيوي (Hangul)',
+
+  sheetAutoRtlLabel: 'كشف اتجاه RTL تلقائياً للجداول',
+  sheetAutoRtlDesc: 'تحويل اتجاه الجدول لليمين تلقائياً عند احتوائه على نص عربي',
+  sheetDenseRowsLabel: 'صفوف مضغوطة افتراضياً',
+  sheetDenseRowsDesc: 'تقليل ارتفاع الصفوف لعرض بيانات أكثر في الشاشة',
+  markdownFontSizeLabel: 'حجم خط عارض Markdown',
+  markdownSamplePreview: 'معاينة: يعرض PinPane النصوص العربية والإنجليزية بوضوح تام (12345).',
+
+  shortcutsGlobalTitle: 'اختصارات النافذة العامة',
+  shortcutsWorkspaceTitle: 'التنقل وأدوات العرض',
+  globalShortcutItems: [
+    { keys: 'Alt + Shift + P', desc: 'إظهار أو إخفاء نافذة PinPane من أي تطبيق' },
+    { keys: 'Alt + Shift + T', desc: 'تبديل التثبيت فوق النوافذ' },
+    { keys: 'Alt + Shift + G', desc: 'تبديل وضع الشبح (تمرير النقرات)' },
+    { keys: 'Alt + Shift + ↑ / ↓', desc: 'تعديل شفافية النافذة' },
+  ],
+  workspaceShortcutItems: [
+    { keys: 'Ctrl + O', desc: 'فتح مستند جديد' },
+    { keys: 'Ctrl + E', desc: 'تبديل وضع القراءة / التحرير' },
+    { keys: 'Ctrl + S', desc: 'حفظ التعديلات في وضع التحرير' },
+    { keys: 'Ctrl + Shift + S', desc: 'حفظ باسم / تصدير نسخة جديدة' },
+    { keys: 'Ctrl + F', desc: 'بحث داخل المستند أو الجدول أو المحرر' },
+    { keys: 'Ctrl + H', desc: 'بحث واستبدال داخل محرر النصوص' },
+    { keys: 'Ctrl + W', desc: 'إغلاق التبويب النشط' },
+    { keys: 'Ctrl + Tab', desc: 'التنقل بين التبويبات' },
+    { keys: 'Ctrl + = / - / 0', desc: 'تكبير أو تصغير أو إعادة ضبط العرض' },
+    { keys: 'Home / End', desc: 'الانتقال لأول أو آخر صفحة' },
+    { keys: 'F11', desc: 'تبديل ملء الشاشة' },
+    { keys: 'Ctrl + Wheel', desc: 'تكبير وتصغير سلس' },
+    { keys: 'Ctrl + Alt + Wheel', desc: 'تعديل شفافية النافذة مباشرة' },
+    { keys: 'Esc', desc: 'إغلاق البحث أو الإعدادات أو الخروج من ملء الشاشة' },
+  ],
+
+  storageTitle: 'التخزين المؤقت وضبط الإعدادات',
+  officeCacheDesc: 'تُحفظ ملفات PDF المحوّلة من DOCX وPPTX محلياً لسرعة الفتح دون إنترنت.',
+  clearOfficeCache: 'مسح ذاكرة Office المؤقتة',
+  clearingCache: 'جاري المسح...',
+  cacheClearedMsg: (mb) => `تم تحرير ${mb} MB بنجاح.`,
+  resetAllSettings: 'إعادة ضبط كل الإعدادات',
+  confirmReset: 'تأكيد الضبط؟',
+  cancel: 'إلغاء',
+
+  updatesTitle: 'التحديثات',
+  currentVersionLabel: 'الإصدار المثبّت',
+  autoCheckUpdatesLabel: 'فحص التحديثات تلقائياً عند التشغيل',
+  autoCheckUpdatesDesc: 'التحقق من إصدارات Yasir-Alazmi/PinPane الموقّعة',
+  privateTokenDisclosure: 'رمز الوصول للمستودع الخاص PAT (اختياري)',
+  privateTokenDesc:
+    'يعمل الفحص تلقائياً عبر GitHub CLI (gh) عند تسجيل الدخول، أو الصق رمز قراءة فقط مؤقتاً.',
+  privateTokenPlaceholder: 'github_pat_...',
+  saveToken: 'حفظ',
+  clearToken: 'مسح',
+  checkUpdatesNow: 'فحص الآن',
+  checkingUpdates: 'جاري الفحص...',
+  updateNow: 'تنزيل وتثبيت',
+  installingUpdate: 'جاري التثبيت...',
+  updateDownloadingPct: (pct) => `تنزيل ${pct}%...`,
+  updateAvailableTitle: (version) => `تحديث متاح: v${version}`,
+  updateUpToDate: 'تستخدم أحدث إصدار متاح.',
+  updateNoReleases: 'المستودع متصل ولا توجد حزمة إصدار منشورة بعد.',
+  updateAuthRequired: 'المستودع خاص: سجّل عبر gh auth login أو أدخل رمز قراءة فقط.',
+  updateErrorPrefix: 'تعذّر الفحص:',
+  updateAuthSource: (source) =>
+    source === 'gh-cli'
+      ? 'GitHub CLI'
+      : source === 'settings'
+        ? 'رمز محلي'
+        : source === 'env'
+          ? 'متغير بيئة'
+          : 'عام',
+  updateBannerReady: (version) => `يتوفر تحديث PinPane v${version}`,
+  dismiss: 'لاحقاً',
+
+  readModeLabel: 'قراءة',
+  editModeLabel: 'تحرير',
+  editModeTooltip: 'التبديل بين وضع القراءة السريع ووضع التحرير (Ctrl+E)',
+  switchToEditMode: 'التبديل إلى وضع التحرير (Ctrl+E)',
+  returnToReadMode: 'العودة إلى وضع القراءة (Ctrl+E)',
+  exitEditMode: 'العودة للقراءة',
+  editToggleFromStatusHint: 'وضع التحرير مفعّل — انقر للعودة إلى وضع القراءة (Ctrl+E)',
+  editBadge: 'تحرير',
+  unsavedBadge: 'غير محفوظ',
+  unsavedChanges: 'تعديلات غير محفوظة',
+  focusEditChip: 'التركيز: تحرير',
+  saveChanges: 'حفظ',
+  saveAsCopy: 'حفظ باسم...',
+  saveAndSwitch: 'حفظ وتبديل',
+  discardChanges: 'تجاهل التعديلات',
+  keepEditing: 'مواصلة التحرير',
+  undoLabel: 'تراجع (Ctrl+Z)',
+  redoLabel: 'إعادة (Ctrl+Y)',
+  editModeReadyNotice: (format) =>
+    `وضع التحرير مفعّل (${format.toUpperCase()}) — المعاينة ما زالت للقراءة فقط في هذا الإصدار؛ أدوات التعديل قادمة في المرحلة التالية.`,
+  openFilters: {
+    all_supported: 'كل المستندات المدعومة',
+    pdf: 'مستندات PDF',
+    sheets: 'الجداول والبيانات',
+    text_md: 'Markdown والنصوص',
+    office: 'Word و PowerPoint',
+    images: 'الصور',
+    all_files: 'كل الملفات',
+  },
+  unsavedTitleSingle: (title) => `هل تريد حفظ التعديلات على "${title}"؟`,
+  unsavedTitleMulti: (count) => `توجد ${count} ملفات بها تعديلات غير محفوظة`,
+  unsavedSubtitle: 'ستفقد تعديلاتك إذا أغلقت بدون حفظ.',
+  saveSelected: 'حفظ المحدد',
+  dontSave: 'عدم الحفظ',
+  restoreSessionLabel: 'استئناف آخر ما فتحته تلقائياً',
+  restoreSessionDesc: 'يعيد فتح آخر تبويبات ومواضع القراءة عند التشغيل (التبويبات الخلفية تبقى خاملة حتى تنقرها)',
+  clearSavedSession: 'مسح الجلسة المحفوظة',
+  sessionClearedMsg: 'تم مسح الجلسة المحفوظة.',
+  sectionEditSafety: 'التحرير وحماية الملفات',
+  editCreateBackupLabel: 'إنشاء نسخة احتياطية .bak قبل الحفظ',
+  editCreateBackupDesc: 'يحفظ نسخة أصلية مجاورة عند الكتابة فوق الملف لتفادي أي فقدان',
+  editBackupPolicyLabel: 'سياسة النسخة الاحتياطية .bak',
+  editBackupPolicyDesc: 'حفظ النسخة الأصلية مرة واحدة أو تحديث .bak مع كل عملية حفظ',
+  editBackupPolicyOnce: 'الأصلية مرة واحدة',
+  editBackupPolicyEvery: 'عند كل حفظ',
+  editConfirmDiscardLabel: 'تأكيد قبل تجاهل التعديلات غير المحفوظة',
+  editConfirmDiscardDesc: 'يسأل قبل إغلاق تبويب أو نافذة أو الخروج من وضع التحرير عند وجود تعديلات',
+  editSaveModeLabel: 'سلوك الحفظ الافتراضي عند التحرير',
+  editSaveModeDesc: 'السؤال بين حفظ نسخة جديدة أو استبدال الأصل، أم الحفظ المباشر فوق الملف',
+  editSaveModeSafeCopy: 'نسخة آمنة وسؤال',
+  editSaveModeDirect: 'حفظ مباشر',
+  missingFileNotice: (path) => `تعذّر العثور على الملف المحفوظ سابقاً: ${path}`,
+
+  savingLabel: 'جاري الحفظ...',
+  workingCopyBadge: 'نسخة عمل',
+  workingCopyEditingHint: (format) => `تحرير مسودة عمل (${format.toUpperCase()}) · الأصل محمي حتى تحفظ`,
+  splitView: 'مقسوم',
+  sourceView: 'المصدر',
+  previewView: 'معاينة',
+  wordWrapLabel: 'التفاف الأسطر',
+  formatJsonLabel: 'تنسيق (Pretty)',
+  minifyJsonLabel: 'ضغط (Minify)',
+  jsonValidBadge: '✓ JSON صالح',
+  jsonInvalidBadge: 'خطأ في JSON',
+  jumpToErrorLabel: 'الانتقال للخطأ',
+  fmtHeading: 'عنوان',
+  fmtBold: 'عريض',
+  fmtItalic: 'مائل',
+  fmtStrike: 'يتوسطه خط',
+  fmtInlineCode: 'كود سطري',
+  fmtCodeBlock: 'كتلة كود',
+  fmtLink: 'رابط',
+  fmtUl: 'قائمة نقطية',
+  fmtOl: 'قائمة مرقمة',
+  fmtTask: 'صندوق مهام',
+  fmtQuote: 'اقتباس',
+  fmtTable: 'جدول Markdown',
+  saveDialogTitle: 'كيف تريد حفظ التعديلات؟',
+  saveDialogWorkingCopyNote: 'تعديلاتك محفوظة في مسودة عمل آمنة — الملف الأصلي لم يتغير بعد.',
+  saveReplaceOriginal: 'استبدال الملف الأصلي',
+  saveReplaceOriginalDesc: 'يكتب فوق الملف الحالي بأمان مع الحفظ الذري والنسخة الاحتياطية',
+  saveAsNewFile: 'حفظ باسم جديد...',
+  saveAsNewFileDesc: 'يحفظ ملفاً جديداً مستقلاً وينتقل التبويب إليه دون المساس بالأصل',
+  saveExportFormat: 'حفظ بصيغة أخرى...',
+  saveExportFormatDesc: 'تصدير نسخة بصيغة مختلفة (مثل HTML أو TXT) مع إبقاء هذا التبويب كما هو',
+  saveReadOnlyWarning: 'الملف الأصلي للقراءة فقط على القرص — اختر «حفظ باسم جديد».',
+  saveDirectModeHint: 'وضع الحفظ المباشر مفعّل (Ctrl+S يحفظ فوق الملف مباشرة)',
+  exportFormatSelectLabel: 'صيغة التصدير',
+  recoveryDraftNotice: 'تم العثور على مسودة عمل غير محفوظة من جلسة سابقة لهذا الملف.',
+  restoreDraftBtn: 'استعادة المسودة',
+  discardDraftBtn: 'تجاهل المسودة',
+  externalConflictNotice: 'تغيّر الملف على القرص بواسطة برنامج آخر أثناء تعديلك.',
+  reloadFromDiskBtn: 'إعادة التحميل من القرص',
+  overwriteDiskBtn: 'استبدال الملف',
+  saveAsCopyBtn: 'حفظ كنسخة',
+  externalAutoReloadToast: 'تم تحديث الملف تلقائياً من القرص لعدم وجود تعديلات محلية.',
+  savedToast: 'تم حفظ التعديلات بنجاح.',
+  exportedToast: 'تم تصدير النسخة بنجاح.',
+  invalidUtf8Notice: 'الملف ليس بترميز UTF-8 سليم؛ يمكنك فتحه بترميز Windows-1256 (العربي) دون فقدان.',
+  openAsWindows1256Btn: 'فتح بترميز Windows-1256',
+  encodingLossNotice: 'يحتوي النص على أحرف لا يدعمها الترميز الحالي — احفظ بترميز UTF-8 لتفادي فقدانها.',
+  saveAsUtf8Btn: 'الحفظ بترميز UTF-8',
+  fileTooLargeEditNotice: 'حجم الملف يتجاوز حد التحرير الكامل (32 MB) — سيبقى في وضع القراءة الآمن.',
+  binaryFileEditNotice: 'يحتوي الملف على بايتات ثنائية (NUL) ولا يمكن فتحه كملف نصي للتحرير.',
+  fileLockedNotice: 'الملف قيد الاستخدام من تطبيق آخر على النظام — استخدم «حفظ باسم» أو حاول مجدداً.',
+};
+
+const EN: UiStrings = {
+  appName: 'PinPane',
+  tagline: 'Floating Document & Reference Overlay',
+  welcomeSubtitle: 'Drop any file here to pin it over your workspace, or open from disk.',
+  openFile: 'Open Document',
+  openFileShort: 'Open',
+  openSettings: 'Settings',
+  closeTab: 'Close tab',
+  closeOtherTabs: 'Close Others',
+  closeTabsToRight: 'Close to Right',
+  dropCueTitle: 'Drop files here to open',
+  dropCueSubtitle: 'Drag & drop one or multiple files',
+  dropOverlayTitle: 'Drop to open',
+  supportedSummary: 'PDF · Word · PowerPoint · Excel · CSV · Markdown · Images',
+  recentFiles: 'Recent Files',
+  clearRecent: 'Clear',
+
+  search: 'Find',
+  searchPlaceholder: 'Find in document, sheet, or text...',
+  searchNoResults: '0 matches',
+  searchSearching: 'Searching...',
+  searchPrevMatch: 'Previous match',
+  searchNextMatch: 'Next match',
+  searchMatchOf: (current, total) => `${current} / ${total}`,
+  close: 'Close',
+  minimize: 'Minimize',
+  maximize: 'Maximize',
+  restore: 'Restore',
+  fullscreen: 'Fullscreen (F11)',
+  exitFullscreen: 'Exit Fullscreen (Esc)',
+  alwaysOnTop: 'Always on Top (Alt+Shift+T)',
+  alwaysOnTopShort: 'Always on Top',
+  pinned: 'Pinned',
+  pin: 'Pin',
+  noActivate: 'No-Activate',
+  noActivateHint: 'Avoid stealing keyboard focus from underlying apps',
+  ghostMode: 'Ghost Click-Through Mode (Alt+Shift+G)',
+  ghost: 'Ghost',
+  opacity: 'Opacity',
+  overlayPopoverTitle: 'Overlay & Opacity',
+  windowPresets: 'Window Presets',
+  moreActions: 'More actions',
+  languageSwitch: 'Switch language / direction',
+  languageSwitchShort: 'ع',
+  languageChip: 'EN · LTR',
+  windowControlsLabel: 'Window controls',
+  revealChrome: 'Show top bar',
+  ghostBanner: 'Ghost click-through enabled — clicks pass through (Alt+Shift+G to exit)',
+  disableGhost: 'Exit Ghost',
+
+  presets: {
+    compact: { label: 'Compact Floating', hint: '420×560' },
+    sideRight: { label: 'Side Right', hint: 'Right 50%' },
+    sideLeft: { label: 'Side Left', hint: 'Left 50%' },
+    standard: { label: 'Standard', hint: '1120×760' },
+    maximized: { label: 'Maximized', hint: 'Fill Screen' },
+    fullscreen: { label: 'Fullscreen', hint: 'F11' },
+  },
+
+  readyStatus: 'Ready',
+  pageOfTotal: (current, total) => `Page ${current}/${total}`,
+  gridDims: (rows, cols) => `${rows.toLocaleString('en-US')}×${cols.toLocaleString('en-US')}`,
+  autoRtlShort: 'Auto RTL',
+  autoLtrShort: 'Auto LTR',
+
+  pdfToolbarLabel: 'Document controls',
+  thumbnails: 'Thumbnails',
+  viewContinuous: 'Continuous',
+  viewSingle: 'Single',
+  viewGrid: 'Grid',
+  prevPage: 'Previous page',
+  nextPage: 'Next page',
+  pageJumpLabel: 'Jump to page',
+  pageLabel: (page) => `Page ${page}`,
+  fitWidth: 'Fit Width',
+  fitPage: 'Fit Page',
+  zoomOut: 'Zoom out',
+  zoomIn: 'Zoom in',
+  zoomPresetsLabel: 'Zoom & Fit options',
+  rotate90: 'Rotate 90°',
+  handPan: 'Hand pan (Hold Space + drag)',
+  paperModeNormal: 'Paper: Normal',
+  paperModeSepia: 'Paper: Sepia',
+  paperModeNight: 'Paper: Night Invert',
+  retry: 'Retry',
+  frameLoadError: 'Unable to render page frame. Check PDFium runtime availability or file integrity.',
+  matchBadge: 'Match',
+
+  sheetTabsLabel: 'Sheets',
+  rowsCount: (n) => `${n.toLocaleString('en-US')} rows`,
+  colsCount: (n) => `${n.toLocaleString('en-US')} cols`,
+  freezeTopRow: 'Freeze Row 1',
+  denseRows: 'Dense',
+  comfortableRows: 'Comfy',
+  autoRtl: 'RTL',
+  copyMarkdown: 'Copy MD',
+  copyCsv: 'Copy CSV',
+  copyCell: 'Copy',
+  copiedMarkdown: 'Copied MD',
+  copiedCsv: 'Copied CSV',
+  copiedCell: 'Copied',
+  copiedSelection: 'Range copied',
+  loadingSheet: 'Loading spreadsheet...',
+  selectedCell: 'Cell',
+  emptySelection: 'Click or drag cells to inspect · Ctrl+C to copy',
+  rangeStats: (count, sum, avg) => `Count ${count} · Sum ${sum} · Avg ${avg}`,
+
+  loadingDocument: 'Loading document...',
+  fontSize: 'Font size',
+  decreaseFont: 'Decrease font size',
+  increaseFont: 'Increase font size',
+  readingMeasure: '72ch',
+  fullWidth: 'Full',
+  renderedView: 'Rendered',
+  rawSourceView: 'Raw',
+  dirAuto: 'Auto',
+  dirRtl: 'RTL',
+  dirLtr: 'LTR',
+  linesCount: (n) => `${n.toLocaleString('en-US')} lines`,
+  wordsCount: (n) => `${n.toLocaleString('en-US')} words`,
+  copyCode: 'Copy',
+  copiedCode: 'Copied',
+  copyAllMarkdown: 'Copy Text',
+  copiedAllMarkdown: 'Copied',
+  legacyOfficeNotice: 'Legacy binary Office document (.doc/.ppt) — displaying extracted plain text.',
+  blockedRemoteImage: (alt) => `Remote image blocked by offline CSP (${alt || 'image'})`,
+
+  fitImage: 'Fit',
+  actualSize: '100%',
+  resetView: 'Reset',
+  flipHorizontal: 'Flip Horizontal',
+  flipVertical: 'Flip Vertical',
+  bgCheckerDark: 'Background: Dark Check',
+  bgCheckerLight: 'Background: Light Check',
+  bgSolid: 'Background: Solid',
+
+  settingsTitle: 'Settings',
+  tabAppearance: 'Appearance',
+  tabWindow: 'Window & Overlay',
+  tabViewers: 'Document Viewers',
+  tabShortcuts: 'Shortcuts',
+  tabStorageUpdates: 'Storage & Updates',
+
+  themeLabel: 'Theme',
+  themeDark: 'Dark',
+  themeLight: 'Light',
+  themeSystem: 'System',
+  languageLabel: 'Language & Direction',
+  languageAr: 'العربية',
+  languageEn: 'English',
+  languageAuto: 'System',
+  defaultPresetLabel: 'Startup Window Preset',
+  defaultAlwaysOnTopLabel: 'Default Always on Top',
+  defaultAlwaysOnTopDesc: 'Keep PinPane floating above other desktop windows at launch',
+  defaultNoActivateLabel: 'Default No-Activate',
+  defaultNoActivateDesc: 'Avoid stealing keyboard focus from your editor or browser',
+  defaultOpacityLabel: 'Default Opacity',
+  autoHideChromeLabel: 'Auto-Hide Chrome',
+  autoHideChromeDesc: 'Fade out top bar when pointer leaves and reveal on top-edge hover',
+  rememberBoundsLabel: 'Remember Window Bounds',
+  rememberBoundsDesc: 'Restore window position and size across launches safely',
+
+  sectionPdf: 'PDF & Converted Documents',
+  sectionSheetsMarkdown: 'Sheets & Markdown',
+  sectionOffice: 'Office Conversion',
+  pdfViewModeLabel: 'Default Layout',
+  pdfZoomModeLabel: 'Default Zoom Fit',
+  pdfZoomModeCustom: 'Custom',
+  pdfDefaultZoomLabel: 'Custom Zoom %',
+  pdfShowThumbnailsLabel: 'Auto-Show Thumbnails',
+  pdfShowThumbnailsDesc: 'Open thumbnail sidebar automatically when window width ≥ 640px',
+  officeHiddenSlidesLabel: 'Include Hidden PPTX Slides',
+  officeHiddenSlidesDesc: 'Include hidden slides when converting PowerPoint decks',
+  officeXlsxScriptLabel: 'Excel UI Script',
+  officeXlsxScriptLatin: 'Latin / Arabic',
+  officeXlsxScriptHangul: 'Hangul',
+
+  sheetAutoRtlLabel: 'Auto-RTL Spreadsheets',
+  sheetAutoRtlDesc: 'Orient grids right-to-left when Arabic/Hebrew text is detected',
+  sheetDenseRowsLabel: 'Dense Rows',
+  sheetDenseRowsDesc: 'Use compact row height to fit more rows in view',
+  markdownFontSizeLabel: 'Markdown Font Size',
+  markdownSamplePreview: 'Preview: PinPane renders crisp typography in RTL & LTR (12345).',
+
+  shortcutsGlobalTitle: 'Global Overlay Hotkeys',
+  shortcutsWorkspaceTitle: 'Workspace & Viewer Navigation',
+  globalShortcutItems: [
+    { keys: 'Alt + Shift + P', desc: 'Show / hide PinPane from any app' },
+    { keys: 'Alt + Shift + T', desc: 'Toggle Always on Top' },
+    { keys: 'Alt + Shift + G', desc: 'Toggle Ghost click-through mode' },
+    { keys: 'Alt + Shift + ↑ / ↓', desc: 'Adjust window opacity' },
+  ],
+  workspaceShortcutItems: [
+    { keys: 'Ctrl + O', desc: 'Open document' },
+    { keys: 'Ctrl + E', desc: 'Toggle Read / Edit mode' },
+    { keys: 'Ctrl + S', desc: 'Save edits in Edit mode' },
+    { keys: 'Ctrl + Shift + S', desc: 'Save As / export copy' },
+    { keys: 'Ctrl + F', desc: 'Find in document, sheet, or editor' },
+    { keys: 'Ctrl + H', desc: 'Find & Replace in text editor' },
+    { keys: 'Ctrl + W', desc: 'Close active tab' },
+    { keys: 'Ctrl + Tab', desc: 'Switch between tabs' },
+    { keys: 'Ctrl + = / - / 0', desc: 'Zoom in, zoom out, or reset zoom' },
+    { keys: 'Home / End', desc: 'Jump to first or last page' },
+    { keys: 'F11', desc: 'Toggle Fullscreen' },
+    { keys: 'Ctrl + Wheel', desc: 'Smooth zoom in PDF & Image viewers' },
+    { keys: 'Ctrl + Alt + Wheel', desc: 'Adjust window opacity directly' },
+    { keys: 'Esc', desc: 'Dismiss Find, Settings, or exit Fullscreen' },
+  ],
+
+  storageTitle: 'Cache & Reset',
+  officeCacheDesc: 'Converted DOCX/PPTX PDFs are cached locally for instant offline reopening.',
+  clearOfficeCache: 'Clear Office Cache',
+  clearingCache: 'Clearing...',
+  cacheClearedMsg: (mb) => `Freed ${mb} MB of disk space.`,
+  resetAllSettings: 'Reset All Settings',
+  confirmReset: 'Confirm Reset?',
+  cancel: 'Cancel',
+
+  updatesTitle: 'Updates',
+  currentVersionLabel: 'Installed',
+  autoCheckUpdatesLabel: 'Auto-Check on Launch',
+  autoCheckUpdatesDesc: 'Checks signed releases on Yasir-Alazmi/PinPane quietly at startup',
+  privateTokenDisclosure: 'Private Repo PAT Token (Optional)',
+  privateTokenDesc:
+    'Uses GitHub CLI (gh) automatically if logged in; otherwise paste a read-only token.',
+  privateTokenPlaceholder: 'github_pat_...',
+  saveToken: 'Save',
+  clearToken: 'Clear',
+  checkUpdatesNow: 'Check Now',
+  checkingUpdates: 'Checking...',
+  updateNow: 'Download & Install',
+  installingUpdate: 'Installing...',
+  updateDownloadingPct: (pct) => `Downloading ${pct}%...`,
+  updateAvailableTitle: (version) => `Update Ready: v${version}`,
+  updateUpToDate: 'You are on the latest version.',
+  updateNoReleases: 'Connected to repository; no signed release is published yet.',
+  updateAuthRequired: 'Private repository: sign in with gh auth login or add a read-only token.',
+  updateErrorPrefix: 'Check failed:',
+  updateAuthSource: (source) =>
+    source === 'gh-cli'
+      ? 'GitHub CLI'
+      : source === 'settings'
+        ? 'Local Token'
+        : source === 'env'
+          ? 'Env Token'
+          : 'Public',
+  updateBannerReady: (version) => `PinPane v${version} is ready`,
+  dismiss: 'Later',
+
+  readModeLabel: 'Read',
+  editModeLabel: 'Edit',
+  editModeTooltip: 'Toggle fast Read mode or Edit mode (Ctrl+E)',
+  switchToEditMode: 'Switch to Edit Mode (Ctrl+E)',
+  returnToReadMode: 'Return to Read Mode (Ctrl+E)',
+  exitEditMode: 'Exit Edit',
+  editToggleFromStatusHint: 'Edit mode active — click to return to Read mode (Ctrl+E)',
+  editBadge: 'EDIT',
+  unsavedBadge: 'UNSAVED',
+  unsavedChanges: 'Unsaved changes',
+  focusEditChip: 'Focus: Edit',
+  saveChanges: 'Save',
+  saveAsCopy: 'Save As...',
+  saveAndSwitch: 'Save & Switch',
+  discardChanges: 'Discard',
+  keepEditing: 'Keep Editing',
+  undoLabel: 'Undo (Ctrl+Z)',
+  redoLabel: 'Redo (Ctrl+Y)',
+  editModeReadyNotice: (format) =>
+    `Edit mode active (${format.toUpperCase()}) — content remains read-only in this release; format editing tools arrive next.`,
+  openFilters: {
+    all_supported: 'All Supported Documents',
+    pdf: 'PDF Documents',
+    sheets: 'Spreadsheets',
+    text_md: 'Markdown & Text',
+    office: 'Word & PowerPoint',
+    images: 'Images',
+    all_files: 'All Files',
+  },
+  unsavedTitleSingle: (title) => `Save changes to "${title}"?`,
+  unsavedTitleMulti: (count) => `${count} open documents have unsaved edits`,
+  unsavedSubtitle: 'Your edits will be lost if you close without saving.',
+  saveSelected: 'Save Selected',
+  dontSave: "Don't Save",
+  restoreSessionLabel: 'Restore last open session on launch',
+  restoreSessionDesc: 'Reopens previous tabs & viewports lazily (background tabs load on click)',
+  clearSavedSession: 'Clear Saved Session',
+  sessionClearedMsg: 'Saved session cleared.',
+  sectionEditSafety: 'Editing & File Safety',
+  editCreateBackupLabel: 'Create .bak backup before overwriting',
+  editCreateBackupDesc: 'Preserves a sibling .bak copy on atomic save to guard original files',
+  editBackupPolicyLabel: '.bak Backup Policy',
+  editBackupPolicyDesc: 'Keep only the original .bak file or refresh .bak on every save',
+  editBackupPolicyOnce: 'Original Once',
+  editBackupPolicyEvery: 'Every Save',
+  editConfirmDiscardLabel: 'Confirm before discarding unsaved edits',
+  editConfirmDiscardDesc: 'Prompts before leaving Edit Mode or closing dirty tabs/window',
+  editSaveModeLabel: 'Default Save Behavior',
+  editSaveModeDesc: 'Ask whether to replace original or save a copy, or save directly in place',
+  editSaveModeSafeCopy: 'Safe Copy & Ask',
+  editSaveModeDirect: 'Direct Save',
+  missingFileNotice: (path) => `Previously open file could not be found: ${path}`,
+
+  savingLabel: 'Saving...',
+  workingCopyBadge: 'WORKING COPY',
+  workingCopyEditingHint: (format) => `Editing working copy (${format.toUpperCase()}) · original untouched until saved`,
+  splitView: 'Split',
+  sourceView: 'Source',
+  previewView: 'Preview',
+  wordWrapLabel: 'Word Wrap',
+  formatJsonLabel: 'Format (Pretty)',
+  minifyJsonLabel: 'Minify',
+  jsonValidBadge: '✓ Valid JSON',
+  jsonInvalidBadge: 'Invalid JSON',
+  jumpToErrorLabel: 'Jump to Error',
+  fmtHeading: 'Heading',
+  fmtBold: 'Bold',
+  fmtItalic: 'Italic',
+  fmtStrike: 'Strikethrough',
+  fmtInlineCode: 'Inline Code',
+  fmtCodeBlock: 'Code Block',
+  fmtLink: 'Link',
+  fmtUl: 'Bullet List',
+  fmtOl: 'Numbered List',
+  fmtTask: 'Task List',
+  fmtQuote: 'Quote',
+  fmtTable: 'Markdown Table',
+  saveDialogTitle: 'How would you like to save?',
+  saveDialogWorkingCopyNote: 'Your edits live in a safe working copy — the original file is untouched.',
+  saveReplaceOriginal: 'Replace Original File',
+  saveReplaceOriginalDesc: 'Atomically overwrites the current file with backup protection',
+  saveAsNewFile: 'Save As New File...',
+  saveAsNewFileDesc: 'Writes a new file and switches this tab to it without modifying the original',
+  saveExportFormat: 'Export in Another Format...',
+  saveExportFormatDesc: 'Exports a copy (e.g. HTML or TXT) while keeping this tab unchanged',
+  saveReadOnlyWarning: 'Original file is read-only on disk — choose Save As New File.',
+  saveDirectModeHint: 'Direct Save enabled (Ctrl+S writes directly over the original file)',
+  exportFormatSelectLabel: 'Target format',
+  recoveryDraftNotice: 'An unsaved recovery draft from a previous session was found for this file.',
+  restoreDraftBtn: 'Restore Draft',
+  discardDraftBtn: 'Discard Draft',
+  externalConflictNotice: 'This file was modified externally on disk while you were editing.',
+  reloadFromDiskBtn: 'Reload from Disk',
+  overwriteDiskBtn: 'Overwrite Disk',
+  saveAsCopyBtn: 'Save As Copy',
+  externalAutoReloadToast: 'Reloaded updated file from disk automatically (no local edits).',
+  savedToast: 'Changes saved.',
+  exportedToast: 'Exported copy saved.',
+  invalidUtf8Notice: 'File is not valid UTF-8; open as Windows-1256 (Arabic) to avoid character loss.',
+  openAsWindows1256Btn: 'Open as Windows-1256',
+  encodingLossNotice: 'Content contains characters unsupported by the current encoding — save as UTF-8.',
+  saveAsUtf8Btn: 'Save as UTF-8',
+  fileTooLargeEditNotice: 'File exceeds the 32 MB full-buffer edit limit and remains read-only.',
+  binaryFileEditNotice: 'File contains binary bytes (NUL) and cannot be edited as plain text.',
+  fileLockedNotice: 'File is locked by another application — use Save As or retry.',
+};
+
+export function getStrings(locale: ResolvedLocale): UiStrings {
+  return locale === 'ar' ? AR : EN;
+}

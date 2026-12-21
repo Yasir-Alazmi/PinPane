@@ -1,0 +1,25 @@
+# Rust / Cargo
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+src-ui/node_modules/
+src-ui/dist/
+src-ui/.svelte-kit/
+
+# Tauri generated / runtime assets
+src-tauri/gen/
+src-tauri/target/
+src-tauri/resources/pdfium.dll
+src-tauri/resources/libpdfium.dylib
+src-tauri/resources/libpdfium.so
+
+# Temp / atomic backup / logs
+*.pinpane.tmp
+*.bak
+*.log
+logs/
+.DS_Store
+Thumbs.db

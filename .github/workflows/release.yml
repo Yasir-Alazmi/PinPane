@@ -1,0 +1,437 @@
+name: PinPane Release (3 Platforms + Auto-Updater)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (defaults to v<version> in src-tauri/tauri.conf.json)"
+        required: false
+        type: string
+
+concurrency:
+  group: pinpane-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check whether release version needs publishing
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            VER="${TAG#v}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+          else
+            VER="$(jq -r '.version' src-tauri/tauri.conf.json)"
+            TAG="v${VER}"
+          fi
+
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+          # On branch pushes to main, only release when no published release exists yet for v<version>.
+          if [[ "${{ github.ref }}" == refs/heads/main ]]; then
+            if gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -q 'false'; then
+              echo "Release ${TAG} is already published; skipping duplicate release build."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+  build-platform:
+    needs: prepare-release
+    if: needs.prepare-release.outputs.should_release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            updater_key: windows-x86_64
+            pdfium_asset: pdfium-win-x64.tgz
+            pdfium_src: bin/pdfium.dll
+            pdfium_dst: src-tauri/resources/pdfium.dll
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            updater_key: darwin-aarch64
+            pdfium_asset: pdfium-mac-arm64.tgz
+            pdfium_src: lib/libpdfium.dylib
+            pdfium_dst: src-tauri/resources/libpdfium.dylib
+          - platform: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            updater_key: linux-x86_64
+            pdfium_asset: pdfium-linux-x64.tgz
+            pdfium_src: lib/libpdfium.so
+            pdfium_dst: src-tauri/resources/libpdfium.so
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: src-ui/pnpm-lock.yaml
+
+      - name: Build Svelte 5 frontend
+        run: |
+          pnpm --dir src-ui install
+          pnpm --dir src-ui build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Stage non-V8 PDFium binary (Chromium 8125)
+        shell: bash
+        run: |
+          mkdir -p /tmp/pdfium src-tauri/resources
+          curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/${{ matrix.pdfium_asset }}" -o /tmp/pdfium.tgz
+          tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
+          cp "/tmp/pdfium/${{ matrix.pdfium_src }}" "${{ matrix.pdfium_dst }}"
+
+      - name: Build & sign Tauri bundles
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node src-ui/node_modules/@tauri-apps/cli/tauri.js build --target ${{ matrix.target }}
+
+      - name: Collect signed release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          OUT_DIR="release-stage/${{ matrix.updater_key }}"
+          VER="${{ needs.prepare-release.outputs.version }}"
+          mkdir -p "$OUT_DIR"
+
+          copy_pair() {
+            local file="$1"
+            local dst_name="$2"
+            cp "$file" "$OUT_DIR/$dst_name"
+            if [ -f "${file}.sig" ]; then
+              cp "${file}.sig" "$OUT_DIR/${dst_name}.sig"
+            fi
+          }
+
+          if [ "${{ matrix.updater_key }}" = "windows-x86_64" ]; then
+            for f in "$BUNDLE_DIR"/nsis/*.exe "$BUNDLE_DIR"/msi/*.msi; do
+              [ -f "$f" ] && copy_pair "$f" "$(basename "$f")"
+            done
+          elif [ "${{ matrix.updater_key }}" = "darwin-aarch64" ]; then
+            for f in "$BUNDLE_DIR"/macos/*.app.tar.gz; do
+              [ -f "$f" ] && copy_pair "$f" "PinPane_${VER}_aarch64.app.tar.gz"
+            done
+            for f in "$BUNDLE_DIR"/dmg/*.dmg; do
+              [ -f "$f" ] && cp "$f" "$OUT_DIR/$(basename "$f")"
+            done
+          elif [ "${{ matrix.updater_key }}" = "linux-x86_64" ]; then
+            for f in "$BUNDLE_DIR"/appimage/*.AppImage "$BUNDLE_DIR"/deb/*.deb; do
+              [ -f "$f" ] && copy_pair "$f" "$(basename "$f")"
+            done
+          fi
+
+      - name: Build & collect macOS Intel (x86_64-apple-darwin) on same runner
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf /tmp/pdfium-x64 && mkdir -p /tmp/pdfium-x64 src-tauri/resources
+          curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/pdfium-mac-x64.tgz" -o /tmp/pdfium-x64.tgz
+          tar -xzf /tmp/pdfium-x64.tgz -C /tmp/pdfium-x64
+          cp "/tmp/pdfium-x64/lib/libpdfium.dylib" "src-tauri/resources/libpdfium.dylib"
+
+          node src-ui/node_modules/@tauri-apps/cli/tauri.js build --target x86_64-apple-darwin
+
+          BUNDLE_DIR="target/x86_64-apple-darwin/release/bundle"
+          OUT_DIR="release-stage/darwin-x86_64"
+          VER="${{ needs.prepare-release.outputs.version }}"
+          mkdir -p "$OUT_DIR"
+
+          for f in "$BUNDLE_DIR"/macos/*.app.tar.gz; do
+            [ -f "$f" ] && cp "$f" "$OUT_DIR/PinPane_${VER}_x64.app.tar.gz"
+            [ -f "${f}.sig" ] && cp "${f}.sig" "$OUT_DIR/PinPane_${VER}_x64.app.tar.gz.sig"
+          done
+          for f in "$BUNDLE_DIR"/dmg/*.dmg; do
+            [ -f "$f" ] && cp "$f" "$OUT_DIR/$(basename "$f")"
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.platform == 'macos-latest'
+        with:
+          name: dist-darwin-x86_64
+          path: release-stage/darwin-x86_64
+          retention-days: 1
+
+      - name: Package Windows Portable ZIP
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $stage = "target/portable-win-x64"
+          New-Item -ItemType Directory -Force -Path "$stage/resources" | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/pinpane.exe" "$stage/PinPane.exe"
+          Copy-Item "src-tauri/resources/pdfium.dll" "$stage/resources/pdfium.dll"
+          Compress-Archive -Path "$stage/*" -DestinationPath "release-stage/windows-x86_64/PinPane-${{ needs.prepare-release.outputs.tag_name }}-windows-x64-portable.zip" -Force
+
+      - name: Report build size telemetry
+        shell: bash
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          UPDATER_KEY: ${{ matrix.updater_key }}
+          PLATFORM_NAME: ${{ matrix.platform }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const dirSizeBytes = (dirPath) => {
+            let total = 0;
+            if (!fs.existsSync(dirPath)) return 0;
+            for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+              const full = path.join(dirPath, entry.name);
+              try {
+                const st = fs.lstatSync(full);
+                if (st.isSymbolicLink()) continue;
+                if (st.isDirectory()) {
+                  total += dirSizeBytes(full);
+                } else if (st.isFile()) {
+                  total += st.size;
+                }
+              } catch {
+                // Informational telemetry only; ignore transient files.
+              }
+            }
+            return total;
+          };
+
+          const fmtMb = (bytes) => (bytes / 1_000_000).toFixed(2);
+          const fmtMib = (bytes) => (bytes / (1024 * 1024)).toFixed(2);
+          const rows = [];
+
+          const addFileRow = (label, kind, filePath) => {
+            if (!fs.existsSync(filePath)) return;
+            const st = fs.lstatSync(filePath);
+            if (!st.isFile()) return;
+            rows.push([label, kind, st.size]);
+          };
+
+          const addDirRow = (label, kind, dirPath) => {
+            if (!fs.existsSync(dirPath)) return;
+            const st = fs.lstatSync(dirPath);
+            if (!st.isDirectory()) return;
+            rows.push([label, kind, dirSizeBytes(dirPath)]);
+          };
+
+          if (fs.existsSync('release-stage')) {
+            for (const archDir of fs.readdirSync('release-stage').sort()) {
+              const fullArch = path.join('release-stage', archDir);
+              if (!fs.lstatSync(fullArch).isDirectory()) continue;
+              for (const entry of fs.readdirSync(fullArch).sort()) {
+                if (entry.endsWith('.sig')) continue;
+                const full = path.join(fullArch, entry);
+                const kind = entry.endsWith('-portable.zip') ? 'Portable ZIP' : 'Installer / Bundle';
+                addFileRow(`${archDir}/${entry}`, kind, full);
+              }
+            }
+          }
+
+          const targetTriple = process.env.TARGET_TRIPLE;
+          const platformName = process.env.PLATFORM_NAME;
+
+          if (platformName === 'windows-latest') {
+            addDirRow('target/portable-win-x64', 'Unpacked App Dir', 'target/portable-win-x64');
+            addFileRow(`target/${targetTriple}/release/pinpane.exe`, 'Release Binary', `target/${targetTriple}/release/pinpane.exe`);
+          } else if (platformName === 'macos-latest') {
+            for (const macTarget of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
+              addDirRow(
+                `target/${macTarget}/release/bundle/macos/PinPane.app`,
+                'Unpacked App Bundle',
+                `target/${macTarget}/release/bundle/macos/PinPane.app`,
+              );
+              addFileRow(
+                `target/${macTarget}/release/pinpane`,
+                'Release Binary',
+                `target/${macTarget}/release/pinpane`,
+              );
+            }
+          } else {
+            addFileRow(`target/${targetTriple}/release/pinpane`, 'Release Binary', `target/${targetTriple}/release/pinpane`);
+            const appImageDir = `target/${targetTriple}/release/bundle/appimage`;
+            if (fs.existsSync(appImageDir)) {
+              for (const entry of fs.readdirSync(appImageDir).sort()) {
+                if (entry.endsWith('.AppDir')) {
+                  addDirRow(`${appImageDir}/${entry}`, 'Unpacked AppDir', path.join(appImageDir, entry));
+                }
+              }
+            }
+          }
+
+          addDirRow('src-tauri/resources', 'Bundled Resources', 'src-tauri/resources');
+          addDirRow('src-ui/dist', 'Frontend Dist', 'src-ui/dist');
+
+          const header = `### Build Size Telemetry (${process.env.UPDATER_KEY})\n\n| Artifact / Directory | Kind | Exact Bytes | Size (MB) | Size (MiB) |\n| :--- | :--- | ---: | ---: | ---: |\n`;
+          const body = rows
+            .map(([label, kind, bytes]) => {
+              return `| \`${label}\` | ${kind} | ${bytes.toLocaleString('en-US')} | ${fmtMb(bytes)} MB | ${fmtMib(bytes)} MiB |`;
+            })
+            .join('\n');
+          const markdown = `${header}${body || '| *(none found)* | — | 0 | 0.00 MB | 0.00 MiB |'}\n\n`;
+
+          console.log(markdown);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown);
+          }
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.updater_key }}
+          path: release-stage/${{ matrix.updater_key }}
+          retention-days: 1
+
+  publish-release:
+    needs: [prepare-release, build-platform]
+    if: ${{ !cancelled() && (success() || failure()) && needs.prepare-release.outputs.should_release == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: collected
+
+      - name: Assemble latest.json manifest atomically
+        id: manifest
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const version = process.env.VERSION;
+          const tag = process.env.TAG;
+          const repo = process.env.REPO;
+          const root = 'collected';
+          if (!fs.existsSync(root)) {
+            throw new Error('No platform artifacts were produced.');
+          }
+          const uploadFiles = [];
+          const platforms = {};
+
+          const addTarget = (targetKey, filePath) => {
+            const sigPath = `${filePath}.sig`;
+            if (!fs.existsSync(sigPath)) return;
+            const fileName = path.basename(filePath);
+            platforms[targetKey] = {
+              signature: fs.readFileSync(sigPath, 'utf8').trim(),
+              url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(fileName)}`,
+            };
+          };
+
+          for (const folder of fs.readdirSync(root)) {
+            const dir = path.join(root, folder);
+            if (!fs.statSync(dir).isDirectory()) continue;
+            for (const entry of fs.readdirSync(dir)) {
+              const full = path.join(dir, entry);
+              if (!fs.statSync(full).isFile()) continue;
+              uploadFiles.push(full);
+              if (entry.endsWith('.sig')) continue;
+              if (folder === 'dist-windows-x86_64') {
+                if (entry.endsWith('.exe')) {
+                  addTarget('windows-x86_64-nsis', full);
+                  addTarget('windows-x86_64', full);
+                } else if (entry.endsWith('.msi')) {
+                  addTarget('windows-x86_64-msi', full);
+                }
+              } else if (folder === 'dist-darwin-aarch64' && entry.endsWith('.app.tar.gz')) {
+                addTarget('darwin-aarch64', full);
+              } else if (folder === 'dist-darwin-x86_64' && entry.endsWith('.app.tar.gz')) {
+                addTarget('darwin-x86_64', full);
+              } else if (folder === 'dist-linux-x86_64') {
+                if (entry.endsWith('.AppImage')) {
+                  addTarget('linux-x86_64-appimage', full);
+                  addTarget('linux-x86_64', full);
+                } else if (entry.endsWith('.deb')) {
+                  addTarget('linux-x86_64-deb', full);
+                }
+              }
+            }
+          }
+
+          if (Object.keys(platforms).length === 0) {
+            throw new Error('No signed updater bundles found across any platform.');
+          }
+
+          const manifest = {
+            version,
+            notes: `PinPane ${tag} automated release (Windows, macOS, Linux).`,
+            pub_date: new Date().toISOString(),
+            platforms,
+          };
+
+          fs.mkdirSync('release-out', { recursive: true });
+          for (const f of uploadFiles) {
+            fs.copyFileSync(f, path.join('release-out', path.basename(f)));
+          }
+          const manifestPath = path.join('release-out', 'latest.json');
+          fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+          console.log('Generated latest.json:', JSON.stringify(manifest, null, 2));
+          EOF
+
+      - name: Publish signed GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag_name }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-out/* --repo "${{ github.repository }}" --clobber
+            gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false
+          else
+            gh release create "$TAG" release-out/* \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "PinPane ${TAG}" \
+              --notes "PinPane ${TAG} installers & signed auto-updater bundles (Windows, macOS, Linux)."
+          fi
