@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use doc_core::{DocumentFormat, DocumentMeta, SheetWindow};
 use overlay_os::{OverlayState, WindowPreset};
@@ -18,6 +19,7 @@ use crate::updater::{self, UpdateCheckResult};
 #[tauri::command]
 pub async fn open_document(
     path: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DocumentMeta, String> {
     let path_buf = PathBuf::from(&path);
@@ -34,7 +36,7 @@ pub async fn open_document(
 
     let doc_id = state.allocate_doc_id();
     let pdf_actor = state.pdf_actor.clone();
-    let office_engine = state.office_engine.clone();
+    let packs = Arc::clone(&state.packs);
     let sheet_cache = state.sheet_cache.clone();
     let office_cfg = state.office_convert_config();
 
@@ -53,24 +55,11 @@ pub async fn open_document(
                         .map_err(|e| e.to_string())?;
                 (meta, None)
             }
-            DocumentFormat::Docx | DocumentFormat::Pptx => {
-                let mut meta = office_engine
-                    .inspect(&doc_id, &path_buf)
-                    .map_err(|e| e.to_string())?;
-                let pdf_path = office_engine
-                    .convert_to_cached_pdf_with_options(&path_buf, &office_cfg)
-                    .map_err(|e| e.to_string())?;
-                if let Ok(pdf_meta) = pdf_actor.open_document(doc_id.clone(), pdf_path.clone()) {
-                    meta.page_count = pdf_meta.page_count;
-                    meta.page_dimensions = pdf_meta.page_dimensions;
-                }
-                (meta, Some(pdf_path))
-            }
-            DocumentFormat::Doc | DocumentFormat::Ppt => {
-                let meta = office_engine
-                    .inspect(&doc_id, &path_buf)
-                    .map_err(|e| e.to_string())?;
-                (meta, None)
+            DocumentFormat::Docx
+            | DocumentFormat::Pptx
+            | DocumentFormat::Doc
+            | DocumentFormat::Ppt => {
+                packs.open_office_document(&doc_id, &path_buf, &office_cfg, &pdf_actor, Some(&app))?
             }
             DocumentFormat::Image | DocumentFormat::Markdown | DocumentFormat::PlainText => {
                 let file_size_bytes = fs::metadata(&path_buf).map_err(|e| e.to_string())?.len();
@@ -158,16 +147,15 @@ pub async fn read_sheet_window(
 #[tauri::command]
 pub async fn read_markdown_text(
     doc_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
-    let office_engine = state.office_engine.clone();
+    let packs = Arc::clone(&state.packs);
 
     tauri::async_runtime::spawn_blocking(move || {
         if matches!(entry.meta.format, DocumentFormat::Doc | DocumentFormat::Ppt) {
-            return office_engine
-                .extract_text_fallback(&entry.original_path)
-                .map_err(|e| e.to_string());
+            return packs.extract_office_text(&entry.original_path, Some(&app));
         }
         fs::read_to_string(&entry.original_path).map_err(|e| e.to_string())
     })
@@ -394,8 +382,8 @@ pub fn reset_settings(
 
 #[tauri::command]
 pub async fn clear_office_cache(state: State<'_, AppState>) -> Result<u64, String> {
-    let office_engine = state.office_engine.clone();
-    tauri::async_runtime::spawn_blocking(move || office_engine.clear_cache().map_err(|e| e.to_string()))
+    let packs = Arc::clone(&state.packs);
+    tauri::async_runtime::spawn_blocking(move || packs.clear_office_cache().map_err(|e| e.to_string()))
         .await
         .map_err(|e| format!("Cache clear task failed: {e}"))?
 }
@@ -546,6 +534,7 @@ pub fn request_graceful_exit(app: &AppHandle) -> bool {
     if let Some(window) = app.get_webview_window("main") {
         crate::state::persist_window_bounds_now(app, &window);
     }
+    state.packs.shutdown_all();
     true
 }
 
@@ -562,6 +551,7 @@ pub fn force_window_close(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         crate::state::persist_window_bounds_now(&app, &window);
     }
+    app.state::<AppState>().packs.shutdown_all();
     app.exit(0);
     Ok(())
 }

@@ -1,4 +1,10 @@
-import type { LanguageMode, OpenFilterCategory, WindowPreset } from './types';
+import type {
+  LanguageMode,
+  OpenFilterCategory,
+  PackProgressPhase,
+  PackRuntimeState,
+  WindowPreset,
+} from './types';
 
 export type ResolvedLocale = 'ar' | 'en';
 
@@ -152,6 +158,7 @@ export interface UiStrings {
   tabAppearance: string;
   tabWindow: string;
   tabViewers: string;
+  tabPacks: string;
   tabShortcuts: string;
   tabStorageUpdates: string;
 
@@ -332,6 +339,38 @@ export interface UiStrings {
   fileTooLargeEditNotice: string;
   binaryFileEditNotice: string;
   fileLockedNotice: string;
+
+  // Modular Pack System (v0.3.0)
+  packsMenuTitle: string;
+  packsCoreBannerTitle: string;
+  packsCoreBannerDesc: string;
+  packsAvailableTitle: string;
+  packsUpcomingTitle: string;
+  packsRefreshBtn: string;
+  packsRefreshing: string;
+  packsNoCatalogHint: string;
+  packCatalogInfo: (id: string) => { title: string; desc: string; kindLabel: string };
+  packStateLabel: (state: PackRuntimeState) => string;
+  packProgressPhaseLabel: (phase: PackProgressPhase) => string;
+  packInstallBtn: string;
+  packUpdateBtn: string;
+  packUninstallBtn: string;
+  packEnableBtn: string;
+  packDisableBtn: string;
+  packStopBtn: string;
+  packComingSoonBadge: string;
+  packPidBadge: (pid: number) => string;
+  packSizeOnDisk: (size: string) => string;
+  packDownloadSize: (size: string) => string;
+  packProgressStatus: (phase: PackProgressPhase, dl: string, total: string | null) => string;
+  packPromptRequiredTitle: (packTitle: string) => string;
+  packPromptDisabledTitle: (packTitle: string) => string;
+  packPromptRequiredDesc: (packTitle: string) => string;
+  packPromptDisabledDesc: (packTitle: string) => string;
+  packPromptInstallBtn: string;
+  packPromptEnableBtn: string;
+  packPromptInstallingBtn: string;
+  packPromptManageBtn: string;
 }
 
 const AR: UiStrings = {
@@ -474,6 +513,7 @@ const AR: UiStrings = {
   tabAppearance: 'المظهر',
   tabWindow: 'النافذة والطفو',
   tabViewers: 'عارضات المستندات',
+  tabPacks: 'الحزم والإضافات',
   tabShortcuts: 'الاختصارات',
   tabStorageUpdates: 'التخزين والتحديثات',
 
@@ -688,6 +728,125 @@ const AR: UiStrings = {
   fileTooLargeEditNotice: 'حجم الملف يتجاوز حد التحرير الكامل (32 MB) — سيبقى في وضع القراءة الآمن.',
   binaryFileEditNotice: 'يحتوي الملف على بايتات ثنائية (NUL) ولا يمكن فتحه كملف نصي للتحرير.',
   fileLockedNotice: 'الملف قيد الاستخدام من تطبيق آخر على النظام — استخدم «حفظ باسم» أو حاول مجدداً.',
+
+  packsMenuTitle: 'الحزم الإضافية',
+  packsCoreBannerTitle: 'نواة خفيفة وحزم عند الطلب',
+  packsCoreBannerDesc:
+    'تبقى نواة PinPane خفيفة وسريعة لقراءة PDF والصور والجداول وMarkdown، بينما تُنزَّل المحركات الثقيلة وأدوات التحرير وتُشغَّل عند الحاجة فقط.',
+  packsAvailableTitle: 'الحزم النشطة والمتوفرة',
+  packsUpcomingTitle: 'حزم قادمة',
+  packsRefreshBtn: 'تحديث القائمة',
+  packsRefreshing: 'جارٍ التحديث...',
+  packsNoCatalogHint: 'تحقّق من الاتصال لتحديث بيانات النسخة البعيدة.',
+  packCatalogInfo: (id) => {
+    switch (id) {
+      case 'text-editor':
+        return {
+          title: 'محرر النصوص وMarkdown',
+          desc: 'محرر CodeMirror 6 المدمج لملفات Markdown والنصوص وJSON/YAML — يُحمَّل عند دخول وضع التحرير فقط.',
+          kindLabel: 'مدمج عند الطلب',
+        };
+      case 'office-engine':
+        return {
+          title: 'محرك مستندات Office (DOCX / PPTX)',
+          desc: 'عملية جانبية منفصلة لتحويل عروض PowerPoint ومستندات Word بدقة دون زيادة حجم النواة أو ذاكرتها.',
+          kindLabel: 'حزمة خارجية مستقلة',
+        };
+      case 'pdf-studio':
+        return {
+          title: 'استوديو PDF',
+          desc: 'تعليقات توضيحية، دمج وتقسيم الصفحات، وتعبئة النماذج.',
+          kindLabel: 'قريباً',
+        };
+      case 'sheet-editor':
+        return {
+          title: 'محرر الجداول (CSV / XLSX)',
+          desc: 'تعديل الخلايا، الصيغ السريعة، وحفظ الجداول بأمان.',
+          kindLabel: 'قريباً',
+        };
+      case 'image-studio':
+        return {
+          title: 'استوديو الصور',
+          desc: 'قص وتدوير وتعليق الصور والتقاط الشاشة مباشرة.',
+          kindLabel: 'قريباً',
+        };
+      case 'format-converter':
+        return {
+          title: 'محوّل الصيغ الشامل',
+          desc: 'تحويل متبادل بين PDF وMarkdown والصور والجداول.',
+          kindLabel: 'قريباً',
+        };
+      default:
+        return {
+          title: id,
+          desc: 'حزمة إضافية لـ PinPane.',
+          kindLabel: 'حزمة',
+        };
+    }
+  },
+  packStateLabel: (state) => {
+    switch (state) {
+      case 'notInstalled':
+        return 'غير مثبّتة';
+      case 'downloading':
+        return 'جارٍ التثبيت';
+      case 'installedIdle':
+        return 'جاهزة (خاملة)';
+      case 'running':
+        return 'قيد التشغيل';
+      case 'disabled':
+        return 'معطّلة';
+      case 'error':
+        return 'خطأ';
+    }
+  },
+  packProgressPhaseLabel: (phase) => {
+    switch (phase) {
+      case 'downloading':
+        return 'جارٍ التنزيل...';
+      case 'verifying':
+        return 'التحقق من SHA-256...';
+      case 'extracting':
+        return 'فك الضغط والفحص...';
+      case 'ready':
+        return 'اكتمل التثبيت';
+      case 'error':
+        return 'فشل التثبيت';
+    }
+  },
+  packInstallBtn: 'تثبيت',
+  packUpdateBtn: 'تحديث',
+  packUninstallBtn: 'إزالة',
+  packEnableBtn: 'تفعيل',
+  packDisableBtn: 'تعطيل',
+  packStopBtn: 'إيقاف التشغيل',
+  packComingSoonBadge: 'قريباً',
+  packPidBadge: (pid) => `PID ${pid}`,
+  packSizeOnDisk: (size) => `الحجم على القرص: ${size}`,
+  packDownloadSize: (size) => `حجم التنزيل: ${size}`,
+  packProgressStatus: (phase, dl, total) => {
+    const base =
+      phase === 'downloading'
+        ? 'جارٍ التنزيل'
+        : phase === 'verifying'
+          ? 'التحقق من البصمة'
+          : phase === 'extracting'
+            ? 'فك الضغط والفحص'
+            : phase === 'ready'
+              ? 'جاهز'
+              : 'خطأ';
+    return total ? `${base}: ${dl} / ${total}` : `${base}: ${dl}`;
+  },
+  packPromptRequiredTitle: (packTitle) => `يتطلب هذا الإجراء حزمة «${packTitle}»`,
+  packPromptDisabledTitle: (packTitle) => `حزمة «${packTitle}» معطّلة حالياً`,
+  packPromptRequiredDesc: (packTitle) =>
+    `لفتح هذا الملف أو استخدام هذه الميزة، ثبّت حزمة «${packTitle}» بنقرة واحدة دون إعادة تشغيل النواة.`,
+  packPromptDisabledDesc: (packTitle) =>
+    `قم بإعادة تفعيل حزمة «${packTitle}» للمتابعة تلقائياً.`,
+  packPromptInstallBtn: 'تثبيت والمتابعة',
+  packPromptEnableBtn: 'تفعيل والمتابعة',
+  packPromptInstallingBtn: 'جارٍ التجهيز...',
+  packPromptManageBtn: 'إدارة الحزم',
 };
 
 const EN: UiStrings = {
@@ -830,6 +989,7 @@ const EN: UiStrings = {
   tabAppearance: 'Appearance',
   tabWindow: 'Window & Overlay',
   tabViewers: 'Document Viewers',
+  tabPacks: 'Packs & Add-ons',
   tabShortcuts: 'Shortcuts',
   tabStorageUpdates: 'Storage & Updates',
 
@@ -1044,6 +1204,125 @@ const EN: UiStrings = {
   fileTooLargeEditNotice: 'File exceeds the 32 MB full-buffer edit limit and remains read-only.',
   binaryFileEditNotice: 'File contains binary bytes (NUL) and cannot be edited as plain text.',
   fileLockedNotice: 'File is locked by another application — use Save As or retry.',
+
+  packsMenuTitle: 'Feature Packs',
+  packsCoreBannerTitle: 'Lean Core + On-Demand Packs',
+  packsCoreBannerDesc:
+    'PinPane Core stays tiny and instant for PDF, Images, Sheets, and Markdown reading. Heavy engines and editors download and run strictly on demand.',
+  packsAvailableTitle: 'Available & Installed Packs',
+  packsUpcomingTitle: 'Upcoming Packs',
+  packsRefreshBtn: 'Refresh Catalog',
+  packsRefreshing: 'Refreshing...',
+  packsNoCatalogHint: 'Refresh catalog when online to fetch remote versions.',
+  packCatalogInfo: (id) => {
+    switch (id) {
+      case 'text-editor':
+        return {
+          title: 'Text & Markdown Editor',
+          desc: 'Built-in CodeMirror 6 editor for Markdown, text, and JSON/YAML — lazily loaded only when entering Edit Mode.',
+          kindLabel: 'Built-in Lazy',
+        };
+      case 'office-engine':
+        return {
+          title: 'Office Document Engine (DOCX / PPTX)',
+          desc: 'Isolated sidecar process for PowerPoint & Word conversion without inflating Core startup size or RAM.',
+          kindLabel: 'On-Demand Sidecar',
+        };
+      case 'pdf-studio':
+        return {
+          title: 'PDF Studio',
+          desc: 'Annotations, page split/merge, and form filling.',
+          kindLabel: 'Coming Soon',
+        };
+      case 'sheet-editor':
+        return {
+          title: 'Spreadsheet Editor (CSV / XLSX)',
+          desc: 'Live cell editing, formulas, and atomic table saving.',
+          kindLabel: 'Coming Soon',
+        };
+      case 'image-studio':
+        return {
+          title: 'Image Studio',
+          desc: 'Crop, rotate, markup annotations, and instant capture.',
+          kindLabel: 'Coming Soon',
+        };
+      case 'format-converter':
+        return {
+          title: 'Universal Converter',
+          desc: 'Convert documents across PDF, Markdown, images, and sheets.',
+          kindLabel: 'Coming Soon',
+        };
+      default:
+        return {
+          title: id,
+          desc: 'PinPane modular capability pack.',
+          kindLabel: 'Pack',
+        };
+    }
+  },
+  packStateLabel: (state) => {
+    switch (state) {
+      case 'notInstalled':
+        return 'Not Installed';
+      case 'downloading':
+        return 'Installing';
+      case 'installedIdle':
+        return 'Ready (Idle)';
+      case 'running':
+        return 'Running';
+      case 'disabled':
+        return 'Disabled';
+      case 'error':
+        return 'Error';
+    }
+  },
+  packProgressPhaseLabel: (phase) => {
+    switch (phase) {
+      case 'downloading':
+        return 'Downloading...';
+      case 'verifying':
+        return 'Verifying SHA-256...';
+      case 'extracting':
+        return 'Extracting & healthcheck...';
+      case 'ready':
+        return 'Ready';
+      case 'error':
+        return 'Failed';
+    }
+  },
+  packInstallBtn: 'Install',
+  packUpdateBtn: 'Update',
+  packUninstallBtn: 'Uninstall',
+  packEnableBtn: 'Enable',
+  packDisableBtn: 'Disable',
+  packStopBtn: 'Stop',
+  packComingSoonBadge: 'Coming Soon',
+  packPidBadge: (pid) => `PID ${pid}`,
+  packSizeOnDisk: (size) => `Installed: ${size}`,
+  packDownloadSize: (size) => `Download: ${size}`,
+  packProgressStatus: (phase, dl, total) => {
+    const base =
+      phase === 'downloading'
+        ? 'Downloading'
+        : phase === 'verifying'
+          ? 'Verifying checksum'
+          : phase === 'extracting'
+            ? 'Extracting'
+            : phase === 'ready'
+              ? 'Ready'
+              : 'Error';
+    return total ? `${base}: ${dl} / ${total}` : `${base}: ${dl}`;
+  },
+  packPromptRequiredTitle: (packTitle) => `“${packTitle}” pack is required`,
+  packPromptDisabledTitle: (packTitle) => `“${packTitle}” pack is disabled`,
+  packPromptRequiredDesc: (packTitle) =>
+    `Install the “${packTitle}” pack with one click to continue without inflating Core.`,
+  packPromptDisabledDesc: (packTitle) =>
+    `Re-enable the “${packTitle}” pack to automatically resume this action.`,
+  packPromptInstallBtn: 'Install & Continue',
+  packPromptEnableBtn: 'Enable & Continue',
+  packPromptInstallingBtn: 'Installing...',
+  packPromptManageBtn: 'Manage Packs',
 };
 
 export function getStrings(locale: ResolvedLocale): UiStrings {

@@ -34,6 +34,13 @@ pub async fn enter_edit_mode(
 ) -> Result<EditSessionMeta, String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
     let path = entry.original_path.clone();
+    let sub_format = EditSubFormat::from_path(&path)
+        .ok_or_else(|| format!("Unsupported format for editing: {}", path.display()))?;
+    if matches!(sub_format, EditSubFormat::Markdown | EditSubFormat::PlainText)
+        && !state.packs.is_text_editor_enabled()
+    {
+        return Err("PACK_DISABLED:text-editor".to_owned());
+    }
 
     let existing = {
         let guard = state
@@ -46,8 +53,6 @@ pub async fn enter_edit_mode(
     let session = if let Some(saved) = existing {
         saved
     } else {
-        let sub_format = EditSubFormat::from_path(&path)
-            .ok_or_else(|| format!("Unsupported format for editing: {}", path.display()))?;
         let mut caps = sub_format.capabilities();
         if EditSessionMeta::is_disk_read_only(&path) {
             caps.can_save_in_place = false;

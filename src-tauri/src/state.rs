@@ -8,12 +8,13 @@ use doc_core::{
     DocError, DocResult, DocumentFormat, DocumentMeta, EditCapabilities, EditSessionMeta,
     FileFingerprint, LineEnding, TextEncoding, canonical_path_draft_key,
 };
-use engine_office::{OfficeConvertConfig, OfficeEngine};
 use engine_pdf::{PdfActorHandle, PdfiumLocator};
 use engine_sheet::SheetReadCache;
 use overlay_os::{OverlayState, WindowPreset, WindowRect, compute_preset_rect};
+use pack_sdk::OfficeConvertConfig;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
+use crate::packs::PackManager;
 use crate::settings::{
     PinPaneSettings, SavedWindowBounds, WindowStateInfo, load_settings, load_window_bounds,
     save_settings, save_window_bounds,
@@ -78,7 +79,7 @@ pub struct AppState {
     pub settings: RwLock<PinPaneSettings>,
     pub window_state: RwLock<WindowStateInfo>,
     pub pdf_actor: PdfActorHandle,
-    pub office_engine: OfficeEngine,
+    pub packs: Arc<PackManager>,
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub text_edit_meta: RwLock<HashMap<String, TextEditRuntimeMeta>>,
@@ -107,6 +108,11 @@ impl AppState {
             .path()
             .app_config_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("pinpane-config"));
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| config_dir.clone());
+        let core_version = app.package_info().version.to_string();
 
         let loaded_settings = load_settings(&config_dir);
         let initial_overlay = OverlayState {
@@ -147,7 +153,12 @@ impl AppState {
             settings: RwLock::new(loaded_settings),
             window_state: RwLock::new(initial_window_state),
             pdf_actor,
-            office_engine: OfficeEngine::new(office_cache_dir),
+            packs: Arc::new(PackManager::initialize(
+                core_version,
+                config_dir.clone(),
+                app_data_dir,
+                office_cache_dir,
+            )),
             config_dir,
             cache_dir,
             text_edit_meta: RwLock::new(HashMap::new()),

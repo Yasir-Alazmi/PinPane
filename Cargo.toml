@@ -6,11 +6,13 @@ members = [
     "crates/engine-pdf",
     "crates/engine-sheet",
     "crates/engine-office",
+    "crates/pack-sdk",
+    "crates/pack-office",
     "src-tauri",
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 license = "AGPL-3.0-only"
@@ -37,6 +39,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 calamine = "0.39"
 csv = "1"
 encoding_rs = "0.8"
+sha2 = "0.10"
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "image_latest", "thread_safe"] }
 office2pdf = { version = "0.11", default-features = false }
 office_oxide = "0.1"

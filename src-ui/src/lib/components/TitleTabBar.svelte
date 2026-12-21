@@ -28,6 +28,7 @@
     onOpacityChange: (value: number) => void;
     onToggleLanguage: () => void;
     onOpenSettings: () => void;
+    onOpenPacks?: () => void;
     onOpenUpdates?: () => void;
     updateAvailableVersion?: string | null;
     onApplyPreset: (preset: WindowPreset) => void;
@@ -61,6 +62,7 @@
     onOpacityChange,
     onToggleLanguage,
     onOpenSettings,
+    onOpenPacks,
     onOpenUpdates,
     updateAvailableVersion = null,
     onApplyPreset,
@@ -530,6 +532,19 @@
       <Icon name="settings" size={14} />
     </button>
 
+    {#if onOpenPacks}
+      <!-- Packs & Add-ons trigger -->
+      <button
+        type="button"
+        onclick={onOpenPacks}
+        aria-label={strings.packsMenuTitle}
+        title={strings.packsMenuTitle}
+        class="hidden min-[520px]:inline-flex w-7 h-7 pin-btn-ghost"
+      >
+        <Icon name="packs" size={14} />
+      </button>
+    {/if}
+
     <!-- Subtle hairline before native caption buttons -->
     <span
       class="w-px h-4 mx-1 shrink-0"
@@ -809,6 +824,23 @@
       </span>
       <span class="mono-data text-[10px]" style="color: var(--pin-text-subtle);">{strings.languageChip}</span>
     </button>
+
+    {#if onOpenPacks}
+      <button
+        type="button"
+        onclick={() => {
+          closeMenus();
+          onOpenPacks();
+        }}
+        class="min-[520px]:hidden w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
+        style="color: var(--pin-text);"
+      >
+        <span class="inline-flex items-center gap-2">
+          <Icon name="packs" size={13} />
+          <span>{strings.packsMenuTitle}</span>
+        </span>
+      </button>
+    {/if}
   </div>
 {/if}
 

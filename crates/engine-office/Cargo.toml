@@ -9,9 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-blake3.workspace = true
 doc-core = { path = "../doc-core" }
 office2pdf.workspace = true
 office_oxide.workspace = true
+pack-sdk = { path = "../pack-sdk" }
 thiserror.workspace = true
 tracing.workspace = true

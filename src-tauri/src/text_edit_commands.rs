@@ -153,6 +153,12 @@ pub async fn read_text_document_for_edit(
     state: State<'_, AppState>,
 ) -> Result<TextEditPayload, String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if let Some(sub) = EditSubFormat::from_path(&entry.original_path)
+        && matches!(sub, EditSubFormat::Markdown | EditSubFormat::PlainText)
+        && !state.packs.is_text_editor_enabled()
+    {
+        return Err("PACK_DISABLED:text-editor".to_owned());
+    }
     let path = entry.original_path.clone();
     let draft_path = state.draft_path_for(&entry.canonical_path);
     let doc_id_clone = doc_id.clone();

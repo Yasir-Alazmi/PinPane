@@ -22,9 +22,12 @@
     getSavedSession,
     getSettings,
     getWindowState,
+    installPack,
     installUpdate,
     isTauriRuntime,
+    listPacks,
     openDocument,
+    refreshPackCatalog,
     resetSettings,
     saveSessionState,
     searchDocumentPages,
@@ -32,10 +35,13 @@
     setGhostMode,
     setNoActivate,
     setOpacity,
+    setPackEnabled,
     setSearchFocusOverride,
     setSettingsFocusOverride,
+    stopPackRuntime,
     syncEditFocusOverride,
     takePendingOpenPaths,
+    uninstallPack,
     updateSettings,
     windowClose,
     windowMinimize,
@@ -58,6 +64,8 @@
     type OpenFilterCategory,
     type OpenTab,
     type OverlayState,
+    type PackProgressEvent,
+    type PackStatusInfo,
     type PinPaneSettings,
     type RecentFileEntry,
     type SavedSessionState,
@@ -129,6 +137,123 @@
   let searchInputRef = $state<HTMLInputElement | null>(null);
   let settingsLoaded = $state(false);
   let editBusyDocId = $state<string | null>(null);
+  let packs = $state<PackStatusInfo[]>([]);
+  let packProgress = $state<Record<string, PackProgressEvent | null>>({});
+  let refreshingPacks = $state(false);
+  let resolvingPackPrompt = $state(false);
+  let missingPackPrompt = $state<{
+    packId: string;
+    mode: 'required' | 'disabled';
+    retryAction: { kind: 'open'; path: string } | { kind: 'edit'; docId: string };
+    errorMessage: string | null;
+  } | null>(null);
+
+  function upsertPackStatus(updated: PackStatusInfo) {
+    const idx = packs.findIndex((p) => p.id === updated.id);
+    if (idx >= 0) {
+      packs = packs.map((p) => (p.id === updated.id ? updated : p));
+    } else {
+      packs = [...packs, updated];
+    }
+  }
+
+  function parsePackError(err: unknown): { mode: 'required' | 'disabled'; packId: string } | null {
+    const msg = String(err);
+    const req = msg.match(/PACK_REQUIRED:([a-z0-9-]+)/i);
+    if (req) return { mode: 'required', packId: req[1] };
+    const dis = msg.match(/PACK_DISABLED:([a-z0-9-]+)/i);
+    if (dis) return { mode: 'disabled', packId: dis[1] };
+    return null;
+  }
+
+  function formatCompactMb(bytes: number | null | undefined): string {
+    if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function handleRefreshPacks() {
+    if (!isTauriRuntime() || refreshingPacks) return;
+    refreshingPacks = true;
+    try {
+      packs = await refreshPackCatalog();
+    } catch (err) {
+      showErrorStatus(String(err));
+    } finally {
+      refreshingPacks = false;
+    }
+  }
+
+  async function handleInstallPack(packId: string) {
+    packProgress = { ...packProgress, [packId]: null };
+    try {
+      const updated = await installPack(packId);
+      upsertPackStatus(updated);
+    } catch (err) {
+      showErrorStatus(String(err));
+    }
+  }
+
+  async function handleUninstallPack(packId: string) {
+    try {
+      const updated = await uninstallPack(packId);
+      upsertPackStatus(updated);
+    } catch (err) {
+      showErrorStatus(String(err));
+    }
+  }
+
+  async function handleSetPackEnabled(packId: string, enabled: boolean) {
+    try {
+      const updated = await setPackEnabled(packId, enabled);
+      upsertPackStatus(updated);
+    } catch (err) {
+      showErrorStatus(String(err));
+    }
+  }
+
+  async function handleStopPackRuntime(packId: string) {
+    try {
+      const updated = await stopPackRuntime(packId);
+      upsertPackStatus(updated);
+    } catch (err) {
+      showErrorStatus(String(err));
+    }
+  }
+
+  async function handleResolveMissingPackPrompt() {
+    const prompt = missingPackPrompt;
+    if (!prompt || resolvingPackPrompt) return;
+    resolvingPackPrompt = true;
+    missingPackPrompt = { ...prompt, errorMessage: null };
+    packProgress = { ...packProgress, [prompt.packId]: null };
+    try {
+      if (prompt.mode === 'required') {
+        const installed = await installPack(prompt.packId);
+        upsertPackStatus(installed);
+        if (!installed.enabled) {
+          const enabled = await setPackEnabled(prompt.packId, true);
+          upsertPackStatus(enabled);
+        }
+      } else {
+        const enabled = await setPackEnabled(prompt.packId, true);
+        upsertPackStatus(enabled);
+      }
+      const retry = prompt.retryAction;
+      missingPackPrompt = null;
+      if (retry.kind === 'open') {
+        await handleOpenPath(retry.path);
+      } else {
+        await handleEnterEditForTab(retry.docId);
+      }
+    } catch (err) {
+      if (missingPackPrompt?.packId === prompt.packId) {
+        missingPackPrompt = { ...missingPackPrompt, errorMessage: String(err) };
+      }
+    } finally {
+      resolvingPackPrompt = false;
+    }
+  }
 
   function showErrorStatus(text: string) {
     if (statusToastTimer !== null) {
@@ -422,10 +547,21 @@
         activeTabId = meta.id;
       }
       return meta.id;
-    } catch {
+    } catch (err) {
       tabs = tabs.filter((t) => t.meta.id !== oldId);
       if (activeTabId === oldId) {
         activeTabId = tabs[0]?.meta.id ?? null;
+      }
+      const packErr = parsePackError(err);
+      if (packErr) {
+        clearStatusNotice();
+        missingPackPrompt = {
+          packId: packErr.packId,
+          mode: packErr.mode,
+          retryAction: { kind: 'open', path: target.meta.path },
+          errorMessage: null,
+        };
+        return null;
       }
       showErrorStatus(strings.missingFileNotice(target.meta.path));
       return null;
@@ -578,6 +714,17 @@
       clearStatusNotice();
       return true;
     } catch (err) {
+      const packErr = parsePackError(err);
+      if (packErr) {
+        clearStatusNotice();
+        missingPackPrompt = {
+          packId: packErr.packId,
+          mode: packErr.mode,
+          retryAction: { kind: 'open', path: filePath },
+          errorMessage: null,
+        };
+        return false;
+      }
       showErrorStatus(String(err));
       return false;
     }
@@ -754,8 +901,8 @@
     const target = tabs.find((t) => t.meta.id === docId);
     if (!target) return;
     editBusyDocId = docId;
+    let resolvedId = docId;
     try {
-      let resolvedId = docId;
       if (target.hydrated === false) {
         const hydratedId = await hydrateTab(target);
         if (!hydratedId) return;
@@ -775,6 +922,17 @@
       setTabEditFromSession(session);
       clearStatusNotice();
     } catch (err) {
+      const packErr = parsePackError(err);
+      if (packErr) {
+        clearStatusNotice();
+        missingPackPrompt = {
+          packId: packErr.packId,
+          mode: packErr.mode,
+          retryAction: { kind: 'edit', docId: resolvedId },
+          errorMessage: null,
+        };
+        return;
+      }
       showErrorStatus(String(err));
     } finally {
       editBusyDocId = null;
@@ -831,6 +989,9 @@
     settingsInitialTab = tab;
     settingsOpen = true;
     overlay = await setSettingsFocusOverride(true);
+    if (tab === 'packs') {
+      void handleRefreshPacks();
+    }
   }
 
   async function handleCheckForUpdate(silent = false) {
@@ -1040,6 +1201,11 @@
     void getAppVersion().then((v) => {
       appVersion = v;
     });
+    void listPacks()
+      .then((list) => {
+        packs = list;
+      })
+      .catch(() => undefined);
     void getSettings().then(async (s) => {
       settings = s;
       settingsLoaded = true;
@@ -1047,6 +1213,11 @@
         autoUpdateTimer = setTimeout(() => {
           void handleCheckForUpdate(true);
         }, 2500);
+      }
+      // Serialize cold-launch CLI arguments BEFORE session restore so opened files stay active.
+      const pendingPaths = await takePendingOpenPaths().catch(() => []);
+      for (const p of pendingPaths) {
+        await handleOpenPath(p);
       }
       if (s.restoreLastSession) {
         const saved = await getSavedSession().catch(() => ({ activePath: null, tabs: [] }));
@@ -1120,15 +1291,25 @@
     const unlistenOpen = listen<string>('app://open-path', (ev) => {
       void handleOpenPath(ev.payload);
     });
-    void takePendingOpenPaths()
-      .then(async (paths) => {
-        for (const p of paths) {
-          await handleOpenPath(p);
-        }
-      })
-      .catch(() => undefined);
     const unlistenUpdateProgress = listen<UpdateProgressEvent>('app://update-progress', (ev) => {
       updateProgress = ev.payload;
+    });
+    const unlistenPacksChanged = listen<PackStatusInfo[]>('app://packs-changed', (ev) => {
+      packs = ev.payload;
+    });
+    const unlistenPackProgress = listen<PackProgressEvent>('app://pack-progress', (ev) => {
+      const evPayload = ev.payload;
+      packProgress = {
+        ...packProgress,
+        [evPayload.packId]: evPayload.phase === 'ready' ? null : evPayload,
+      };
+      if (evPayload.phase === 'ready' || evPayload.phase === 'error') {
+        void listPacks()
+          .then((list) => {
+            packs = list;
+          })
+          .catch(() => undefined);
+      }
     });
     const unlistenConfirmClose = listen<string[]>('app://confirm-close-dirty', (ev) => {
       const dirtyTabs = tabs.filter((t) => ev.payload.includes(t.meta.id));
@@ -1169,6 +1350,8 @@
       void unlistenWindowState.then((fn) => fn());
       void unlistenOpen.then((fn) => fn());
       void unlistenUpdateProgress.then((fn) => fn());
+      void unlistenPacksChanged.then((fn) => fn());
+      void unlistenPackProgress.then((fn) => fn());
       void unlistenConfirmClose.then((fn) => fn());
       void unlistenDrop.then((fn) => fn());
     };
@@ -1270,6 +1453,7 @@
     }}
     onToggleLanguage={handleToggleLanguage}
     onOpenSettings={() => void openSettingsModal('appearance')}
+    onOpenPacks={() => void openSettingsModal('packs')}
     onOpenUpdates={() => void openSettingsModal('storage')}
     updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
     onApplyPreset={handleApplyPreset}
@@ -1377,6 +1561,124 @@
       <button type="button" onclick={clearStatusNotice} class="cursor-pointer shrink-0">
         <Icon name="close" size={13} />
       </button>
+    </div>
+  {/if}
+
+  <!-- 1-Click Missing / Disabled Pack Prompt Card -->
+  {#if missingPackPrompt}
+    {@const promptPack = packs.find((p) => p.id === missingPackPrompt?.packId) ?? null}
+    {@const promptInfo = strings.packCatalogInfo(missingPackPrompt.packId)}
+    {@const promptProg = packProgress[missingPackPrompt.packId] ?? null}
+    {@const promptBusy = resolvingPackPrompt || promptPack?.state === 'downloading'}
+    {@const promptPct =
+      promptProg && promptProg.totalBytes && promptProg.totalBytes > 0
+        ? Math.min(100, Math.round((promptProg.downloadedBytes / promptProg.totalBytes) * 100))
+        : null}
+    <div
+      class="shrink-0 px-3 py-2 border-b text-xs flex flex-col gap-2"
+      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-text);"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-start gap-2 min-w-0 flex-1">
+          <span class="mt-0.5 shrink-0" style="color: var(--pin-accent-text);">
+            <Icon name="packs" size={15} />
+          </span>
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-semibold flex flex-wrap items-center gap-1.5" style="color: var(--pin-accent-text);">
+              <span>
+                {missingPackPrompt.mode === 'required'
+                  ? strings.packPromptRequiredTitle(promptInfo.title)
+                  : strings.packPromptDisabledTitle(promptInfo.title)}
+              </span>
+              {#if promptPack?.downloadBytes && missingPackPrompt.mode === 'required'}
+                <span
+                  class="px-1.5 py-0.5 rounded mono-data text-[10px] border"
+                  style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text-muted);"
+                >
+                  {formatCompactMb(promptPack.downloadBytes)}
+                </span>
+              {/if}
+            </div>
+            <p class="text-[11px] leading-snug" style="color: var(--pin-text-muted);">
+              {missingPackPrompt.mode === 'required'
+                ? strings.packPromptRequiredDesc(promptInfo.title)
+                : strings.packPromptDisabledDesc(promptInfo.title)}
+            </p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={promptBusy}
+            onclick={() => void handleResolveMissingPackPrompt()}
+            class="h-7 px-3 rounded-md inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            <Icon name={missingPackPrompt.mode === 'required' ? 'download' : 'check'} size={12} />
+            <span>
+              {promptBusy
+                ? strings.packPromptInstallingBtn
+                : missingPackPrompt.mode === 'required'
+                  ? strings.packPromptInstallBtn
+                  : strings.packPromptEnableBtn}
+            </span>
+          </button>
+          <button
+            type="button"
+            onclick={() => void openSettingsModal('packs')}
+            class="h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-[var(--pin-hover)]"
+            style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
+          >
+            {strings.packPromptManageBtn}
+          </button>
+          {#if !promptBusy}
+            <button
+              type="button"
+              onclick={() => {
+                missingPackPrompt = null;
+              }}
+              aria-label={strings.close}
+              class="w-7 h-7 pin-btn-ghost shrink-0"
+            >
+              <Icon name="close" size={13} />
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#if promptBusy || (promptProg && promptProg.phase !== 'ready' && promptProg.phase !== 'error')}
+        <div class="space-y-1">
+          <div class="flex items-center justify-between text-[10.5px]" style="color: var(--pin-accent-text);">
+            <span>
+              {#if promptProg}
+                {strings.packProgressStatus(
+                  promptProg.phase,
+                  formatCompactMb(promptProg.downloadedBytes),
+                  promptProg.totalBytes ? formatCompactMb(promptProg.totalBytes) : null,
+                )}
+              {:else}
+                {strings.packProgressPhaseLabel('downloading')}
+              {/if}
+            </span>
+            {#if promptPct !== null}
+              <span class="mono-data font-semibold">{promptPct}%</span>
+            {/if}
+          </div>
+          <div class="w-full h-1.5 rounded-full overflow-hidden" style="background-color: var(--pin-canvas);">
+            <div
+              class="h-full transition-all"
+              style={`width: ${promptPct ?? 35}%; background-color: var(--pin-accent);`}
+            ></div>
+          </div>
+        </div>
+      {/if}
+
+      {#if missingPackPrompt.errorMessage}
+        <div class="text-[11px] font-medium" style="color: var(--pin-danger);">
+          {missingPackPrompt.errorMessage}
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -1772,6 +2074,9 @@
       {checkingUpdate}
       {installingUpdate}
       {updateProgress}
+      {packs}
+      {packProgress}
+      {refreshingPacks}
       {strings}
       {isRtl}
       onClose={closeSettingsModal}
@@ -1797,6 +2102,11 @@
       }}
       onCheckForUpdate={() => handleCheckForUpdate(false)}
       onInstallUpdate={handleInstallUpdate}
+      onRefreshPacks={handleRefreshPacks}
+      onInstallPack={handleInstallPack}
+      onUninstallPack={handleUninstallPack}
+      onSetPackEnabled={handleSetPackEnabled}
+      onStopPackRuntime={handleStopPackRuntime}
     />
   {/if}
 

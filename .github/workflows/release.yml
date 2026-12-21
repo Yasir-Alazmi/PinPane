@@ -167,6 +167,67 @@ jobs:
             done
           fi
 
+      - name: Build & package Office Pack sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCH_KEY="${{ matrix.updater_key }}"
+          TARGET_TRIPLE="${{ matrix.target }}"
+          VER="${{ needs.prepare-release.outputs.version }}"
+          TAG="v${VER}"
+          REPO="${{ github.repository }}"
+          PACK_OUT="release-stage/${ARCH_KEY}/packs"
+          BIN_EXT=""
+          if [[ "$ARCH_KEY" == windows-* ]]; then
+            BIN_EXT=".exe"
+          fi
+          BIN_NAME="pinpane-pack-office${BIN_EXT}"
+          BIN_PATH="target/${TARGET_TRIPLE}/release/${BIN_NAME}"
+          ZIP_NAME="pinpane-pack-office-${VER}-${ARCH_KEY}.zip"
+          ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
+          SIDECAR_PATH="${PACK_OUT}/pinpane-pack-office-${ARCH_KEY}.pack.json"
+
+          cargo build --release -p pack-office --target "$TARGET_TRIPLE"
+          if [ ! -f "$BIN_PATH" ]; then
+            echo "Missing built pack binary: $BIN_PATH" >&2
+            exit 1
+          fi
+          "$BIN_PATH" --healthcheck
+
+          mkdir -p "$PACK_OUT"
+          rm -f "$ZIP_PATH"
+          if [[ "$ARCH_KEY" == windows-* ]]; then
+            powershell.exe -NoProfile -Command "Compress-Archive -Path '$BIN_PATH' -DestinationPath '$ZIP_PATH' -Force"
+          else
+            zip -j -9 "$ZIP_PATH" "$BIN_PATH"
+          fi
+
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const [binPath, zipPath, sidecarPath, archKey, ver, tag, repo, binName, zipName] = process.argv.slice(1);
+            const zipBuf = fs.readFileSync(zipPath);
+            const binStat = fs.statSync(binPath);
+            const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+            const sidecar = {
+              packId: "office-engine",
+              version: ver,
+              protocolVersion: 1,
+              supportedExtensions: ["docx", "pptx", "doc", "ppt"],
+              capabilities: ["inspect", "convertToPdf", "extractText"],
+              arch: archKey,
+              artifact: {
+                url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
+                sha256,
+                downloadBytes: zipBuf.length,
+                installedBytes: binStat.size,
+                binaryName: binName
+              }
+            };
+            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
+            console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
+          ' "$BIN_PATH" "$ZIP_PATH" "$SIDECAR_PATH" "$ARCH_KEY" "$VER" "$TAG" "$REPO" "$BIN_NAME" "$ZIP_NAME"
+
       - name: Build & collect macOS Intel (x86_64-apple-darwin) on same runner
         if: matrix.platform == 'macos-latest'
         shell: bash
@@ -195,6 +256,45 @@ jobs:
           for f in "$BUNDLE_DIR"/dmg/*.dmg; do
             [ -f "$f" ] && cp "$f" "$OUT_DIR/$(basename "$f")"
           done
+
+          cargo build --release -p pack-office --target x86_64-apple-darwin
+          PACK_BIN="target/x86_64-apple-darwin/release/pinpane-pack-office"
+          PACK_OUT="${OUT_DIR}/packs"
+          ZIP_NAME="pinpane-pack-office-${VER}-darwin-x86_64.zip"
+          ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
+          SIDECAR_PATH="${PACK_OUT}/pinpane-pack-office-darwin-x86_64.pack.json"
+          if [ ! -f "$PACK_BIN" ]; then
+            echo "Missing built macOS x64 pack binary: $PACK_BIN" >&2
+            exit 1
+          fi
+          mkdir -p "$PACK_OUT"
+          rm -f "$ZIP_PATH"
+          zip -j -9 "$ZIP_PATH" "$PACK_BIN"
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const [binPath, zipPath, sidecarPath, ver, repo, zipName] = process.argv.slice(1);
+            const zipBuf = fs.readFileSync(zipPath);
+            const binStat = fs.statSync(binPath);
+            const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+            const sidecar = {
+              packId: "office-engine",
+              version: ver,
+              protocolVersion: 1,
+              supportedExtensions: ["docx", "pptx", "doc", "ppt"],
+              capabilities: ["inspect", "convertToPdf", "extractText"],
+              arch: "darwin-x86_64",
+              artifact: {
+                url: `https://github.com/${repo}/releases/download/v${ver}/${zipName}`,
+                sha256,
+                downloadBytes: zipBuf.length,
+                installedBytes: binStat.size,
+                binaryName: "pinpane-pack-office"
+              }
+            };
+            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
+            console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
+          ' "$PACK_BIN" "$ZIP_PATH" "$SIDECAR_PATH" "$VER" "${{ github.repository }}" "$ZIP_NAME"
 
       - uses: actions/upload-artifact@v7
         if: matrix.platform == 'macos-latest'
@@ -269,9 +369,31 @@ jobs:
               for (const entry of fs.readdirSync(fullArch).sort()) {
                 if (entry.endsWith('.sig')) continue;
                 const full = path.join(fullArch, entry);
+                if (!fs.lstatSync(full).isFile()) continue;
                 const kind = entry.endsWith('-portable.zip') ? 'Portable ZIP' : 'Installer / Bundle';
                 addFileRow(`${archDir}/${entry}`, kind, full);
               }
+              const packsDir = path.join(fullArch, 'packs');
+              if (fs.existsSync(packsDir) && fs.lstatSync(packsDir).isDirectory()) {
+                for (const pEntry of fs.readdirSync(packsDir).sort()) {
+                  if (!pEntry.endsWith('.zip')) continue;
+                  const pFull = path.join(packsDir, pEntry);
+                  if (!fs.lstatSync(pFull).isFile()) continue;
+                  addFileRow(`${archDir}/packs/${pEntry}`, 'Pack ZIP', pFull);
+                }
+              }
+            }
+          }
+
+          const packTargetTriple = process.env.TARGET_TRIPLE || '${{ matrix.target }}';
+          const packBinTargets = [
+            [`target/${packTargetTriple}/release/pinpane-pack-office.exe`, 'Pack Binary (Windows)'],
+            [`target/${packTargetTriple}/release/pinpane-pack-office`, 'Pack Binary'],
+            ['target/x86_64-apple-darwin/release/pinpane-pack-office', 'Pack Binary (macOS x64)'],
+          ];
+          for (const [binRel, kind] of packBinTargets) {
+            if (fs.existsSync(binRel) && fs.lstatSync(binRel).isFile()) {
+              addFileRow(binRel, kind, binRel);
             }
           }
 
@@ -369,12 +491,40 @@ jobs:
             };
           };
 
+          const packEntries = {};
+
           for (const folder of fs.readdirSync(root)) {
             const dir = path.join(root, folder);
             if (!fs.statSync(dir).isDirectory()) continue;
             for (const entry of fs.readdirSync(dir)) {
               const full = path.join(dir, entry);
+              if (fs.statSync(full).isDirectory()) {
+                if (entry === 'packs') {
+                  for (const pEntry of fs.readdirSync(full)) {
+                    const pFull = path.join(full, pEntry);
+                    if (!fs.statSync(pFull).isFile()) continue;
+                    if (pEntry.endsWith('.zip')) {
+                      uploadFiles.push(pFull);
+                    } else if (pEntry.endsWith('.pack.json')) {
+                      const sidecar = JSON.parse(fs.readFileSync(pFull, 'utf8'));
+                      if (!packEntries[sidecar.packId]) {
+                        packEntries[sidecar.packId] = {
+                          id: sidecar.packId,
+                          version: sidecar.version,
+                          protocolVersion: sidecar.protocolVersion,
+                          supportedExtensions: sidecar.supportedExtensions || [],
+                          capabilities: sidecar.capabilities || [],
+                          platforms: {},
+                        };
+                      }
+                      packEntries[sidecar.packId].platforms[sidecar.arch] = sidecar.artifact;
+                    }
+                  }
+                }
+                continue;
+              }
               if (!fs.statSync(full).isFile()) continue;
+              if (entry.startsWith('pinpane-pack-') || entry.endsWith('.pack.json')) continue;
               uploadFiles.push(full);
               if (entry.endsWith('.sig')) continue;
               if (folder === 'dist-windows-x86_64') {
@@ -402,6 +552,26 @@ jobs:
           if (Object.keys(platforms).length === 0) {
             throw new Error('No signed updater bundles found across any platform.');
           }
+          if (Object.keys(packEntries).length === 0) {
+            throw new Error('No optional pack manifests (*.pack.json) found across any platform.');
+          }
+
+          const sortedPacks = Object.keys(packEntries)
+            .sort()
+            .map((packId) => {
+              const entry = packEntries[packId];
+              const sortedPlatforms = {};
+              for (const arch of Object.keys(entry.platforms).sort()) {
+                sortedPlatforms[arch] = entry.platforms[arch];
+              }
+              return { ...entry, platforms: sortedPlatforms };
+            });
+
+          const packsManifest = {
+            schemaVersion: 1,
+            generatedAt: new Date().toISOString(),
+            packs: sortedPacks,
+          };
 
           const manifest = {
             version,
@@ -417,6 +587,10 @@ jobs:
           const manifestPath = path.join('release-out', 'latest.json');
           fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
           console.log('Generated latest.json:', JSON.stringify(manifest, null, 2));
+
+          const packsManifestPath = path.join('release-out', 'packs-manifest.json');
+          fs.writeFileSync(packsManifestPath, JSON.stringify(packsManifest, null, 2));
+          console.log('Generated packs-manifest.json:', JSON.stringify(packsManifest, null, 2));
           EOF
 
       - name: Publish signed GitHub Release

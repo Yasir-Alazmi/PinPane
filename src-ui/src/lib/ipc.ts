@@ -7,6 +7,7 @@ import type {
   EditSessionMeta,
   LineEnding,
   OverlayState,
+  PackStatusInfo,
   PinPaneSettings,
   SaveAsTextResult,
   SavedSessionState,
@@ -153,6 +154,30 @@ export async function clearOfficeCache(): Promise<number> {
     if (typeof result.freedMb === 'number') return result.freedMb * 1024 * 1024;
   }
   return 0;
+}
+
+export async function listPacks(): Promise<PackStatusInfo[]> {
+  return invoke<PackStatusInfo[]>('list_packs');
+}
+
+export async function refreshPackCatalog(): Promise<PackStatusInfo[]> {
+  return invoke<PackStatusInfo[]>('refresh_pack_catalog');
+}
+
+export async function installPack(packId: string): Promise<PackStatusInfo> {
+  return invoke<PackStatusInfo>('install_pack', { packId });
+}
+
+export async function uninstallPack(packId: string): Promise<PackStatusInfo> {
+  return invoke<PackStatusInfo>('uninstall_pack', { packId });
+}
+
+export async function setPackEnabled(packId: string, enabled: boolean): Promise<PackStatusInfo> {
+  return invoke<PackStatusInfo>('set_pack_enabled', { packId, enabled });
+}
+
+export async function stopPackRuntime(packId: string): Promise<PackStatusInfo> {
+  return invoke<PackStatusInfo>('stop_pack_runtime', { packId });
 }
 
 export async function getWindowState(): Promise<WindowStateInfo> {

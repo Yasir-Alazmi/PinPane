@@ -12,15 +12,17 @@ workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+blake3.workspace = true
 bytes.workspace = true
 doc-core = { path = "../crates/doc-core" }
-engine-office = { path = "../crates/engine-office" }
 engine-pdf = { path = "../crates/engine-pdf" }
 engine-sheet = { path = "../crates/engine-sheet" }
 overlay-os = { path = "../crates/overlay-os" }
+pack-sdk = { path = "../crates/pack-sdk" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-global-shortcut.workspace = true
@@ -30,6 +32,7 @@ tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+zip.workspace = true
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater.workspace = true

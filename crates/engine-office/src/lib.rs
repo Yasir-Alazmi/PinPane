@@ -4,25 +4,10 @@ use std::time::UNIX_EPOCH;
 
 use doc_core::{DocError, DocResult, DocumentFormat, DocumentMeta, SafeArchiveGuard};
 use office2pdf::config::{ConvertOptions, XlsxUiScript};
+pub use pack_sdk::{OfficeConvertConfig, office_cache_key_for_path, office_cached_pdf_path};
 
 /// Default disk cache ceiling for converted Office PDFs: 500 MiB.
 pub const DEFAULT_OFFICE_DISK_CACHE_BYTES: u64 = 500 * 1024 * 1024;
-
-/// Office-to-PDF conversion options controlled by user settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OfficeConvertConfig {
-    pub include_hidden_slides: bool,
-    pub xlsx_ui_script: String,
-}
-
-impl Default for OfficeConvertConfig {
-    fn default() -> Self {
-        Self {
-            include_hidden_slides: false,
-            xlsx_ui_script: "latin".to_owned(),
-        }
-    }
-}
 
 /// Bounded BLAKE3 disk cache converting DOCX/PPTX/XLSX to PDF via `office2pdf`
 /// and extracting fallback/legacy text via `office_oxide`.
@@ -115,8 +100,8 @@ impl OfficeEngine {
         SafeArchiveGuard::default().validate_path(path)?;
         fs::create_dir_all(&self.cache_dir)?;
 
-        let cache_key = compute_cache_key(path, cfg)?;
-        let cached_pdf = self.cache_dir.join(format!("{cache_key}.pdf"));
+        let cache_key = office_cache_key_for_path(path, cfg)?;
+        let cached_pdf = office_cached_pdf_path(&self.cache_dir, &cache_key);
         if cached_pdf.is_file() {
             return Ok(cached_pdf);
         }
@@ -208,24 +193,6 @@ impl OfficeEngine {
     }
 }
 
-fn compute_cache_key(path: &Path, cfg: &OfficeConvertConfig) -> DocResult<String> {
-    let meta = fs::metadata(path)?;
-    let size = meta.len();
-    let mtime = meta
-        .modified()?
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-
-    let mut hasher = blake3::Hasher::new();
-    let mut file = fs::File::open(path)?;
-    std::io::copy(&mut file, &mut hasher)?;
-    hasher.update(&size.to_le_bytes());
-    hasher.update(&mtime.to_le_bytes());
-    hasher.update(&[u8::from(cfg.include_hidden_slides)]);
-    hasher.update(cfg.xlsx_ui_script.as_bytes());
-    Ok(hasher.finalize().to_hex().to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,12 +210,12 @@ mod tests {
             include_hidden_slides: true,
             xlsx_ui_script: "latin".to_owned(),
         };
-        let k1 = compute_cache_key(&f, &cfg1)?;
-        let k_opt = compute_cache_key(&f, &cfg2)?;
+        let k1 = office_cache_key_for_path(&f, &cfg1)?;
+        let k_opt = office_cache_key_for_path(&f, &cfg2)?;
         assert_ne!(k1, k_opt);
 
         fs::write(&f, b"v2-longer")?;
-        let k2 = compute_cache_key(&f, &cfg1)?;
+        let k2 = office_cache_key_for_path(&f, &cfg1)?;
         assert_ne!(k1, k2);
         fs::remove_dir_all(&dir)?;
         Ok(())

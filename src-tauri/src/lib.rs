@@ -1,5 +1,7 @@
 mod commands;
 mod edit_commands;
+mod pack_commands;
+mod packs;
 mod protocol;
 mod settings;
 mod state;
@@ -7,9 +9,10 @@ mod text_edit_commands;
 mod tray;
 mod updater;
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -28,10 +31,8 @@ pub fn run() {
                 let _ = win.unminimize();
                 state::recover_window_visibility(&win);
             }
-            if let Some(file_arg) = argv.get(1)
-                && PathBuf::from(file_arg).is_file()
-            {
-                let _ = app.emit("app://open-path", file_arg);
+            for file_path in collect_cli_file_paths(argv.iter().skip(1)) {
+                let _ = app.emit("app://open-path", file_path);
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -74,10 +75,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             let _ = app.handle().plugin(tauri_nspanel::init());
 
-            let startup_paths: Vec<String> = std::env::args()
-                .skip(1)
-                .filter(|arg| PathBuf::from(arg).is_file())
-                .collect();
+            let startup_paths = collect_cli_file_paths(std::env::args_os().skip(1));
             if !startup_paths.is_empty()
                 && let Ok(mut pending) = app.state::<AppState>().pending_open_paths.lock()
             {
@@ -125,6 +123,12 @@ pub fn run() {
             edit_commands::set_edit_dirty,
             edit_commands::sync_edit_focus_override,
             edit_commands::list_dirty_doc_ids,
+            pack_commands::list_packs,
+            pack_commands::refresh_pack_catalog,
+            pack_commands::install_pack,
+            pack_commands::uninstall_pack,
+            pack_commands::set_pack_enabled,
+            pack_commands::stop_pack_runtime,
             text_edit_commands::read_text_document_for_edit,
             text_edit_commands::write_text_recovery_draft,
             text_edit_commands::clear_text_recovery_draft,
@@ -134,9 +138,36 @@ pub fn run() {
             text_edit_commands::check_edit_file_status,
         ]);
 
-    if let Err(err) = builder.run(tauri::generate_context!()) {
-        tracing::error!(error = %err, "PinPane exited with runtime error");
+    match builder.build(tauri::generate_context!()) {
+        Ok(app) => app.run(|app_handle, event| {
+            if let RunEvent::Exit = event
+                && let Some(state) = app_handle.try_state::<AppState>()
+            {
+                state.packs.shutdown_all();
+            }
+        }),
+        Err(err) => {
+            tracing::error!(error = %err, "PinPane exited with runtime error");
+        }
     }
+}
+
+fn collect_cli_file_paths<I, S>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .filter_map(|raw| {
+            let lossy = raw.as_ref().to_string_lossy();
+            let trimmed = lossy.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return None;
+            }
+            let path = PathBuf::from(trimmed);
+            path.is_file().then(|| trimmed.to_owned())
+        })
+        .collect()
 }
 
 fn register_global_hotkeys(app: &AppHandle) {
@@ -204,4 +235,24 @@ fn init_local_tracing() {
         .with(env_filter)
         .with(tracing_subscriber::fmt::layer().with_writer(file_appender))
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_cli_file_paths;
+
+    #[test]
+    fn collect_cli_file_paths_trims_quotes_and_skips_flags() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_cli_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let f = dir.join("quoted sample.md");
+        std::fs::write(&f, b"# test")?;
+
+        let quoted = format!("\"{}\"", f.display());
+        let parsed = collect_cli_file_paths(["--flag", "-psn_0_123", quoted.as_str(), "missing.pdf"]);
+        assert_eq!(parsed, vec![f.to_string_lossy().into_owned()]);
+
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 }

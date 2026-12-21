@@ -314,6 +314,40 @@ export interface RecentFileEntry {
   format: DocumentFormat;
 }
 
+export type PackKind = 'sidecarBinary' | 'builtinLazy' | 'comingSoon';
+export type PackRuntimeState =
+  | 'notInstalled'
+  | 'downloading'
+  | 'installedIdle'
+  | 'running'
+  | 'disabled'
+  | 'error';
+export type PackProgressPhase = 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error';
+
+export interface PackStatusInfo {
+  id: string;
+  kind: PackKind;
+  version: string | null;
+  remoteVersion: string | null;
+  installed: boolean;
+  enabled: boolean;
+  state: PackRuntimeState;
+  pid: number | null;
+  installedBytes: number;
+  downloadBytes: number | null;
+  supportedExtensions: string[];
+  capabilities: string[];
+  error: string | null;
+}
+
+export interface PackProgressEvent {
+  packId: string;
+  phase: PackProgressPhase;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  message: string | null;
+}
+
 export interface OpenTab {
   meta: DocumentMeta;
   currentPage: number;

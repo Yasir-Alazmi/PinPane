@@ -1,0 +1,478 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use doc_core::DocResult;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+/// Shared protocol version between Core PackManager and external sidecar binaries.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Built-in / on-demand / upcoming pack identifiers matching frontend & manifest contracts.
+pub const TEXT_EDITOR_PACK_ID: &str = "text-editor";
+pub const OFFICE_PACK_ID: &str = "office-engine";
+pub const PDF_STUDIO_PACK_ID: &str = "pdf-studio";
+pub const SHEET_EDITOR_PACK_ID: &str = "sheet-editor";
+pub const IMAGE_STUDIO_PACK_ID: &str = "image-studio";
+pub const FORMAT_CONVERTER_PACK_ID: &str = "format-converter";
+
+#[derive(Debug, Error)]
+pub enum PackSdkError {
+    #[error("I/O error while processing pack data: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SHA-256 verification failed: expected {expected}, actual {actual}")]
+    Sha256Mismatch { expected: String, actual: String },
+    #[error("Invalid SHA-256 digest format: {0}")]
+    InvalidDigest(String),
+}
+
+/// Office-to-PDF conversion options shared between Core cache lookup and `pack-office`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OfficeConvertConfig {
+    pub include_hidden_slides: bool,
+    pub xlsx_ui_script: String,
+}
+
+impl Default for OfficeConvertConfig {
+    fn default() -> Self {
+        Self {
+            include_hidden_slides: false,
+            xlsx_ui_script: "latin".to_owned(),
+        }
+    }
+}
+
+/// Compute the deterministic cache key `(BLAKE3(content) + size + mtime + options)` for an Office file.
+pub fn office_cache_key_for_path(path: &Path, cfg: &OfficeConvertConfig) -> DocResult<String> {
+    let meta = fs::metadata(path)?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let mut hasher = blake3::Hasher::new();
+    let mut file = File::open(path)?;
+    std::io::copy(&mut file, &mut hasher)?;
+    hasher.update(&size.to_le_bytes());
+    hasher.update(&mtime.to_le_bytes());
+    hasher.update(&[u8::from(cfg.include_hidden_slides)]);
+    hasher.update(cfg.xlsx_ui_script.as_bytes());
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Expected on-disk cached PDF path inside `cache_dir` for `cache_key`.
+#[must_use]
+pub fn office_cached_pdf_path(cache_dir: &Path, cache_key: &str) -> PathBuf {
+    cache_dir.join(format!("{cache_key}.pdf"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackKind {
+    SidecarBinary,
+    BuiltinLazy,
+    ComingSoon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackRuntimeState {
+    NotInstalled,
+    Downloading,
+    InstalledIdle,
+    Running,
+    Disabled,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackStatusInfo {
+    pub id: String,
+    pub kind: PackKind,
+    pub version: Option<String>,
+    pub remote_version: Option<String>,
+    pub installed: bool,
+    pub enabled: bool,
+    pub state: PackRuntimeState,
+    pub pid: Option<u32>,
+    pub installed_bytes: u64,
+    pub download_bytes: Option<u64>,
+    pub supported_extensions: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackProgressPhase {
+    Downloading,
+    Verifying,
+    Extracting,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackProgressEvent {
+    pub pack_id: String,
+    pub phase: PackProgressPhase,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePackArtifact {
+    pub url: String,
+    pub sha256: String,
+    pub download_bytes: u64,
+    pub installed_bytes: u64,
+    pub binary_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePackEntry {
+    pub id: String,
+    pub version: String,
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub supported_extensions: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    pub platforms: BTreeMap<String, RemotePackArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacksManifest {
+    pub schema_version: u32,
+    pub generated_at: String,
+    pub packs: Vec<RemotePackEntry>,
+}
+
+impl PacksManifest {
+    #[must_use]
+    pub fn find_pack(&self, pack_id: &str) -> Option<&RemotePackEntry> {
+        self.packs.iter().find(|p| p.id == pack_id)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackHandshake {
+    pub pack_id: String,
+    pub pack_version: String,
+    pub protocol_version: u32,
+    pub capabilities: Vec<String>,
+    pub supported_extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "camelCase")]
+pub enum PackMethod {
+    Handshake,
+    OfficeInspect {
+        #[serde(rename = "docId")]
+        doc_id: String,
+        path: PathBuf,
+    },
+    OfficeConvertToPdf {
+        path: PathBuf,
+        #[serde(rename = "cacheDir")]
+        cache_dir: PathBuf,
+        config: OfficeConvertConfig,
+    },
+    OfficeExtractText {
+        path: PathBuf,
+    },
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRequest {
+    pub id: u64,
+    #[serde(flatten)]
+    pub method: PackMethod,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeConvertResult {
+    pub pdf_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeExtractTextResult {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRpcError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackResponse {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<PackRpcError>,
+}
+
+impl PackResponse {
+    #[must_use]
+    pub fn success(id: u64, result: serde_json::Value) -> Self {
+        Self {
+            id,
+            ok: true,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    #[must_use]
+    pub fn err(id: u64, code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            ok: false,
+            result: None,
+            error: Some(PackRpcError {
+                code: code.into(),
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+/// Platform target key matching PinPane release manifest naming (`windows-x86_64`, `darwin-aarch64`, etc.).
+#[must_use]
+pub const fn current_platform_key() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "windows-x86_64"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "windows-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "darwin-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "darwin-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-x86_64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-aarch64"
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+/// Compute lowercase SHA-256 hex digest of a file on disk using streaming 64 KiB reads.
+pub fn compute_sha256_hex(file_path: &Path) -> Result<String, PackSdkError> {
+    let mut file = File::open(file_path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+/// Verify a file's SHA-256 digest matches `expected_hex` (case-insensitive 64 hex chars).
+pub fn verify_sha256_hex(file_path: &Path, expected_hex: &str) -> Result<String, PackSdkError> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(PackSdkError::InvalidDigest(expected_hex.to_owned()));
+    }
+    let actual = compute_sha256_hex(file_path)?;
+    if actual != expected {
+        return Err(PackSdkError::Sha256Mismatch { expected, actual });
+    }
+    Ok(actual)
+}
+
+/// Resolve platform binary filename for a pack executable base name.
+#[must_use]
+pub fn platform_binary_name(base_name: &str) -> String {
+    #[cfg(windows)]
+    {
+        if base_name.ends_with(".exe") {
+            base_name.to_owned()
+        } else {
+            format!("{base_name}.exe")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        base_name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn office_cache_key_changes_when_content_or_options_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_packsdk_key_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let f = dir.join("sample.docx");
+        fs::write(&f, b"v1")?;
+
+        let cfg1 = OfficeConvertConfig::default();
+        let cfg2 = OfficeConvertConfig {
+            include_hidden_slides: true,
+            xlsx_ui_script: "latin".to_owned(),
+        };
+        let k1 = office_cache_key_for_path(&f, &cfg1)?;
+        let k_opt = office_cache_key_for_path(&f, &cfg2)?;
+        assert_ne!(k1, k_opt);
+
+        fs::write(&f, b"v2-longer")?;
+        let k2 = office_cache_key_for_path(&f, &cfg1)?;
+        assert_ne!(k1, k2);
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn verify_sha256_hex_accepts_match_and_rejects_mismatch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_packsdk_sha_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let f = dir.join("payload.bin");
+        fs::write(&f, b"pinpane-pack-test")?;
+
+        let expected = compute_sha256_hex(&f)?;
+        assert_eq!(verify_sha256_hex(&f, &expected.to_ascii_uppercase())?, expected);
+
+        let bad = "0".repeat(64);
+        assert!(matches!(
+            verify_sha256_hex(&f, &bad),
+            Err(PackSdkError::Sha256Mismatch { .. })
+        ));
+        assert!(matches!(
+            verify_sha256_hex(&f, "not-a-sha"),
+            Err(PackSdkError::InvalidDigest(_))
+        ));
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pack_rpc_roundtrip_serializes_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+        let req = PackRequest {
+            id: 7,
+            method: PackMethod::OfficeConvertToPdf {
+                path: PathBuf::from("deck.pptx"),
+                cache_dir: PathBuf::from("cache"),
+                config: OfficeConvertConfig {
+                    include_hidden_slides: true,
+                    xlsx_ui_script: "hangul".to_owned(),
+                },
+            },
+        };
+        let encoded = serde_json::to_string(&req)?;
+        let decoded: PackRequest = serde_json::from_str(&encoded)?;
+        assert_eq!(decoded, req);
+        assert!(encoded.contains("\"method\":\"officeConvertToPdf\""));
+
+        let resp = PackResponse::success(7, serde_json::json!({ "pdfPath": "cache/abc.pdf" }));
+        let resp_json = serde_json::to_string(&resp)?;
+        let resp_dec: PackResponse = serde_json::from_str(&resp_json)?;
+        assert_eq!(resp_dec, resp);
+        Ok(())
+    }
+
+    #[test]
+    fn current_platform_key_is_known() {
+        assert_ne!(current_platform_key(), "unknown");
+    }
+
+    /// Locks the exact JSON shape emitted by `.github/workflows/release.yml` (`publish-release`).
+    #[test]
+    fn packs_manifest_parses_release_workflow_shape() -> Result<(), Box<dyn std::error::Error>> {
+        let raw = r#"{
+          "schemaVersion": 1,
+          "generatedAt": "2026-12-21T00:00:00.000Z",
+          "packs": [{
+            "id": "office-engine",
+            "version": "0.3.0",
+            "protocolVersion": 1,
+            "supportedExtensions": ["docx", "pptx", "doc", "ppt"],
+            "capabilities": ["inspect", "convertToPdf", "extractText"],
+            "platforms": {
+              "windows-x86_64": {
+                "url": "https://example.invalid/pinpane-pack-office-0.3.0-windows-x86_64.zip",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "downloadBytes": 8,
+                "installedBytes": 123,
+                "binaryName": "pinpane-pack-office.exe"
+              }
+            }
+          }]
+        }"#;
+        let manifest: PacksManifest = serde_json::from_str(raw)?;
+        assert_eq!(manifest.schema_version, 1);
+        let entry = manifest
+            .find_pack(OFFICE_PACK_ID)
+            .ok_or("office-engine entry missing")?;
+        assert_eq!(entry.protocol_version, PROTOCOL_VERSION);
+        let artifact = entry
+            .platforms
+            .get("windows-x86_64")
+            .ok_or("windows-x86_64 artifact missing")?;
+        assert_eq!(artifact.download_bytes, 8);
+        assert_eq!(artifact.installed_bytes, 123);
+        assert_eq!(artifact.binary_name, "pinpane-pack-office.exe");
+        Ok(())
+    }
+}

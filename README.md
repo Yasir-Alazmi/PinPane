@@ -36,7 +36,7 @@
 | :--- | :--- | :--- |
 | **PDF** | `.pdf` | Non-V8 PDFium binary streaming (`pinpane://`, zero Base64), 150 MiB byte-bounded LRU cache, Thumbnails sidebar, Continuous / Single / Grid modes, Fit Width / Page, Rotate `90°`, Hand Pan (`Space+drag`), Normal / Sepia / Night Invert paper modes |
 | **Spreadsheets** | `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.tsv` | Virtualized grid, Auto-RTL detection, Freeze Row 1, Dense / Comfy rows, Copy MD / CSV / Cell, live selection stats (`Count · Sum · Avg`) |
-| **Office** | `.docx`, `.doc`, `.pptx`, `.ppt` | Offline conversion cached locally for instant reopening; legacy binary `.doc` / `.ppt` display extracted plain text |
+| **Office** | `.docx`, `.doc`, `.pptx`, `.ppt` | On-demand `office-engine` isolated sidecar pack (1-click install with SHA-256 verification); cached locally for instant reopening; legacy `.doc` / `.ppt` display extracted plain text |
 | **Markdown** | `.md`, `.markdown` | Crisp rendered & raw views, Auto / RTL / LTR direction, `72ch` reading measure or Full Width, adjustable font size, one-click code copy |
 | **Structured Text** | `.txt`, `.json`, `.toml`, `.yaml`, `.yml`, `.log`, `.ini`, `.conf` | Fast read mode with find & syntax-ready editing on demand |
 | **Images** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp` | Fit / `100%`, smooth zoom, Rotate `90°`, Flip H / V, Dark Check / Light Check / Solid backgrounds |
@@ -53,6 +53,12 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
   3. **Export in Another Format** — exports a copy (e.g., `HTML` or `TXT`) without changing the active tab.
   *(Optional **Direct Save** mode is available in Settings.)*
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
+
+### Modular Pack System (`Core vs On-Demand Engine Packs`)
+PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
+- **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office engine weight in the Core binary.
+- **In-App Packs Manager (`Settings → Packs`):** Browse available packs, toggle built-in lazy packs (`text-editor`), install/update/uninstall optional engine packs in one click, inspect live running PIDs, or stop a running sidecar immediately.
+- **Isolated `office-engine` Sidecar (`pinpane-pack-office`):** Downloaded on demand from GitHub Releases with strict SHA-256 verification and zip-slip/symlink rejection, launched out-of-process over JSON-RPC with a cache-first fast path, and automatically shut down after **15 seconds of idle** to return memory to the OS.
 
 ### Native Bilingual AR/RTL + EN/LTR & Security-First Engineering
 - **1-Click Language & Direction Switch:** Full native Arabic (`RTL`) and English (`LTR`) interface (`AR · RTL` ↔ `EN · LTR`), Auto-RTL spreadsheets, and RTL/LTR Markdown controls.
@@ -90,13 +96,13 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
 - **Desktop Shell (`src-tauri/`):** Tauri v2 + Rust workspace handling native windowing, global hotkeys, system tray anti-lockout, signed auto-updates, atomic file I/O, and safe IPC.
 - **Frontend UI (`src-ui/`):** Svelte 5 with zero-overhead Read Mode and dynamically imported CodeMirror 6 editing bundles loaded only when `Ctrl+E` is invoked.
 - **Dedicated PDFium Actor:** Single-threaded non-V8 PDFium worker (zero PDF JavaScript) streaming raw binary page frames over `pinpane://` (`http://pinpane.localhost` on Windows) and `tauri::ipc::Response` inside a 150 MiB byte-bounded LRU cache.
-- **Hardened Parsers:** `SafeArchiveGuard` validates Office archives before extraction; converted DOCX/PPTX PDFs are cached locally for fast offline reopening.
+- **Modular Pack System & Isolated Sidecars (`pack-sdk`, `pack-office`):** Heavy Office conversion (`office-engine`) runs in an optional out-of-process `pinpane-pack-office` binary verified via SHA-256 on install, protected by `SafeArchiveGuard`, bypassed automatically on local PDF cache hits, and reaped after 15s of idle.
 
 ## Roadmap
 
-*The items below are **planned / upcoming** and are not part of `v0.2.0`:*
+*The items below are **planned / upcoming** and are not part of `v0.3.0`:*
 
-- [ ] **Modular On-Demand Pack System:** Separate the lightweight Core viewer from optional, downloadable edit engines so you install only what you need.
+- [x] **Modular On-Demand Pack System (`v0.3.0`):** Lean Core viewer decoupled from optional on-demand packs (`office-engine` sidecar + in-app Packs Manager).
 - [ ] **PDF Edit & Annotate Pack:** Text edits, annotations, merge/split, and page management.
 - [ ] **Image Studio Pack:** Cropping, annotation, resizing, and batch adjustments.
 - [ ] **Spreadsheet & Office Edit Packs:** Lightweight in-place editing for tabular and Office documents.
