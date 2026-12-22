@@ -183,10 +183,16 @@ pub struct PackHandshake {
 #[serde(rename_all = "camelCase")]
 pub enum PdfAnnotationKind {
     Highlight,
+    Underline,
+    StrikeOut,
     FreeText,
     Note,
     Rect,
+    Ellipse,
+    Line,
     Ink,
+    Image,
+    Redact,
 }
 
 /// Normalized top-left page coordinate (`0.0..=1.0`).
@@ -202,6 +208,8 @@ pub struct PdfPoint {
 pub struct PdfAnnotation {
     pub id: String,
     pub page_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_page_index: Option<usize>,
     pub kind: PdfAnnotationKind,
     pub color: String,
     pub opacity: f64,
@@ -216,6 +224,70 @@ pub struct PdfAnnotation {
     pub font_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp_png_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_end: Option<bool>,
+}
+
+/// True in-place replacement or deletion of an existing PDF digital text block or OCR line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfTextReplacement {
+    pub id: String,
+    /// Final post-page-ops 0-based page index.
+    pub page_index: usize,
+    /// Original pre-page-ops 0-based page index for PDFium object removal pre-pass.
+    pub orig_page_index: usize,
+    /// Original normalized top-left bounding box `[x, y, w, h]`.
+    pub orig_rect: [f64; 4],
+    /// Target normalized top-left bounding box `[x, y, w, h]` (may be moved/resized).
+    pub new_rect: [f64; 4],
+    /// Original PDFium top-level object indices stripped before sidecar burn-in.
+    #[serde(default)]
+    pub remove_object_indices: Vec<usize>,
+    /// Paint an opaque cover over `orig_rect` (used for scanned OCR lines or Form XObject text).
+    #[serde(default)]
+    pub paint_cover: bool,
+    /// Hex RGB color for `orig_rect` cover patch (sampled from page background).
+    #[serde(default)]
+    pub cover_color: String,
+    /// Replacement Unicode text (empty string means delete the original block).
+    pub new_text: String,
+    /// 4x HiDPI shaped PNG of the replacement text (supports Arabic RTL & full typography).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_png_base64: Option<String>,
+    /// Nominal font size in PDF points for the invisible searchable `3 Tr` Unicode layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_pt: Option<f64>,
+}
+
+/// Invisible searchable Unicode text line burned into a scanned PDF page (`3 Tr`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSearchableOcrLine {
+    pub page_index: usize,
+    pub rect: [f64; 4],
+    pub text: String,
+    pub font_size_pt: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +319,10 @@ pub struct PdfEditPlan {
     pub page_ops: Vec<PdfPageOp>,
     #[serde(default)]
     pub annotations: Vec<PdfAnnotation>,
+    #[serde(default)]
+    pub text_replacements: Vec<PdfTextReplacement>,
+    #[serde(default)]
+    pub ocr_text_layers: Vec<PdfSearchableOcrLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_baseline: Option<FileFingerprint>,
     #[serde(default)]
@@ -605,6 +681,7 @@ mod tests {
                 PdfAnnotation {
                     id: "a1".to_owned(),
                     page_index: 0,
+                    orig_page_index: Some(0),
                     kind: PdfAnnotationKind::Highlight,
                     color: "#fde047".to_owned(),
                     opacity: 0.35,
@@ -614,10 +691,22 @@ mod tests {
                     text: None,
                     font_size: None,
                     stamp_png_base64: None,
+                    fill_color: None,
+                    border_color: None,
+                    font_family: None,
+                    bold: None,
+                    italic: None,
+                    underline: None,
+                    strikethrough: None,
+                    align: None,
+                    direction: None,
+                    line_height: None,
+                    arrow_end: None,
                 },
                 PdfAnnotation {
                     id: "a2".to_owned(),
                     page_index: 0,
+                    orig_page_index: Some(0),
                     kind: PdfAnnotationKind::FreeText,
                     color: "#111827".to_owned(),
                     opacity: 1.0,
@@ -627,8 +716,63 @@ mod tests {
                     text: Some("مرحبا".to_owned()),
                     font_size: Some(16.0),
                     stamp_png_base64: Some("AAAA".to_owned()),
+                    fill_color: Some("#ffffff".to_owned()),
+                    border_color: Some("#2563eb".to_owned()),
+                    font_family: Some("IBM Plex Sans Arabic".to_owned()),
+                    bold: Some(true),
+                    italic: Some(false),
+                    underline: Some(true),
+                    strikethrough: Some(false),
+                    align: Some("right".to_owned()),
+                    direction: Some("rtl".to_owned()),
+                    line_height: Some(1.35),
+                    arrow_end: None,
+                },
+                PdfAnnotation {
+                    id: "a3".to_owned(),
+                    page_index: 0,
+                    orig_page_index: Some(0),
+                    kind: PdfAnnotationKind::Line,
+                    color: "#ef4444".to_owned(),
+                    opacity: 1.0,
+                    stroke_width: 3.0,
+                    rect: None,
+                    points: vec![PdfPoint { x: 0.1, y: 0.1 }, PdfPoint { x: 0.5, y: 0.4 }],
+                    text: None,
+                    font_size: None,
+                    stamp_png_base64: None,
+                    fill_color: None,
+                    border_color: None,
+                    font_family: None,
+                    bold: None,
+                    italic: None,
+                    underline: None,
+                    strikethrough: None,
+                    align: None,
+                    direction: None,
+                    line_height: None,
+                    arrow_end: Some(true),
                 },
             ],
+            text_replacements: vec![PdfTextReplacement {
+                id: "tr-1".to_owned(),
+                page_index: 0,
+                orig_page_index: 0,
+                orig_rect: [0.1, 0.1, 0.4, 0.04],
+                new_rect: [0.1, 0.1, 0.42, 0.045],
+                remove_object_indices: vec![3, 4],
+                paint_cover: false,
+                cover_color: "#ffffff".to_owned(),
+                new_text: "نص محرر".to_owned(),
+                rendered_png_base64: Some("BBBB".to_owned()),
+                font_size_pt: Some(14.0),
+            }],
+            ocr_text_layers: vec![PdfSearchableOcrLine {
+                page_index: 0,
+                rect: [0.1, 0.5, 0.5, 0.04],
+                text: "سطر OCR قابل للبحث".to_owned(),
+                font_size_pt: 12.0,
+            }],
             expected_baseline: None,
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -648,9 +792,32 @@ mod tests {
         assert!(json.contains("\"insertAt\":1"));
         assert!(json.contains("\"kind\":\"freeText\""));
         assert!(json.contains("\"stampPngBase64\":\"AAAA\""));
+        assert!(json.contains("\"textReplacements\":["));
+        assert!(json.contains("\"ocrTextLayers\":["));
 
         let decoded: PackRequest = serde_json::from_str(&json)?;
         assert_eq!(decoded, req);
+
+        // Verify backwards-compatible deserialization of minimal v0.4.0 PdfEditPlan JSON.
+        let legacy_json = r##"{
+          "sourcePath": "in.pdf",
+          "targetPath": "out.pdf",
+          "pageOps": [],
+          "annotations": [{
+            "id": "old-1",
+            "pageIndex": 0,
+            "kind": "highlight",
+            "color": "#fde047",
+            "opacity": 0.35,
+            "strokeWidth": 2.0,
+            "rect": [0.1, 0.1, 0.3, 0.05]
+          }]
+        }"##;
+        let legacy_plan: PdfEditPlan = serde_json::from_str(legacy_json)?;
+        assert_eq!(legacy_plan.annotations.len(), 1);
+        assert!(legacy_plan.text_replacements.is_empty());
+        assert!(legacy_plan.ocr_text_layers.is_empty());
+        assert!(legacy_plan.annotations[0].fill_color.is_none());
 
         let res = PdfApplyResult {
             status: PdfApplyStatus::Saved,

@@ -348,7 +348,18 @@ export interface PackProgressEvent {
   message: string | null;
 }
 
-export type PdfAnnotationKind = 'highlight' | 'freeText' | 'note' | 'rect' | 'ink';
+export type PdfAnnotationKind =
+  | 'highlight'
+  | 'underline'
+  | 'strikeOut'
+  | 'freeText'
+  | 'note'
+  | 'rect'
+  | 'ellipse'
+  | 'line'
+  | 'ink'
+  | 'image'
+  | 'redact';
 
 export interface PdfPoint {
   x: number;
@@ -358,6 +369,7 @@ export interface PdfPoint {
 export interface PdfAnnotation {
   id: string;
   pageIndex: number;
+  origPageIndex?: number | null;
   kind: PdfAnnotationKind;
   color: string;
   opacity: number;
@@ -367,6 +379,76 @@ export interface PdfAnnotation {
   text?: string | null;
   fontSize?: number | null;
   stampPngBase64?: string | null;
+  fillColor?: string | null;
+  borderColor?: string | null;
+  fontFamily?: string | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+  underline?: boolean | null;
+  strikethrough?: boolean | null;
+  align?: 'left' | 'center' | 'right' | null;
+  direction?: 'auto' | 'rtl' | 'ltr' | null;
+  lineHeight?: number | null;
+  arrowEnd?: boolean | null;
+}
+
+export interface PdfTextBlock {
+  id: string;
+  pageIndex: number;
+  source: 'pdfium' | 'ocr' | string;
+  text: string;
+  rect: [number, number, number, number];
+  fontSizePt: number;
+  fontFamily: string;
+  bold: boolean;
+  italic: boolean;
+  color: string;
+  bgColor: string;
+  isRtl: boolean;
+  objectIndices: number[];
+  needsBackgroundPatch: boolean;
+}
+
+export interface PdfPageTextInspection {
+  pageIndex: number;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  isScannedHint: boolean;
+  blocks: PdfTextBlock[];
+}
+
+export interface OcrLanguageInfo {
+  tag: string;
+  displayName: string;
+  nativeName: string;
+}
+
+export interface OcrCapabilities {
+  available: boolean;
+  engine: string;
+  languages: OcrLanguageInfo[];
+  defaultLanguage: string | null;
+}
+
+export interface PdfTextReplacement {
+  id: string;
+  pageIndex: number;
+  origPageIndex: number;
+  origRect: [number, number, number, number];
+  newRect: [number, number, number, number];
+  removeObjectIndices: number[];
+  paintCover: boolean;
+  coverColor: string;
+  newText: string;
+  renderedPngBase64?: string | null;
+  fontSizePt?: number | null;
+}
+
+export interface PdfSearchableOcrLine {
+  pageIndex: number;
+  rect: [number, number, number, number];
+  text: string;
+  fontSizePt: number;
 }
 
 export type PdfPageOp =

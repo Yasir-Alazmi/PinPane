@@ -1,15 +1,27 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
-  import { savePdfEdits, savePdfEditsAs, setEditDirty } from '../../ipc';
+  import {
+    getOcrCapabilities,
+    inspectPdfPageText,
+    ocrPdfPage,
+    savePdfEdits,
+    savePdfEditsAs,
+    setEditDirty,
+  } from '../../ipc';
   import type { UiStrings } from '../../i18n';
   import {
-    renderTextStampPng,
+    PDF_FONT_FAMILIES,
+    renderRichTextStampPng,
+    type PdfActiveTextEdit,
     type PdfPageSlot,
     type PdfPendingTextInput,
+    type PdfResizeHandle,
+    type PdfSelectedItem,
     type PdfStudioAnnotation,
     type PdfStudioBridgeState,
     type PdfStudioTool,
+    type PdfTextStyle,
   } from '../../pdf/renderTextStamp';
   import {
     isTabActivelyEditing,
@@ -22,13 +34,19 @@
     DocumentMeta,
     EditSaveMode,
     EditSessionMeta,
+    OcrCapabilities,
     OpenTab,
     PdfAnnotation,
     PdfPageOp,
+    PdfPageTextInspection,
     PdfPoint,
+    PdfSearchableOcrLine,
+    PdfTextBlock,
+    PdfTextReplacement,
   } from '../../types';
   import Icon, { type IconName } from '../Icon.svelte';
   import SaveDecisionDialog from './SaveDecisionDialog.svelte';
+  import SignaturePadModal from './SignaturePadModal.svelte';
 
   interface Props {
     tab: OpenTab;
@@ -69,19 +87,29 @@
     pageSlots: PdfPageSlot[];
     mergedFiles: MergedEntry[];
     annotations: PdfStudioAnnotation[];
+    textEdits: PdfActiveTextEdit[];
+    ocrSearchablePages: Record<number, boolean>;
   }
 
-  const COLOR_SWATCHES = ['#f59e0b', '#ef4444', '#10b981', '#3b82f6', '#18181b'];
-  const STROKE_SIZES = [2, 3, 5];
-  const FONT_SIZES = [13, 16, 22];
+  const QUICK_SWATCHES = ['#111827', '#ef4444', '#f59e0b', '#10b981', '#2563eb', '#7c3aed'];
+  const LINE_HEIGHTS = [1.15, 1.35, 1.6];
 
-  const TOOLS: Array<{ id: PdfStudioTool; icon: IconName }> = [
+  const PRIMARY_TOOLS: Array<{ id: PdfStudioTool; icon: IconName }> = [
     { id: 'select', icon: 'hand' },
-    { id: 'highlight', icon: 'highlighter' },
+    { id: 'editText', icon: 'textCursor' },
     { id: 'freeText', icon: 'typeText' },
-    { id: 'note', icon: 'stickyNote' },
+    { id: 'highlight', icon: 'highlighter' },
+    { id: 'underline', icon: 'underline' },
+    { id: 'strikeOut', icon: 'strikethrough' },
     { id: 'rect', icon: 'square' },
+    { id: 'ellipse', icon: 'circle' },
+    { id: 'line', icon: 'line' },
+    { id: 'arrow', icon: 'arrowUpRight' },
     { id: 'ink', icon: 'pen' },
+    { id: 'image', icon: 'image' },
+    { id: 'signature', icon: 'signature' },
+    { id: 'redact', icon: 'redact' },
+    { id: 'note', icon: 'stickyNote' },
     { id: 'eraser', icon: 'eraser' },
   ];
 
@@ -96,47 +124,166 @@
 
   let mountedDocId = '';
   let baselinePageCount = $state(1);
-  let activeTool = $state<PdfStudioTool>('highlight');
-  let activeColor = $state<string>('#f59e0b');
-  let strokeWidth = $state<number>(3);
-  let fontSize = $state<number>(16);
+  let activeTool = $state<PdfStudioTool>('editText');
+
+  // Rich persistent formatting & property bar state
+  let activeColor = $state<string>('#111827');
+  let fillMode = $state<'transparent' | 'auto' | 'custom'>('transparent');
+  let customFillColor = $state<string>('#ffffff');
+  let activeOpacity = $state<number>(1.0);
+  let strokeWidth = $state<number>(2);
+  let fontFamily = $state<string>('IBM Plex Sans Arabic');
+  let fontSize = $state<number>(14);
+  let isBold = $state<boolean>(false);
+  let isItalic = $state<boolean>(false);
+  let isUnderline = $state<boolean>(false);
+  let isStrike = $state<boolean>(false);
+  let textAlign = $state<'left' | 'center' | 'right'>('right');
+  let textDir = $state<'auto' | 'rtl' | 'ltr'>('auto');
+  let lineHeight = $state<number>(1.35);
 
   let pageSlots = $state<PdfPageSlot[]>([]);
   let mergedFiles = $state<MergedEntry[]>([]);
   let annotations = $state<PdfStudioAnnotation[]>([]);
   let draftAnnotation = $state<PdfStudioAnnotation | null>(null);
-  let selectedAnnId = $state<string | null>(null);
+  let textEdits = $state<PdfActiveTextEdit[]>([]);
+  let selectedItem = $state<PdfSelectedItem | null>(null);
+  let activeInlineEditId = $state<string | null>(null);
   let pendingTextInput = $state<PdfPendingTextInput | null>(null);
 
-  let undoStack = $state<StudioSnapshot[]>([]);
-  let redoStack = $state<StudioSnapshot[]>([]);
+  // Page text inspection & OCR state
+  let inspectedPages = $state<Record<number, PdfPageTextInspection>>({});
+  let inspectingPages = new Set<number>();
+  let ocrCaps = $state<OcrCapabilities | null>(null);
+  let selectedOcrLang = $state<string>('auto');
+  let ocrBusy = $state(false);
+  let ocrSearchablePages = $state<Record<number, boolean>>({});
+  let ocrCompletedPages = $state<Record<number, boolean>>({});
 
+  // Modals & image picker
+  let signatureModalOpen = $state(false);
+  let imageFileInputRef = $state<HTMLInputElement | null>(null);
   let saveDecisionOpen = $state(false);
   let saveDecisionBusy = $state(false);
   let isReadOnly = $state(false);
   let externalConflictOpen = $state(false);
   let pendingExitAfterSave = $state(false);
 
+  let undoStack = $state<StudioSnapshot[]>([]);
+  let redoStack = $state<StudioSnapshot[]>([]);
+
   let dragOrigin: { origPageIndex: number; x: number; y: number; points: PdfPoint[] } | null = null;
+  let transformDrag: {
+    mode: 'move' | 'resize';
+    item: PdfSelectedItem;
+    origPageIndex: number;
+    handle?: PdfResizeHandle;
+    startNx: number;
+    startNy: number;
+    startRect: [number, number, number, number];
+    startPoints?: PdfPoint[];
+    pushedUndo: boolean;
+  } | null = null;
+
   let lastSentDirty = false;
   let lastSentUndo = false;
   let lastSentRedo = false;
-  let nextAnnSeq = 1;
+  let nextSeq = 1;
+
+  function currentOrigPageIndex(): number {
+    const idx = safeSlotIndex();
+    return pageSlots[idx]?.origPageIndex ?? 0;
+  }
+
+  let currentPageInspection = $derived(inspectedPages[currentOrigPageIndex()] ?? null);
+  let currentPageHasOcr = $derived(Boolean(ocrCompletedPages[currentOrigPageIndex()]));
+  let currentPageEmbedSearchable = $derived(Boolean(ocrSearchablePages[currentOrigPageIndex()]));
+
+  let pageBlocksMap = $derived.by(() => {
+    const map: Record<number, PdfTextBlock[]> = {};
+    for (const [k, v] of Object.entries(inspectedPages)) {
+      map[Number(k)] = v.blocks;
+    }
+    return map;
+  });
+
+  let pageScannedMap = $derived.by(() => {
+    const map: Record<number, boolean> = {};
+    for (const [k, v] of Object.entries(inspectedPages)) {
+      map[Number(k)] = v.isScannedHint;
+    }
+    return map;
+  });
+
+  function getPageDimsPt(origPageIndex: number): { widthPt: number; heightPt: number } {
+    const dims = tab.meta.pageDimensions;
+    const found =
+      dims && dims.length > 0
+        ? (dims[origPageIndex] ?? dims.find((d) => d.pageIndex === origPageIndex) ?? dims[0])
+        : null;
+    return {
+      widthPt: found && found.widthPt > 0 ? found.widthPt : 595,
+      heightPt: found && found.heightPt > 0 ? found.heightPt : 842,
+    };
+  }
+
+  function currentFillColorForStyle(paperFallback = '#ffffff'): string | null {
+    if (fillMode === 'transparent') return null;
+    if (fillMode === 'auto') return paperFallback;
+    return customFillColor;
+  }
+
+  function currentTextStyle(paperFallback = '#ffffff'): PdfTextStyle {
+    return {
+      fontFamily,
+      fontSizePt: fontSize,
+      bold: isBold,
+      italic: isItalic,
+      underline: isUnderline,
+      strikethrough: isStrike,
+      color: activeColor,
+      fillColor: currentFillColorForStyle(paperFallback),
+      borderColor: null,
+      borderWidth: 0,
+      align: textAlign,
+      direction: textDir,
+      lineHeight,
+      opacity: activeOpacity,
+    };
+  }
 
   function toolLabel(id: PdfStudioTool): string {
     switch (id) {
       case 'select':
         return strings.pdfToolSelect;
-      case 'highlight':
-        return strings.pdfToolHighlight;
+      case 'editText':
+        return strings.pdfToolEditText;
       case 'freeText':
         return strings.pdfToolFreeText;
-      case 'note':
-        return strings.pdfToolNote;
+      case 'highlight':
+        return strings.pdfToolHighlight;
+      case 'underline':
+        return strings.pdfToolUnderline;
+      case 'strikeOut':
+        return strings.pdfToolStrikeOut;
       case 'rect':
         return strings.pdfToolRect;
+      case 'ellipse':
+        return strings.pdfToolEllipse;
+      case 'line':
+        return strings.pdfToolLine;
+      case 'arrow':
+        return strings.pdfToolArrow;
       case 'ink':
         return strings.pdfToolInk;
+      case 'image':
+        return strings.pdfToolImage;
+      case 'signature':
+        return strings.pdfToolSignature;
+      case 'redact':
+        return strings.pdfToolRedact;
+      case 'note':
+        return strings.pdfToolNote;
       case 'eraser':
         return strings.pdfToolEraser;
     }
@@ -151,11 +298,20 @@
         rect: a.rect ? ([...a.rect] as [number, number, number, number]) : null,
         points: a.points ? a.points.map((p) => ({ ...p })) : undefined,
       })),
+      textEdits: textEdits.map((te) => ({
+        ...te,
+        origRect: [...te.origRect] as [number, number, number, number],
+        rect: [...te.rect] as [number, number, number, number],
+        removeObjectIndices: [...te.removeObjectIndices],
+        style: { ...te.style },
+      })),
+      ocrSearchablePages: { ...ocrSearchablePages },
     };
   }
 
   function hasPendingChanges(): boolean {
-    if (annotations.length > 0 || mergedFiles.length > 0) return true;
+    if (annotations.length > 0 || mergedFiles.length > 0 || textEdits.length > 0) return true;
+    if (Object.values(ocrSearchablePages).some(Boolean)) return true;
     if (pageSlots.length !== baselinePageCount) return true;
     for (let i = 0; i < pageSlots.length; i++) {
       if (pageSlots[i].origPageIndex !== i || pageSlots[i].extraRotDeg % 360 !== 0) {
@@ -189,7 +345,10 @@
     pageSlots = snap.pageSlots;
     mergedFiles = snap.mergedFiles;
     annotations = snap.annotations;
-    selectedAnnId = null;
+    textEdits = snap.textEdits;
+    ocrSearchablePages = snap.ocrSearchablePages;
+    selectedItem = null;
+    activeInlineEditId = null;
     pendingTextInput = null;
     draftAnnotation = null;
     syncDirtyState();
@@ -214,6 +373,235 @@
   function safeSlotIndex(): number {
     if (pageSlots.length === 0) return 0;
     return Math.max(0, Math.min(pageSlots.length - 1, currentSlotIndex));
+  }
+
+  async function ensurePageInspected(origPageIndex: number) {
+    const docId = mountedDocId || tab.meta.id;
+    if (!docId || inspectedPages[origPageIndex] || inspectingPages.has(origPageIndex)) return;
+    inspectingPages.add(origPageIndex);
+    try {
+      const res = await inspectPdfPageText(docId, origPageIndex);
+      if (isTabActivelyEditing(docId)) {
+        inspectedPages = { ...inspectedPages, [origPageIndex]: res };
+      }
+    } catch {
+      // ignore transient inspection failures
+    } finally {
+      inspectingPages.delete(origPageIndex);
+    }
+  }
+
+  async function runOcrOnCurrentPage() {
+    if (ocrBusy) return;
+    if (ocrCaps && !ocrCaps.available) {
+      onShowToast?.(strings.pdfOcrUnavailableToast, 'error');
+      return;
+    }
+    const docId = mountedDocId || tab.meta.id;
+    const origIdx = currentOrigPageIndex();
+    ocrBusy = true;
+    try {
+      const res = await ocrPdfPage(docId, origIdx, selectedOcrLang === 'auto' ? null : selectedOcrLang);
+      if (!isTabActivelyEditing(docId)) return;
+      inspectedPages = { ...inspectedPages, [origIdx]: res };
+      if (res.blocks.length > 0) {
+        ocrCompletedPages = { ...ocrCompletedPages, [origIdx]: true };
+        pushUndo();
+        ocrSearchablePages = { ...ocrSearchablePages, [origIdx]: true };
+        activeTool = 'editText';
+        syncDirtyState();
+        onShowToast?.(strings.pdfOcrFoundToast(res.blocks.length), 'info');
+      } else {
+        onShowToast?.(strings.pdfOcrEmptyToast, 'info');
+      }
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      ocrBusy = false;
+    }
+  }
+
+  function toggleOcrSearchableForCurrentPage() {
+    const origIdx = currentOrigPageIndex();
+    pushUndo();
+    ocrSearchablePages = {
+      ...ocrSearchablePages,
+      [origIdx]: !ocrSearchablePages[origIdx],
+    };
+    syncDirtyState();
+  }
+
+  function syncToolbarFromSelected(item: PdfSelectedItem | null) {
+    if (!item) return;
+    if (item.kind === 'textEdit') {
+      const te = textEdits.find((t) => t.id === item.id);
+      if (!te) return;
+      activeColor = te.style.color;
+      fontFamily = te.style.fontFamily;
+      fontSize = Math.round(te.style.fontSizePt);
+      isBold = te.style.bold;
+      isItalic = te.style.italic;
+      isUnderline = te.style.underline;
+      isStrike = te.style.strikethrough;
+      textAlign = te.style.align;
+      textDir = te.style.direction;
+      lineHeight = te.style.lineHeight;
+      activeOpacity = te.style.opacity;
+      if (!te.style.fillColor) {
+        fillMode = 'transparent';
+      } else if (te.style.fillColor.toLowerCase() === te.coverColor.toLowerCase()) {
+        fillMode = 'auto';
+      } else {
+        fillMode = 'custom';
+        customFillColor = te.style.fillColor;
+      }
+    } else {
+      const ann = annotations.find((a) => a.id === item.id);
+      if (!ann) return;
+      activeColor = ann.color;
+      activeOpacity = ann.opacity;
+      strokeWidth = Math.round(ann.strokeWidth);
+      if (ann.fontFamily) fontFamily = ann.fontFamily;
+      if (ann.fontSize) fontSize = Math.round(ann.fontSize);
+      if (typeof ann.bold === 'boolean') isBold = ann.bold;
+      if (typeof ann.italic === 'boolean') isItalic = ann.italic;
+      if (typeof ann.underline === 'boolean') isUnderline = ann.underline;
+      if (typeof ann.strikethrough === 'boolean') isStrike = ann.strikethrough;
+      if (ann.align) textAlign = ann.align;
+      if (ann.direction) textDir = ann.direction;
+      if (ann.lineHeight) lineHeight = ann.lineHeight;
+      if (!ann.fillColor || ann.fillColor === 'transparent') {
+        fillMode = 'transparent';
+      } else {
+        fillMode = 'custom';
+        customFillColor = ann.fillColor;
+      }
+    }
+  }
+
+  function applyStylePatchToSelected() {
+    if (!selectedItem) return;
+    if (selectedItem.kind === 'textEdit') {
+      const id = selectedItem.id;
+      const existing = textEdits.find((t) => t.id === id);
+      if (!existing) return;
+      pushUndo();
+      textEdits = textEdits.map((t) =>
+        t.id === id ? { ...t, style: currentTextStyle(t.coverColor) } : t,
+      );
+      syncDirtyState();
+    } else {
+      const id = selectedItem.id;
+      const existing = annotations.find((a) => a.id === id);
+      if (!existing) return;
+      pushUndo();
+      const fillVal = currentFillColorForStyle('#ffffff');
+      annotations = annotations.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              color: activeColor,
+              opacity: activeOpacity,
+              strokeWidth,
+              fillColor: fillVal,
+              fontFamily,
+              fontSize,
+              bold: isBold,
+              italic: isItalic,
+              underline: isUnderline,
+              strikethrough: isStrike,
+              align: textAlign,
+              direction: textDir,
+              lineHeight,
+              stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64,
+            }
+          : a,
+      );
+      syncDirtyState();
+    }
+  }
+
+  function selectTool(tool: PdfStudioTool) {
+    if (tool === 'image') {
+      imageFileInputRef?.click();
+      return;
+    }
+    if (tool === 'signature') {
+      signatureModalOpen = true;
+      return;
+    }
+    activeTool = tool;
+    pendingTextInput = null;
+    if (tool === 'highlight') {
+      activeColor = '#f59e0b';
+      activeOpacity = 0.35;
+    } else if (tool === 'redact') {
+      activeColor = '#000000';
+      activeOpacity = 1.0;
+    } else if (tool === 'editText') {
+      void ensurePageInspected(currentOrigPageIndex());
+    } else if (activeOpacity < 0.5) {
+      activeOpacity = 1.0;
+    }
+  }
+
+  function handleImagePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const aspect = Math.max(0.25, Math.min(4, img.naturalWidth / Math.max(1, img.naturalHeight)));
+        // Normalize to crisp PNG base64 (max 1600px) so lopdf always embeds cleanly.
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+        const cw = Math.max(4, Math.round(img.naturalWidth * scale));
+        const ch = Math.max(4, Math.round(img.naturalHeight * scale));
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const pngUrl = c.toDataURL('image/png');
+        const prefix = 'data:image/png;base64,';
+        const base64 = pngUrl.startsWith(prefix) ? pngUrl.slice(prefix.length) : pngUrl;
+        insertImageStamp(base64, aspect);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function insertImageStamp(pngBase64: string, aspectRatio: number) {
+    const origIdx = currentOrigPageIndex();
+    const dims = getPageDimsPt(origIdx);
+    const boxW = 0.28;
+    const boxH = Math.max(0.05, Math.min(0.45, (boxW * dims.widthPt) / Math.max(0.2, aspectRatio) / dims.heightPt));
+    const id = `ann-${Date.now()}-${nextSeq++}`;
+    pushUndo();
+    annotations = [
+      ...annotations,
+      {
+        id,
+        pageIndex: origIdx,
+        origPageIndex: origIdx,
+        kind: 'image',
+        color: '#000000',
+        opacity: 1,
+        strokeWidth: 1,
+        rect: [0.5 - boxW / 2, 0.35, boxW, boxH],
+        stampPngBase64: pngBase64,
+      },
+    ];
+    selectedItem = { kind: 'annotation', id };
+    activeTool = 'select';
+    syncDirtyState();
   }
 
   function rotateCurrentPage() {
@@ -266,7 +654,7 @@
     mergedFiles = [
       ...mergedFiles,
       {
-        id: `merge-${Date.now()}-${nextAnnSeq++}`,
+        id: `merge-${Date.now()}-${nextSeq++}`,
         sourcePath: picked,
         title,
         insertAt: null,
@@ -279,12 +667,179 @@
     return Math.max(0, Math.min(1, v));
   }
 
+  function onClickExistingBlock(block: PdfTextBlock) {
+    const existing = textEdits.find(
+      (te) => te.blockId === block.id && te.origPageIndex === block.pageIndex,
+    );
+    if (existing) {
+      selectedItem = { kind: 'textEdit', id: existing.id };
+      activeInlineEditId = existing.id;
+      syncToolbarFromSelected(selectedItem);
+      return;
+    }
+
+    const id = `edit-${Date.now()}-${nextSeq++}`;
+    const style: PdfTextStyle = {
+      fontFamily: block.fontFamily || (block.isRtl ? 'IBM Plex Sans Arabic' : 'Segoe UI'),
+      fontSizePt: Math.max(6, Math.min(96, Math.round(block.fontSizePt))),
+      bold: block.bold,
+      italic: block.italic,
+      underline: false,
+      strikethrough: false,
+      color: block.color || '#111827',
+      fillColor: null,
+      borderColor: null,
+      borderWidth: 0,
+      align: block.isRtl ? 'right' : 'left',
+      direction: block.isRtl ? 'rtl' : 'ltr',
+      lineHeight: 1.25,
+      opacity: 1,
+    };
+
+    pushUndo();
+    const entry: PdfActiveTextEdit = {
+      id,
+      blockId: block.id,
+      origPageIndex: block.pageIndex,
+      source: block.source,
+      origText: block.text,
+      text: block.text,
+      origRect: [...block.rect] as [number, number, number, number],
+      rect: [...block.rect] as [number, number, number, number],
+      removeObjectIndices: [...block.objectIndices],
+      paintCover: block.needsBackgroundPatch || block.objectIndices.length === 0,
+      coverColor: block.bgColor || '#ffffff',
+      style,
+    };
+    textEdits = [...textEdits, entry];
+    selectedItem = { kind: 'textEdit', id };
+    activeInlineEditId = id;
+    syncToolbarFromSelected(selectedItem);
+    syncDirtyState();
+  }
+
+  function onUpdateTextEditText(editId: string, text: string) {
+    textEdits = textEdits.map((te) => (te.id === editId ? { ...te, text } : te));
+    syncDirtyState();
+  }
+
+  function onCommitInlineEdit() {
+    if (!activeInlineEditId) return;
+    const id = activeInlineEditId;
+    activeInlineEditId = null;
+    const te = textEdits.find((t) => t.id === id);
+    if (!te) return;
+    // If untouched (exact same text & position & no style divergence), keep only if user edited.
+    const sameRect =
+      Math.abs(te.rect[0] - te.origRect[0]) < 0.002 &&
+      Math.abs(te.rect[1] - te.origRect[1]) < 0.002 &&
+      Math.abs(te.rect[2] - te.origRect[2]) < 0.002 &&
+      Math.abs(te.rect[3] - te.origRect[3]) < 0.002;
+    if (te.text === te.origText && sameRect && !te.style.fillColor && !te.style.underline && !te.style.strikethrough) {
+      // Leave in list if user wants to style it; user can click Restore Original anytime.
+    }
+    syncDirtyState();
+  }
+
+  function onDoubleClickItem(item: PdfSelectedItem) {
+    selectedItem = item;
+    syncToolbarFromSelected(item);
+    if (item.kind === 'textEdit') {
+      activeInlineEditId = item.id;
+      return;
+    }
+    const ann = annotations.find((a) => a.id === item.id);
+    if (ann && (ann.kind === 'freeText' || ann.kind === 'note') && ann.rect) {
+      // Re-open pending text input to edit existing FreeText/Note cleanly
+      pushUndo();
+      annotations = annotations.filter((a) => a.id !== ann.id);
+      selectedItem = null;
+      pendingTextInput = {
+        origPageIndex: ann.origPageIndex,
+        kind: ann.kind,
+        x: ann.rect[0],
+        y: ann.rect[1],
+        text: ann.text ?? '',
+      };
+      syncDirtyState();
+    }
+  }
+
+  function onStartMoveItem(item: PdfSelectedItem, origPageIndex: number, nx: number, ny: number) {
+    if (activeTool === 'eraser') {
+      onDeleteItem(item);
+      return;
+    }
+    selectedItem = item;
+    activeInlineEditId = null;
+    syncToolbarFromSelected(item);
+
+    if (item.kind === 'textEdit') {
+      const te = textEdits.find((t) => t.id === item.id);
+      if (!te) return;
+      transformDrag = {
+        mode: 'move',
+        item,
+        origPageIndex,
+        startNx: clamp01(nx),
+        startNy: clamp01(ny),
+        startRect: [...te.rect] as [number, number, number, number],
+        pushedUndo: false,
+      };
+    } else {
+      const ann = annotations.find((a) => a.id === item.id);
+      if (!ann) return;
+      transformDrag = {
+        mode: 'move',
+        item,
+        origPageIndex,
+        startNx: clamp01(nx),
+        startNy: clamp01(ny),
+        startRect: ann.rect
+          ? ([...ann.rect] as [number, number, number, number])
+          : [0, 0, 0.1, 0.1],
+        startPoints: ann.points ? ann.points.map((p) => ({ ...p })) : undefined,
+        pushedUndo: false,
+      };
+    }
+  }
+
+  function onStartResizeItem(
+    item: PdfSelectedItem,
+    origPageIndex: number,
+    handle: PdfResizeHandle,
+    nx: number,
+    ny: number,
+  ) {
+    selectedItem = item;
+    activeInlineEditId = null;
+    const rect =
+      item.kind === 'textEdit'
+        ? textEdits.find((t) => t.id === item.id)?.rect
+        : annotations.find((a) => a.id === item.id)?.rect;
+    if (!rect) return;
+    transformDrag = {
+      mode: 'resize',
+      item,
+      origPageIndex,
+      handle,
+      startNx: clamp01(nx),
+      startNy: clamp01(ny),
+      startRect: [...rect] as [number, number, number, number],
+      pushedUndo: false,
+    };
+  }
+
   function onPagePointerDown(origPageIndex: number, nx: number, ny: number, _e: PointerEvent) {
     const x = clamp01(nx);
     const y = clamp01(ny);
 
-    if (activeTool === 'select' || activeTool === 'eraser') {
-      selectedAnnId = null;
+    if (activeInlineEditId) {
+      onCommitInlineEdit();
+    }
+
+    if (activeTool === 'select' || activeTool === 'eraser' || activeTool === 'editText') {
+      selectedItem = null;
       return;
     }
 
@@ -300,7 +855,9 @@
     }
 
     dragOrigin = { origPageIndex, x, y, points: [{ x, y }] };
-    const id = `ann-${Date.now()}-${nextAnnSeq++}`;
+    const id = `ann-${Date.now()}-${nextSeq++}`;
+    const fillVal = currentFillColorForStyle('#ffffff');
+
     if (activeTool === 'ink') {
       draftAnnotation = {
         id,
@@ -308,29 +865,129 @@
         origPageIndex,
         kind: 'ink',
         color: activeColor,
-        opacity: 1,
+        opacity: activeOpacity,
         strokeWidth,
         rect: null,
         points: [{ x, y }],
       };
-    } else {
+    } else if (activeTool === 'line' || activeTool === 'arrow') {
       draftAnnotation = {
         id,
         pageIndex: origPageIndex,
         origPageIndex,
-        kind: activeTool === 'highlight' ? 'highlight' : 'rect',
+        kind: 'line',
         color: activeColor,
-        opacity: activeTool === 'highlight' ? 0.35 : 1,
+        opacity: activeOpacity,
+        strokeWidth,
+        rect: null,
+        points: [
+          { x, y },
+          { x, y },
+        ],
+        arrowEnd: activeTool === 'arrow',
+      };
+    } else {
+      const kind =
+        activeTool === 'highlight'
+          ? 'highlight'
+          : activeTool === 'underline'
+            ? 'underline'
+            : activeTool === 'strikeOut'
+              ? 'strikeOut'
+              : activeTool === 'ellipse'
+                ? 'ellipse'
+                : activeTool === 'redact'
+                  ? 'redact'
+                  : 'rect';
+      draftAnnotation = {
+        id,
+        pageIndex: origPageIndex,
+        origPageIndex,
+        kind,
+        color: kind === 'redact' ? activeColor || '#000000' : activeColor,
+        opacity: kind === 'highlight' ? Math.min(activeOpacity, 0.45) : kind === 'redact' ? 1 : activeOpacity,
         strokeWidth,
         rect: [x, y, 0.001, 0.001],
+        fillColor: kind === 'rect' || kind === 'ellipse' ? fillVal : null,
       };
     }
   }
 
   function onPagePointerMove(origPageIndex: number, nx: number, ny: number, _e: PointerEvent) {
-    if (!dragOrigin || !draftAnnotation || dragOrigin.origPageIndex !== origPageIndex) return;
     const x = clamp01(nx);
     const y = clamp01(ny);
+
+    if (transformDrag && transformDrag.origPageIndex === origPageIndex) {
+      const dx = x - transformDrag.startNx;
+      const dy = y - transformDrag.startNy;
+      if (!transformDrag.pushedUndo && (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002)) {
+        pushUndo();
+        transformDrag.pushedUndo = true;
+      }
+      if (!transformDrag.pushedUndo) return;
+
+      if (transformDrag.mode === 'move') {
+        if (transformDrag.item.kind === 'textEdit') {
+          const [sx, sy, sw, sh] = transformDrag.startRect;
+          const nextRect: [number, number, number, number] = [
+            Math.max(0, Math.min(1 - sw, sx + dx)),
+            Math.max(0, Math.min(1 - sh, sy + dy)),
+            sw,
+            sh,
+          ];
+          const tid = transformDrag.item.id;
+          textEdits = textEdits.map((t) => (t.id === tid ? { ...t, rect: nextRect } : t));
+        } else {
+          const aid = transformDrag.item.id;
+          const [sx, sy, sw, sh] = transformDrag.startRect;
+          const nextRect: [number, number, number, number] = [
+            Math.max(0, Math.min(1 - sw, sx + dx)),
+            Math.max(0, Math.min(1 - sh, sy + dy)),
+            sw,
+            sh,
+          ];
+          const nextPts = transformDrag.startPoints?.map((p) => ({
+            x: clamp01(p.x + dx),
+            y: clamp01(p.y + dy),
+          }));
+          annotations = annotations.map((a) =>
+            a.id === aid
+              ? {
+                  ...a,
+                  rect: a.rect ? nextRect : a.rect,
+                  points: nextPts ?? a.points,
+                }
+              : a,
+          );
+        }
+      } else if (transformDrag.mode === 'resize' && transformDrag.handle) {
+        const [sx, sy, sw, sh] = transformDrag.startRect;
+        let x0 = sx;
+        let y0 = sy;
+        let x1 = sx + sw;
+        let y1 = sy + sh;
+        const h = transformDrag.handle;
+        if (h.includes('w')) x0 = Math.min(x1 - 0.02, Math.max(0, sx + dx));
+        if (h.includes('e')) x1 = Math.max(x0 + 0.02, Math.min(1, sx + sw + dx));
+        if (h.includes('n')) y0 = Math.min(y1 - 0.015, Math.max(0, sy + dy));
+        if (h.includes('s')) y1 = Math.max(y0 + 0.015, Math.min(1, sy + sh + dy));
+        const nextRect: [number, number, number, number] = [x0, y0, x1 - x0, y1 - y0];
+        if (transformDrag.item.kind === 'textEdit') {
+          const tid = transformDrag.item.id;
+          textEdits = textEdits.map((t) => (t.id === tid ? { ...t, rect: nextRect } : t));
+        } else {
+          const aid = transformDrag.item.id;
+          annotations = annotations.map((a) =>
+            a.id === aid
+              ? { ...a, rect: nextRect, stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64 }
+              : a,
+          );
+        }
+      }
+      return;
+    }
+
+    if (!dragOrigin || !draftAnnotation || dragOrigin.origPageIndex !== origPageIndex) return;
 
     if (draftAnnotation.kind === 'ink') {
       const pts = dragOrigin.points;
@@ -339,6 +996,14 @@
         dragOrigin.points = [...pts, { x, y }];
         draftAnnotation = { ...draftAnnotation, points: dragOrigin.points };
       }
+    } else if (draftAnnotation.kind === 'line') {
+      draftAnnotation = {
+        ...draftAnnotation,
+        points: [
+          { x: dragOrigin.x, y: dragOrigin.y },
+          { x, y },
+        ],
+      };
     } else {
       const rx = Math.min(dragOrigin.x, x);
       const ry = Math.min(dragOrigin.y, y);
@@ -349,6 +1014,13 @@
   }
 
   function onPagePointerUp(origPageIndex: number, _nx: number, _ny: number, _e: PointerEvent) {
+    if (transformDrag) {
+      const didPush = transformDrag.pushedUndo;
+      transformDrag = null;
+      if (didPush) syncDirtyState();
+      return;
+    }
+
     if (!dragOrigin || !draftAnnotation || dragOrigin.origPageIndex !== origPageIndex) {
       dragOrigin = null;
       draftAnnotation = null;
@@ -360,6 +1032,10 @@
 
     if (finalAnn.kind === 'ink') {
       if (!finalAnn.points || finalAnn.points.length < 2) return;
+    } else if (finalAnn.kind === 'line') {
+      if (!finalAnn.points || finalAnn.points.length < 2) return;
+      const [p0, p1] = finalAnn.points;
+      if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 0.01) return;
     } else if (finalAnn.rect) {
       const [, , w, h] = finalAnn.rect;
       if (w < 0.008 && h < 0.008) return;
@@ -367,23 +1043,61 @@
 
     pushUndo();
     annotations = [...annotations, finalAnn];
-    selectedAnnId = finalAnn.id;
+    selectedItem = { kind: 'annotation', id: finalAnn.id };
     syncDirtyState();
   }
 
-  function onSelectAnnotation(annId: string | null) {
-    if (activeTool === 'eraser' && annId) {
-      onDeleteAnnotation(annId);
+  function onSelectItem(item: PdfSelectedItem | null) {
+    if (activeTool === 'eraser' && item) {
+      onDeleteItem(item);
       return;
     }
-    selectedAnnId = annId;
+    selectedItem = item;
+    if (activeInlineEditId && (!item || item.id !== activeInlineEditId)) {
+      onCommitInlineEdit();
+    }
+    syncToolbarFromSelected(item);
   }
 
-  function onDeleteAnnotation(annId: string) {
-    if (!annotations.some((a) => a.id === annId)) return;
+  function onDeleteItem(item: PdfSelectedItem) {
+    if (item.kind === 'textEdit') {
+      if (!textEdits.some((t) => t.id === item.id)) return;
+      pushUndo();
+      // Restore original block by removing the textEdit entry
+      textEdits = textEdits.filter((t) => t.id !== item.id);
+      if (selectedItem?.id === item.id) selectedItem = null;
+      if (activeInlineEditId === item.id) activeInlineEditId = null;
+      syncDirtyState();
+      return;
+    }
+    if (!annotations.some((a) => a.id === item.id)) return;
     pushUndo();
-    annotations = annotations.filter((a) => a.id !== annId);
-    if (selectedAnnId === annId) selectedAnnId = null;
+    annotations = annotations.filter((a) => a.id !== item.id);
+    if (selectedItem?.id === item.id) selectedItem = null;
+    syncDirtyState();
+  }
+
+  function handleDuplicateSelected() {
+    if (!selectedItem || selectedItem.kind !== 'annotation') return;
+    const orig = annotations.find((a) => a.id === selectedItem?.id);
+    if (!orig) return;
+    const id = `ann-${Date.now()}-${nextSeq++}`;
+    pushUndo();
+    const cloned: PdfStudioAnnotation = {
+      ...orig,
+      id,
+      rect: orig.rect
+        ? ([
+            Math.min(0.95, orig.rect[0] + 0.025),
+            Math.min(0.95, orig.rect[1] + 0.025),
+            orig.rect[2],
+            orig.rect[3],
+          ] as [number, number, number, number])
+        : null,
+      points: orig.points?.map((p) => ({ x: clamp01(p.x + 0.025), y: clamp01(p.y + 0.025) })),
+    };
+    annotations = [...annotations, cloned];
+    selectedItem = { kind: 'annotation', id };
     syncDirtyState();
   }
 
@@ -397,13 +1111,16 @@
     pendingTextInput = null;
     if (!pending || !pending.text.trim()) return;
     const text = pending.text.trim();
-    const id = `ann-${Date.now()}-${nextAnnSeq++}`;
+    const id = `ann-${Date.now()}-${nextSeq++}`;
 
     pushUndo();
     if (pending.kind === 'freeText') {
-      const stamp = renderTextStampPng(text, activeColor, fontSize);
-      const boxW = stamp ? Math.min(0.65, Math.max(0.12, stamp.widthPx / 620)) : 0.28;
-      const boxH = stamp ? Math.min(0.35, Math.max(0.04, stamp.heightPx / 840)) : 0.06;
+      const style = currentTextStyle('#ffffff');
+      const dims = getPageDimsPt(pending.origPageIndex);
+      const defaultWidthPt = Math.min(dims.widthPt * 0.55, 280);
+      const stamp = renderRichTextStampPng(text, style, defaultWidthPt);
+      const boxW = stamp ? Math.min(0.85, Math.max(0.1, stamp.widthPt / dims.widthPt)) : 0.3;
+      const boxH = stamp ? Math.min(0.5, Math.max(0.035, stamp.heightPt / dims.heightPt)) : 0.06;
       const clampedX = Math.min(pending.x, Math.max(0, 1 - boxW));
       const clampedY = Math.min(pending.y, Math.max(0, 1 - boxH));
       annotations = [
@@ -413,12 +1130,21 @@
           pageIndex: pending.origPageIndex,
           origPageIndex: pending.origPageIndex,
           kind: 'freeText',
-          color: activeColor,
-          opacity: 1,
+          color: style.color,
+          opacity: style.opacity,
           strokeWidth: 1,
           rect: [clampedX, clampedY, boxW, boxH],
           text,
-          fontSize,
+          fontSize: style.fontSizePt,
+          fontFamily: style.fontFamily,
+          bold: style.bold,
+          italic: style.italic,
+          underline: style.underline,
+          strikethrough: style.strikethrough,
+          align: style.align,
+          direction: style.direction,
+          lineHeight: style.lineHeight,
+          fillColor: style.fillColor,
           stampPngBase64: stamp?.base64 ?? null,
         },
       ];
@@ -439,7 +1165,7 @@
         },
       ];
     }
-    selectedAnnId = id;
+    selectedItem = { kind: 'annotation', id };
     syncDirtyState();
   }
 
@@ -447,18 +1173,25 @@
     pendingTextInput = null;
   }
 
-  function compileEditPlan(): { pageOps: PdfPageOp[]; compiledAnnotations: PdfAnnotation[] } {
+  function compileEditPlan(): {
+    pageOps: PdfPageOp[];
+    compiledAnnotations: PdfAnnotation[];
+    compiledReplacements: PdfTextReplacement[];
+    compiledOcrLayers: PdfSearchableOcrLine[];
+  } {
+    if (activeInlineEditId) {
+      onCommitInlineEdit();
+    }
+
     const pageOps: PdfPageOp[] = [];
     const keptSet = new Set(pageSlots.map((s) => s.origPageIndex));
 
-    // 1. Delete removed pages in descending order so indices remain valid
     for (let orig = baselinePageCount - 1; orig >= 0; orig--) {
       if (!keptSet.has(orig)) {
         pageOps.push({ op: 'delete', pageIndex: orig });
       }
     }
 
-    // 2. Reorder remaining pages if sequence changed
     const remainingOrig = Array.from({ length: baselinePageCount }, (_, i) => i).filter((i) =>
       keptSet.has(i),
     );
@@ -468,7 +1201,6 @@
       pageOps.push({ op: 'reorder', order: desiredOrder });
     }
 
-    // 3. Apply per-page rotations in post-reorder index space
     for (let finalIdx = 0; finalIdx < pageSlots.length; finalIdx++) {
       const deg = ((pageSlots[finalIdx].extraRotDeg % 360) + 360) % 360;
       if (deg !== 0) {
@@ -476,23 +1208,41 @@
       }
     }
 
-    // 4. Append merged PDF files
     for (const m of mergedFiles) {
       pageOps.push({ op: 'mergeFile', sourcePath: m.sourcePath, insertAt: m.insertAt });
     }
 
-    // 5. Map annotations into final post-pageOps page indices
     const compiledAnnotations: PdfAnnotation[] = [];
     for (const ann of annotations) {
       const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === ann.origPageIndex);
       if (finalIdx < 0) continue;
       let stamp = ann.stampPngBase64 ?? null;
-      if (ann.kind === 'freeText' && ann.text && !stamp) {
-        stamp = renderTextStampPng(ann.text, ann.color, ann.fontSize ?? fontSize)?.base64 ?? null;
+      if (ann.kind === 'freeText' && ann.text) {
+        const dims = getPageDimsPt(ann.origPageIndex);
+        const boxW = ann.rect ? ann.rect[2] * dims.widthPt : 220;
+        const boxH = ann.rect ? ann.rect[3] * dims.heightPt : undefined;
+        const style: PdfTextStyle = {
+          fontFamily: ann.fontFamily || fontFamily,
+          fontSizePt: ann.fontSize || fontSize,
+          bold: Boolean(ann.bold),
+          italic: Boolean(ann.italic),
+          underline: Boolean(ann.underline),
+          strikethrough: Boolean(ann.strikethrough),
+          color: ann.color,
+          fillColor: ann.fillColor ?? null,
+          borderColor: ann.borderColor ?? null,
+          borderWidth: ann.borderColor ? 1 : 0,
+          align: ann.align || 'left',
+          direction: ann.direction || 'auto',
+          lineHeight: ann.lineHeight || 1.35,
+          opacity: ann.opacity,
+        };
+        stamp = renderRichTextStampPng(ann.text, style, boxW, boxH)?.base64 ?? stamp;
       }
       compiledAnnotations.push({
         id: ann.id,
         pageIndex: finalIdx,
+        origPageIndex: ann.origPageIndex,
         kind: ann.kind,
         color: ann.color,
         opacity: ann.opacity,
@@ -502,10 +1252,81 @@
         text: ann.text ?? null,
         fontSize: ann.fontSize ?? null,
         stampPngBase64: stamp,
+        fillColor: ann.fillColor ?? null,
+        borderColor: ann.borderColor ?? null,
+        fontFamily: ann.fontFamily ?? null,
+        bold: ann.bold ?? null,
+        italic: ann.italic ?? null,
+        underline: ann.underline ?? null,
+        strikethrough: ann.strikethrough ?? null,
+        align: ann.align ?? null,
+        direction: ann.direction ?? null,
+        lineHeight: ann.lineHeight ?? null,
+        arrowEnd: ann.arrowEnd ?? null,
       });
     }
 
-    return { pageOps, compiledAnnotations };
+    const compiledReplacements: PdfTextReplacement[] = [];
+    const editedBlockKeys = new Set<string>();
+    for (const te of textEdits) {
+      const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === te.origPageIndex);
+      if (finalIdx < 0) continue;
+      editedBlockKeys.add(`${te.origPageIndex}:${te.blockId}`);
+
+      const dims = getPageDimsPt(te.origPageIndex);
+      const boxW = Math.max(20, te.rect[2] * dims.widthPt);
+      const boxH = Math.max(10, te.rect[3] * dims.heightPt);
+      const trimmed = te.text.trim();
+      const rendered = trimmed
+        ? renderRichTextStampPng(trimmed, te.style, boxW, boxH)
+        : null;
+
+      // Expand newRect height slightly if rendered wrapped text grew taller than original box.
+      let newRect: [number, number, number, number] = [...te.rect];
+      if (rendered) {
+        const neededH = Math.min(1 - newRect[1], rendered.heightPt / dims.heightPt);
+        if (neededH > newRect[3]) {
+          newRect = [newRect[0], newRect[1], newRect[2], neededH];
+        }
+      }
+
+      compiledReplacements.push({
+        id: te.id,
+        pageIndex: finalIdx,
+        origPageIndex: te.origPageIndex,
+        origRect: te.origRect,
+        newRect,
+        removeObjectIndices: te.removeObjectIndices,
+        paintCover: te.paintCover,
+        coverColor: te.coverColor || '#ffffff',
+        newText: trimmed,
+        renderedPngBase64: rendered?.base64 ?? null,
+        fontSizePt: te.style.fontSizePt,
+      });
+    }
+
+    const compiledOcrLayers: PdfSearchableOcrLine[] = [];
+    for (const [origKey, enabled] of Object.entries(ocrSearchablePages)) {
+      if (!enabled) continue;
+      const origIdx = Number(origKey);
+      const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === origIdx);
+      if (finalIdx < 0) continue;
+      const insp = inspectedPages[origIdx];
+      if (!insp) continue;
+      for (const blk of insp.blocks) {
+        if (blk.source !== 'ocr') continue;
+        // Skip blocks already emitted as textReplacements (which emit their own searchable layer).
+        if (editedBlockKeys.has(`${origIdx}:${blk.id}`)) continue;
+        compiledOcrLayers.push({
+          pageIndex: finalIdx,
+          rect: blk.rect,
+          text: blk.text,
+          fontSizePt: blk.fontSizePt,
+        });
+      }
+    }
+
+    return { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers };
   }
 
   function resetAfterSave(nextPageCount: number) {
@@ -513,13 +1334,20 @@
     pageSlots = initialSlotsForCount(baselinePageCount);
     mergedFiles = [];
     annotations = [];
+    textEdits = [];
+    inspectedPages = {};
+    inspectingPages.clear();
+    ocrSearchablePages = {};
+    ocrCompletedPages = {};
     undoStack = [];
     redoStack = [];
-    selectedAnnId = null;
+    selectedItem = null;
+    activeInlineEditId = null;
     pendingTextInput = null;
     draftAnnotation = null;
     externalConflictOpen = false;
     syncDirtyState();
+    void ensurePageInspected(0);
   }
 
   function suggestSaveAsPath(): string {
@@ -533,11 +1361,19 @@
 
   async function performReplaceOriginal(forceOverwrite = false): Promise<boolean> {
     const docId = mountedDocId || tab.meta.id;
-    const { pageOps, compiledAnnotations } = compileEditPlan();
+    const { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers } =
+      compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
     try {
-      const res = await savePdfEdits(docId, pageOps, compiledAnnotations, forceOverwrite);
+      const res = await savePdfEdits(
+        docId,
+        pageOps,
+        compiledAnnotations,
+        forceOverwrite,
+        compiledReplacements,
+        compiledOcrLayers,
+      );
       if (!isTabActivelyEditing(docId)) return false;
 
       if (res.status === 'saved') {
@@ -593,11 +1429,20 @@
     if (!chosen || typeof chosen !== 'string') return false;
     if (!isTabActivelyEditing(docId)) return false;
 
-    const { pageOps, compiledAnnotations } = compileEditPlan();
+    const { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers } =
+      compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
     try {
-      const res = await savePdfEditsAs(docId, chosen, pageOps, compiledAnnotations, rebindTab);
+      const res = await savePdfEditsAs(
+        docId,
+        chosen,
+        pageOps,
+        compiledAnnotations,
+        rebindTab,
+        compiledReplacements,
+        compiledOcrLayers,
+      );
       if (!isTabActivelyEditing(docId)) return false;
 
       if (res.rebound) {
@@ -652,22 +1497,61 @@
     saveAs: () => performSaveAsNewFile(true),
   };
 
+  function handleWindowKeyDown(e: KeyboardEvent) {
+    const el = document.activeElement;
+    const tag = el?.tagName.toLowerCase();
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+    if (typing) return;
+
+    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedItem) {
+      e.preventDefault();
+      onDeleteItem(selectedItem);
+    } else if (e.ctrlKey && e.key.toLowerCase() === 'd' && selectedItem) {
+      e.preventDefault();
+      handleDuplicateSelected();
+    } else if (e.key === 'Escape') {
+      if (activeInlineEditId) {
+        onCommitInlineEdit();
+      } else {
+        selectedItem = null;
+      }
+    }
+  }
+
+  $effect(() => {
+    const origIdx = currentOrigPageIndex();
+    void ensurePageInspected(origIdx);
+  });
+
   $effect(() => {
     onStudioStateChange({
       activeTool,
       pageSlots,
       annotations,
       draftAnnotation,
-      selectedAnnId,
+      textEdits,
+      pageBlocks: pageBlocksMap,
+      pageScannedHints: pageScannedMap,
+      selectedItem,
+      activeInlineEditId,
       pendingTextInput,
       onPagePointerDown,
       onPagePointerMove,
       onPagePointerUp,
-      onSelectAnnotation,
-      onDeleteAnnotation,
+      onSelectItem,
+      onDeleteItem,
+      onClickExistingBlock,
+      onUpdateTextEditText,
+      onCommitInlineEdit,
+      onDoubleClickItem,
+      onStartMoveItem,
+      onStartResizeItem,
       onUpdatePendingText,
       onCommitPendingText,
       onCancelPendingText,
+      onEnsurePageInspected: (idx) => {
+        void ensurePageInspected(idx);
+      },
     });
   });
 
@@ -675,8 +1559,15 @@
     mountedDocId = tab.meta.id;
     baselinePageCount = Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1);
     pageSlots = initialSlotsForCount(baselinePageCount);
+    textAlign = isRtl ? 'right' : 'left';
     registerTabEditorController(mountedDocId, editorController);
     syncDirtyState();
+    void ensurePageInspected(currentOrigPageIndex());
+    void getOcrCapabilities()
+      .then((caps) => {
+        ocrCaps = caps;
+      })
+      .catch(() => undefined);
   });
 
   onDestroy(() => {
@@ -686,85 +1577,93 @@
   });
 </script>
 
-<!-- Compact 34px PDF Studio Toolbar -->
+<svelte:window onkeydown={handleWindowKeyDown} />
+
+<!-- Hidden file picker for Insert Image (PNG/JPG/WebP) -->
+<input
+  bind:this={imageFileInputRef}
+  type="file"
+  accept="image/png,image/jpeg,image/webp"
+  class="hidden"
+  onchange={handleImagePicked}
+/>
+
+<!-- Row 1: Primary PDF Studio Tools, Native OCR & Page Operations (36px) -->
 <div
   dir={isRtl ? 'rtl' : 'ltr'}
   role="toolbar"
   aria-label="PDF Studio tools"
-  class="min-h-[34px] shrink-0 px-2.5 py-1 border-b flex items-center justify-between gap-2 text-[11px] select-none overflow-x-auto no-scrollbar"
+  class="min-h-[36px] shrink-0 px-2.5 py-1 border-b flex items-center justify-between gap-2 text-[11px] select-none overflow-x-auto no-scrollbar"
   style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle); color: var(--pin-text);"
 >
-  <!-- Drawing & Annotation Tools -->
   <div class="flex items-center gap-1 shrink-0">
-    <div class="pin-segmented h-[26px]" role="group" aria-label="Annotation tools">
-      {#each TOOLS as tool}
+    <div class="pin-segmented h-[26px]" role="group" aria-label="PDF editing tools">
+      {#each PRIMARY_TOOLS as tool}
         <button
           type="button"
           aria-pressed={activeTool === tool.id}
           aria-label={toolLabel(tool.id)}
           title={toolLabel(tool.id)}
-          onclick={() => {
-            activeTool = tool.id;
-            pendingTextInput = null;
-          }}
+          onclick={() => selectTool(tool.id)}
           class="pin-segmented-item h-[20px] px-1.5 text-[11px]"
         >
           <Icon name={tool.icon} size={12} />
-          <span class="hidden lg:inline">{toolLabel(tool.id)}</span>
+          {#if tool.id === 'editText' || tool.id === 'freeText' || tool.id === 'signature'}
+            <span class="hidden xl:inline">{toolLabel(tool.id)}</span>
+          {/if}
         </button>
       {/each}
     </div>
 
     <span class="w-px h-4 mx-0.5 shrink-0" style="background-color: var(--pin-border);" aria-hidden="true"></span>
 
-    <!-- 5 Color Chips -->
-    <div class="flex items-center gap-1" role="group" aria-label="Color palette">
-      {#each COLOR_SWATCHES as swatch}
+    <!-- Native OS OCR Group -->
+    <div class="flex items-center gap-1 shrink-0">
+      <button
+        type="button"
+        disabled={ocrBusy}
+        onclick={() => void runOcrOnCurrentPage()}
+        title={currentPageInspection?.isScannedHint ? strings.pdfOcrScannedBanner : strings.pdfOcrBtn}
+        class={`h-[26px] px-2 gap-1 text-[11px] font-semibold rounded-md cursor-pointer inline-flex items-center disabled:opacity-50 ${
+          currentPageInspection?.isScannedHint && !currentPageHasOcr ? 'border' : 'pin-btn-surface'
+        }`}
+        style={currentPageInspection?.isScannedHint && !currentPageHasOcr
+          ? 'background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);'
+          : ''}
+      >
+        <Icon name="scanText" size={12} />
+        <span>{ocrBusy ? strings.pdfOcrRunning : strings.pdfOcrBtn}</span>
+      </button>
+
+      {#if ocrCaps?.available && ocrCaps.languages.length > 0}
+        <select
+          aria-label="OCR language"
+          bind:value={selectedOcrLang}
+          class="h-[26px] px-1.5 rounded-md border text-[10px] outline-none cursor-pointer"
+          style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+        >
+          <option value="auto">{strings.pdfOcrAutoLang}</option>
+          {#each ocrCaps.languages as lang}
+            <option value={lang.tag}>{lang.nativeName} ({lang.tag})</option>
+          {/each}
+        </select>
+      {/if}
+
+      {#if currentPageHasOcr}
         <button
           type="button"
-          aria-label={swatch}
-          aria-pressed={activeColor === swatch}
-          onclick={() => (activeColor = swatch)}
-          class="w-4 h-4 rounded-full cursor-pointer transition-transform hover:scale-110"
-          style={`background-color: ${swatch}; ${
-            activeColor === swatch
-              ? 'outline: 2px solid var(--pin-accent); outline-offset: 1.5px;'
-              : 'border: 1px solid var(--pin-border-strong);'
+          aria-pressed={currentPageEmbedSearchable}
+          onclick={toggleOcrSearchableForCurrentPage}
+          title={strings.pdfOcrEmbedSearchableActive}
+          class={`h-[26px] px-2 gap-1 text-[10px] font-medium ${
+            currentPageEmbedSearchable ? 'pin-btn-active' : 'pin-btn-ghost'
           }`}
-        ></button>
-      {/each}
+        >
+          <Icon name="search" size={11} />
+          <span class="hidden lg:inline">{strings.pdfOcrEmbedSearchableLabel}</span>
+        </button>
+      {/if}
     </div>
-
-    <span class="w-px h-4 mx-0.5 shrink-0" style="background-color: var(--pin-border);" aria-hidden="true"></span>
-
-    <!-- Stroke / Font Size Picker -->
-    {#if activeTool === 'freeText'}
-      <div class="pin-segmented h-[24px] mono-data" role="group" aria-label={strings.pdfFontSizeLabel}>
-        {#each FONT_SIZES as fs}
-          <button
-            type="button"
-            aria-pressed={fontSize === fs}
-            onclick={() => (fontSize = fs)}
-            class="pin-segmented-item h-[18px] px-1.5 text-[10px]"
-          >
-            {fs}
-          </button>
-        {/each}
-      </div>
-    {:else}
-      <div class="pin-segmented h-[24px] mono-data" role="group" aria-label={strings.pdfStrokeWidthLabel}>
-        {#each STROKE_SIZES as sw}
-          <button
-            type="button"
-            aria-pressed={strokeWidth === sw}
-            onclick={() => (strokeWidth = sw)}
-            class="pin-segmented-item h-[18px] px-1.5 text-[10px]"
-          >
-            {sw}px
-          </button>
-        {/each}
-      </div>
-    {/if}
   </div>
 
   <!-- Page Operations & Merge PDF -->
@@ -774,10 +1673,9 @@
       onclick={rotateCurrentPage}
       title={strings.pdfRotatePageBtn}
       aria-label={strings.pdfRotatePageBtn}
-      class="h-[26px] px-1.5 gap-1 text-[11px] pin-btn-ghost"
+      class="w-[26px] h-[26px] pin-btn-ghost"
     >
       <Icon name="rotate" size={12} />
-      <span class="hidden xl:inline">{strings.pdfRotatePageBtn}</span>
     </button>
 
     <button
@@ -835,13 +1733,348 @@
         {strings.pdfMergedPendingBadge(mergedFiles.length)}
       </span>
     {/if}
+  </div>
+</div>
 
-    {#if selectedAnnId}
+<!-- Row 2: Always-Visible Persistent Formatting, Typography & Color Properties Bar (36px) -->
+<div
+  dir={isRtl ? 'rtl' : 'ltr'}
+  role="toolbar"
+  aria-label="Formatting and properties"
+  class="min-h-[36px] shrink-0 px-2.5 py-1 border-b flex items-center justify-between gap-2 text-[11px] select-none overflow-x-auto no-scrollbar"
+  style="background-color: var(--pin-canvas); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+>
+  <div class="flex items-center gap-1.5 shrink-0">
+    <!-- Font Family -->
+    <select
+      aria-label={strings.pdfFontFamilyLabel}
+      title={strings.pdfFontFamilyLabel}
+      bind:value={fontFamily}
+      onchange={applyStylePatchToSelected}
+      class="h-[24px] px-1.5 rounded-md border text-[11px] outline-none cursor-pointer max-w-[140px]"
+      style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+    >
+      {#each PDF_FONT_FAMILIES as fam}
+        <option value={fam}>{fam}</option>
+      {/each}
+    </select>
+
+    <!-- Exact Numeric Font Size (6-96pt) -->
+    <div
+      class="inline-flex items-center h-[24px] rounded-md border mono-data"
+      style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle);"
+      title={strings.pdfFontSizeLabel}
+    >
       <button
         type="button"
-        onclick={() => selectedAnnId && onDeleteAnnotation(selectedAnnId)}
+        aria-label="Decrease font size"
+        onclick={() => {
+          fontSize = Math.max(6, fontSize - 1);
+          applyStylePatchToSelected();
+        }}
+        class="w-5 h-full inline-flex items-center justify-center cursor-pointer hover:bg-[var(--pin-hover)]"
+      >
+        <Icon name="minus" size={10} />
+      </button>
+      <input
+        type="number"
+        min="6"
+        max="96"
+        aria-label={strings.pdfFontSizeLabel}
+        bind:value={fontSize}
+        onchange={() => {
+          fontSize = Math.max(6, Math.min(96, Math.round(Number(fontSize) || 14)));
+          applyStylePatchToSelected();
+        }}
+        class="w-8 bg-transparent text-center text-[11px] font-semibold outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+      />
+      <button
+        type="button"
+        aria-label="Increase font size"
+        onclick={() => {
+          fontSize = Math.min(96, fontSize + 1);
+          applyStylePatchToSelected();
+        }}
+        class="w-5 h-full inline-flex items-center justify-center cursor-pointer hover:bg-[var(--pin-hover)]"
+      >
+        <Icon name="plus" size={10} />
+      </button>
+    </div>
+
+    <!-- Bold / Italic / Underline / Strike -->
+    <div class="pin-segmented h-[24px]" role="group" aria-label="Text style">
+      <button
+        type="button"
+        aria-pressed={isBold}
+        title={strings.fmtBold}
+        onclick={() => {
+          isBold = !isBold;
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="bold" size={11} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={isItalic}
+        title={strings.fmtItalic}
+        onclick={() => {
+          isItalic = !isItalic;
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="italic" size={11} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={isUnderline}
+        title={strings.pdfToolUnderline}
+        onclick={() => {
+          isUnderline = !isUnderline;
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="underline" size={11} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={isStrike}
+        title={strings.fmtStrike}
+        onclick={() => {
+          isStrike = !isStrike;
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="strikethrough" size={11} />
+      </button>
+    </div>
+
+    <!-- Alignment + Direction -->
+    <div class="pin-segmented h-[24px]" role="group" aria-label="Alignment">
+      <button
+        type="button"
+        aria-pressed={textAlign === 'right'}
+        title={strings.pdfAlignRight}
+        onclick={() => {
+          textAlign = 'right';
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="alignRight" size={11} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={textAlign === 'center'}
+        title={strings.pdfAlignCenter}
+        onclick={() => {
+          textAlign = 'center';
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="alignCenter" size={11} />
+      </button>
+      <button
+        type="button"
+        aria-pressed={textAlign === 'left'}
+        title={strings.pdfAlignLeft}
+        onclick={() => {
+          textAlign = 'left';
+          applyStylePatchToSelected();
+        }}
+        class="pin-segmented-item h-[18px] w-6"
+      >
+        <Icon name="alignLeft" size={11} />
+      </button>
+    </div>
+
+    <select
+      aria-label="Direction"
+      bind:value={textDir}
+      onchange={applyStylePatchToSelected}
+      class="h-[24px] px-1 rounded-md border text-[10px] outline-none cursor-pointer"
+      style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+    >
+      <option value="auto">{strings.pdfDirAuto}</option>
+      <option value="rtl">{strings.pdfDirRtl}</option>
+      <option value="ltr">{strings.pdfDirLtr}</option>
+    </select>
+
+    <select
+      aria-label={strings.pdfLineHeightLabel}
+      title={strings.pdfLineHeightLabel}
+      bind:value={lineHeight}
+      onchange={applyStylePatchToSelected}
+      class="h-[24px] px-1 rounded-md border text-[10px] mono-data outline-none cursor-pointer"
+      style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+    >
+      {#each LINE_HEIGHTS as lh}
+        <option value={lh}>{lh}×</option>
+      {/each}
+    </select>
+
+    <span class="w-px h-4 mx-0.5 shrink-0" style="background-color: var(--pin-border);" aria-hidden="true"></span>
+
+    <!-- Full Text / Stroke Color Picker + Quick Swatches -->
+    <div class="flex items-center gap-1" title={strings.pdfTextColorLabel}>
+      <label
+        class="h-[24px] px-1.5 rounded-md border inline-flex items-center gap-1 cursor-pointer"
+        style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle);"
+      >
+        <input
+          type="color"
+          aria-label={strings.pdfTextColorLabel}
+          bind:value={activeColor}
+          oninput={applyStylePatchToSelected}
+          class="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+        />
+        <span class="mono-data text-[10px] hidden 2xl:inline uppercase">{activeColor}</span>
+      </label>
+      {#each QUICK_SWATCHES as sw}
+        <button
+          type="button"
+          aria-label={sw}
+          onclick={() => {
+            activeColor = sw;
+            applyStylePatchToSelected();
+          }}
+          class="w-3.5 h-3.5 rounded-full cursor-pointer"
+          style={`background-color: ${sw}; ${
+            activeColor.toLowerCase() === sw.toLowerCase()
+              ? 'outline: 2px solid var(--pin-accent); outline-offset: 1px;'
+              : 'border: 1px solid var(--pin-border-strong);'
+          }`}
+        ></button>
+      {/each}
+    </div>
+
+    <span class="w-px h-4 mx-0.5 shrink-0" style="background-color: var(--pin-border);" aria-hidden="true"></span>
+
+    <!-- Fill / Background Picker -->
+    <div class="flex items-center gap-1" title={strings.pdfFillColorLabel}>
+      <div class="pin-segmented h-[24px]">
+        <button
+          type="button"
+          aria-pressed={fillMode === 'transparent'}
+          onclick={() => {
+            fillMode = 'transparent';
+            applyStylePatchToSelected();
+          }}
+          class="pin-segmented-item h-[18px] px-1.5 text-[10px]"
+        >
+          {strings.pdfFillTransparent}
+        </button>
+        <button
+          type="button"
+          aria-pressed={fillMode === 'auto'}
+          onclick={() => {
+            fillMode = 'auto';
+            applyStylePatchToSelected();
+          }}
+          class="pin-segmented-item h-[18px] px-1.5 text-[10px]"
+        >
+          {strings.pdfFillAutoPaper}
+        </button>
+      </div>
+      <label
+        class="w-[24px] h-[24px] rounded-md border inline-flex items-center justify-center cursor-pointer"
+        style={`background-color: var(--pin-control-bg); border-color: ${
+          fillMode === 'custom' ? 'var(--pin-accent)' : 'var(--pin-border-subtle)'
+        };`}
+        title={strings.pdfFillCustom}
+      >
+        <input
+          type="color"
+          aria-label={strings.pdfFillCustom}
+          bind:value={customFillColor}
+          oninput={() => {
+            fillMode = 'custom';
+            applyStylePatchToSelected();
+          }}
+          class="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+        />
+      </label>
+    </div>
+
+    <!-- Opacity & Stroke Width -->
+    <div class="flex items-center gap-1 mono-data" title={strings.pdfOpacityLabel}>
+      <input
+        type="range"
+        min="0.1"
+        max="1"
+        step="0.05"
+        aria-label={strings.pdfOpacityLabel}
+        bind:value={activeOpacity}
+        oninput={applyStylePatchToSelected}
+        class="w-12 accent-[var(--pin-accent)] cursor-pointer"
+      />
+      <span class="text-[10px] w-7">{Math.round(activeOpacity * 100)}%</span>
+    </div>
+
+    <div
+      class="inline-flex items-center h-[24px] rounded-md border mono-data"
+      style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle);"
+      title={strings.pdfStrokeWidthLabel}
+    >
+      <button
+        type="button"
+        aria-label="Decrease stroke"
+        onclick={() => {
+          strokeWidth = Math.max(1, strokeWidth - 1);
+          applyStylePatchToSelected();
+        }}
+        class="w-4 h-full inline-flex items-center justify-center cursor-pointer hover:bg-[var(--pin-hover)]"
+      >
+        <Icon name="minus" size={9} />
+      </button>
+      <span class="px-1 text-[10px]">{strokeWidth}px</span>
+      <button
+        type="button"
+        aria-label="Increase stroke"
+        onclick={() => {
+          strokeWidth = Math.min(16, strokeWidth + 1);
+          applyStylePatchToSelected();
+        }}
+        class="w-4 h-full inline-flex items-center justify-center cursor-pointer hover:bg-[var(--pin-hover)]"
+      >
+        <Icon name="plus" size={9} />
+      </button>
+    </div>
+  </div>
+
+  <!-- Selected Item Quick Actions -->
+  <div class="flex items-center gap-1 shrink-0">
+    {#if selectedItem?.kind === 'annotation'}
+      <button
+        type="button"
+        onclick={handleDuplicateSelected}
+        title={strings.pdfDuplicateItemBtn}
+        class="h-[24px] px-1.5 gap-1 text-[10px] pin-btn-ghost"
+      >
+        <Icon name="duplicate" size={11} />
+      </button>
+    {/if}
+    {#if selectedItem?.kind === 'textEdit'}
+      <button
+        type="button"
+        onclick={() => selectedItem && onDeleteItem(selectedItem)}
+        title={strings.pdfRestoreOriginalTextBtn}
+        class="h-[24px] px-2 gap-1 text-[10px] font-medium pin-btn-surface"
+      >
+        <Icon name="reset" size={11} />
+        <span class="hidden md:inline">{strings.pdfRestoreOriginalTextBtn}</span>
+      </button>
+    {:else if selectedItem}
+      <button
+        type="button"
+        onclick={() => selectedItem && onDeleteItem(selectedItem)}
         title={strings.pdfDeleteAnnBtn}
-        class="h-[26px] px-2 gap-1 text-[11px] font-medium rounded-md cursor-pointer"
+        class="h-[24px] px-2 gap-1 text-[10px] font-medium rounded-md cursor-pointer inline-flex items-center"
         style="background-color: var(--pin-danger-soft); color: var(--pin-danger);"
       >
         <Icon name="trash" size={11} />
@@ -850,6 +2083,29 @@
     {/if}
   </div>
 </div>
+
+<!-- Scanned Page Subtle Action Banner -->
+{#if currentPageInspection?.isScannedHint && !currentPageHasOcr}
+  <div
+    dir={isRtl ? 'rtl' : 'ltr'}
+    class="shrink-0 px-3 py-1 border-b text-[11px] flex items-center justify-between gap-2"
+    style="background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);"
+  >
+    <span class="inline-flex items-center gap-1.5 font-medium">
+      <Icon name="scanText" size={13} />
+      <span>{strings.pdfOcrScannedBanner}</span>
+    </span>
+    <button
+      type="button"
+      disabled={ocrBusy}
+      onclick={() => void runOcrOnCurrentPage()}
+      class="h-6 px-2.5 rounded-md font-semibold cursor-pointer disabled:opacity-50"
+      style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+    >
+      {ocrBusy ? strings.pdfOcrRunning : strings.pdfOcrBtn}
+    </button>
+  </div>
+{/if}
 
 {#if externalConflictOpen}
   <div
@@ -878,6 +2134,17 @@
     </div>
   </div>
 {/if}
+
+<SignaturePadModal
+  open={signatureModalOpen}
+  {strings}
+  {isRtl}
+  onCancel={() => (signatureModalOpen = false)}
+  onInsert={(b64, aspect) => {
+    signatureModalOpen = false;
+    insertImageStamp(b64, aspect);
+  }}
+/>
 
 <SaveDecisionDialog
   open={saveDecisionOpen}

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::process::ExitCode;
@@ -11,6 +11,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use pack_sdk::{
     PDF_STUDIO_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackMethod, PackRequest, PackResponse,
     PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfEditPlan, PdfPageOp,
+    PdfSearchableOcrLine, PdfTextReplacement,
 };
 
 fn build_handshake() -> PackHandshake {
@@ -20,6 +21,11 @@ fn build_handshake() -> PackHandshake {
         protocol_version: PROTOCOL_VERSION,
         capabilities: vec![
             "annotate".to_owned(),
+            "editText".to_owned(),
+            "ocrLayer".to_owned(),
+            "shapes".to_owned(),
+            "imageStamp".to_owned(),
+            "redact".to_owned(),
             "pageOps".to_owned(),
             "merge".to_owned(),
             "save".to_owned(),
@@ -166,7 +172,77 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
         apply_page_op(&mut doc, pages_id, &mut page_ids, op)?;
     }
 
+    // Group text replacements, OCR searchable layers, and permanent redactions per page so each
+    // modified page gets one clean `q ... Q` wrapped content overlay.
+    let mut replacements_by_page: BTreeMap<usize, Vec<&PdfTextReplacement>> = BTreeMap::new();
+    for rep in &plan.text_replacements {
+        if rep.page_index >= page_ids.len() {
+            return Err(format!(
+                "Text replacement '{}' references pageIndex {} out of {} pages",
+                rep.id,
+                rep.page_index,
+                page_ids.len()
+            ));
+        }
+        replacements_by_page
+            .entry(rep.page_index)
+            .or_default()
+            .push(rep);
+    }
+
+    let mut ocr_by_page: BTreeMap<usize, Vec<&PdfSearchableOcrLine>> = BTreeMap::new();
+    for line in &plan.ocr_text_layers {
+        if line.page_index >= page_ids.len() {
+            continue;
+        }
+        ocr_by_page.entry(line.page_index).or_default().push(line);
+    }
+
+    let mut redacts_by_page: BTreeMap<usize, Vec<&PdfAnnotation>> = BTreeMap::new();
     for ann in &plan.annotations {
+        if ann.kind == PdfAnnotationKind::Redact {
+            if ann.page_index >= page_ids.len() {
+                return Err(format!(
+                    "Redaction '{}' references pageIndex {} out of {} pages",
+                    ann.id,
+                    ann.page_index,
+                    page_ids.len()
+                ));
+            }
+            redacts_by_page
+                .entry(ann.page_index)
+                .or_default()
+                .push(ann);
+        }
+    }
+
+    let mut overlay_pages: BTreeSet<usize> = BTreeSet::new();
+    overlay_pages.extend(replacements_by_page.keys().copied());
+    overlay_pages.extend(ocr_by_page.keys().copied());
+    overlay_pages.extend(redacts_by_page.keys().copied());
+
+    let mut img_seq: usize = 0;
+    for page_idx in overlay_pages {
+        let page_id = page_ids[page_idx];
+        let reps = replacements_by_page
+            .get(&page_idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let ocr_lines = ocr_by_page
+            .get(&page_idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let redacts = redacts_by_page
+            .get(&page_idx)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        apply_page_content_burnins(&mut doc, page_id, reps, ocr_lines, redacts, &mut img_seq)?;
+    }
+
+    for ann in &plan.annotations {
+        if ann.kind == PdfAnnotationKind::Redact {
+            continue;
+        }
         let page_id = *page_ids.get(ann.page_index).ok_or_else(|| {
             format!(
                 "Annotation '{}' references pageIndex {} out of {} pages",
@@ -515,7 +591,24 @@ fn escape_pdf_ascii(text: &str) -> String {
     out
 }
 
-fn norm_rect_to_pdf(norm: [f64; 4], page_box: [f64; 4]) -> [f64; 4] {
+fn page_rotate_deg(doc: &Document, page_id: ObjectId) -> i64 {
+    find_inherited_attr(doc, page_id, b"Rotate")
+        .and_then(|o| o.as_i64().ok())
+        .map_or(0, |v| v.rem_euclid(360))
+}
+
+fn display_norm_point_to_unrotated(nx: f64, ny: f64, rot_deg: i64) -> (f64, f64) {
+    let dx = nx.clamp(0.0, 1.0);
+    let dy = ny.clamp(0.0, 1.0);
+    match rot_deg.rem_euclid(360) {
+        90 => (dy, 1.0 - dx),
+        180 => (1.0 - dx, 1.0 - dy),
+        270 => (1.0 - dy, dx),
+        _ => (dx, dy),
+    }
+}
+
+fn display_norm_rect_to_pdf(norm: [f64; 4], page_box: [f64; 4], rot_deg: i64) -> [f64; 4] {
     let [bx0, by0, bx1, by1] = page_box;
     let bw = bx1 - bx0;
     let bh = by1 - by0;
@@ -523,20 +616,422 @@ fn norm_rect_to_pdf(norm: [f64; 4], page_box: [f64; 4]) -> [f64; 4] {
     let y = norm[1].clamp(0.0, 1.0);
     let w = norm[2].clamp(0.002, 1.0 - x);
     let h = norm[3].clamp(0.002, 1.0 - y);
-    let x0 = bx0 + x * bw;
-    let x1 = bx0 + (x + w) * bw;
-    let y1 = by1 - y * bh;
-    let y0 = (by1 - (y + h) * bh).max(by0);
-    [x0, y0.min(y1), x1, y1.max(y0)]
+
+    let (ux_a, uy_a) = display_norm_point_to_unrotated(x, y, rot_deg);
+    let (ux_b, uy_b) = display_norm_point_to_unrotated(x + w, y + h, rot_deg);
+    let ux0 = ux_a.min(ux_b);
+    let ux1 = ux_a.max(ux_b);
+    let uy0 = uy_a.min(uy_b);
+    let uy1 = uy_a.max(uy_b);
+
+    let x0 = bx0 + ux0 * bw;
+    let x1 = bx0 + ux1 * bw;
+    let y1 = by1 - uy0 * bh;
+    let y0 = (by1 - uy1 * bh).max(by0);
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
 }
 
-fn norm_point_to_pdf(nx: f64, ny: f64, page_box: [f64; 4]) -> (f64, f64) {
+fn display_norm_point_to_pdf(nx: f64, ny: f64, page_box: [f64; 4], rot_deg: i64) -> (f64, f64) {
     let [bx0, by0, bx1, by1] = page_box;
     let bw = bx1 - bx0;
     let bh = by1 - by0;
-    let px = bx0 + nx.clamp(0.0, 1.0) * bw;
-    let py = (by1 - ny.clamp(0.0, 1.0) * bh).clamp(by0, by1);
+    let (ux, uy) = display_norm_point_to_unrotated(nx, ny, rot_deg);
+    let px = bx0 + ux * bw;
+    let py = (by1 - uy * bh).clamp(by0, by1);
     (px, py)
+}
+
+fn append_page_content_overlay(
+    doc: &mut Document,
+    page_id: ObjectId,
+    overlay_ops: Vec<u8>,
+) -> Result<(), String> {
+    if overlay_ops.is_empty() {
+        return Ok(());
+    }
+
+    let existing_streams: Vec<ObjectId> = match doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Contents").ok())
+        .cloned()
+    {
+        Some(Object::Reference(r)) => match doc.get_object(r) {
+            Ok(Object::Array(arr)) => arr.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            _ => vec![r],
+        },
+        Some(Object::Array(arr)) => arr.iter().filter_map(|o| o.as_reference().ok()).collect(),
+        _ => Vec::new(),
+    };
+
+    let prefix_id = doc.add_object(Object::Stream(Stream::new(
+        Dictionary::new(),
+        b"q\n".to_vec(),
+    )));
+    let mut suffix_bytes = Vec::with_capacity(overlay_ops.len() + 4);
+    suffix_bytes.extend_from_slice(b"\nQ\n");
+    suffix_bytes.extend_from_slice(&overlay_ops);
+    let mut suffix_stream = Stream::new(Dictionary::new(), suffix_bytes);
+    let _ = suffix_stream.compress();
+    let suffix_id = doc.add_object(Object::Stream(suffix_stream));
+
+    let mut new_contents = Vec::with_capacity(existing_streams.len() + 2);
+    new_contents.push(Object::Reference(prefix_id));
+    for sid in existing_streams {
+        new_contents.push(Object::Reference(sid));
+    }
+    new_contents.push(Object::Reference(suffix_id));
+
+    let page_dict = doc
+        .get_dictionary_mut(page_id)
+        .map_err(|err| format!("Failed updating /Contents on page: {err}"))?;
+    page_dict.set("Contents", Object::Array(new_contents));
+    Ok(())
+}
+
+fn insert_page_resource(
+    doc: &mut Document,
+    page_id: ObjectId,
+    category: &[u8],
+    name: &str,
+    obj_ref: ObjectId,
+) -> Result<(), String> {
+    let mut resources_dict = match doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Resources").ok())
+        .cloned()
+    {
+        Some(Object::Reference(res_id)) => doc
+            .get_dictionary(res_id)
+            .cloned()
+            .unwrap_or_else(|_| Dictionary::new()),
+        Some(Object::Dictionary(d)) => d,
+        _ => Dictionary::new(),
+    };
+
+    let mut subdict = match resources_dict.get(category).ok().cloned() {
+        Some(Object::Reference(sub_id)) => doc
+            .get_dictionary(sub_id)
+            .cloned()
+            .unwrap_or_else(|_| Dictionary::new()),
+        Some(Object::Dictionary(d)) => d,
+        _ => Dictionary::new(),
+    };
+
+    subdict.set(name.as_bytes().to_vec(), Object::Reference(obj_ref));
+    resources_dict.set(category.to_vec(), Object::Dictionary(subdict));
+
+    let page_dict = doc
+        .get_dictionary_mut(page_id)
+        .map_err(|err| format!("Failed updating /Resources on page: {err}"))?;
+    page_dict.set("Resources", Object::Dictionary(resources_dict));
+    Ok(())
+}
+
+fn build_unicode_searchable_font(doc: &mut Document, used_units: &BTreeSet<u16>) -> ObjectId {
+    // Build a spec-compliant /ToUnicode CMap mapping each UTF-16BE code unit to itself.
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n\
+         12 dict begin\n\
+         begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /PinPane-Identity-UCS def\n\
+         /CMapType 2 def\n\
+         1 begincodespacerange\n\
+         <0000> <FFFF>\n\
+         endcodespacerange\n",
+    );
+
+    let units: Vec<u16> = used_units.iter().copied().collect();
+    for chunk in units.chunks(100) {
+        cmap.push_str(&format!("{} beginbfchar\n", chunk.len()));
+        for &u in chunk {
+            cmap.push_str(&format!("<{u:04X}> <{u:04X}>\n"));
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str(
+        "endcmap\n\
+         CMapName currentdict /CMap defineresource pop\n\
+         end\n\
+         end\n",
+    );
+
+    let mut cmap_stream = Stream::new(Dictionary::new(), cmap.into_bytes());
+    let _ = cmap_stream.compress();
+    let cmap_id = doc.add_object(Object::Stream(cmap_stream));
+
+    let mut fd = Dictionary::new();
+    fd.set("Type", Object::Name(b"FontDescriptor".to_vec()));
+    fd.set("FontName", Object::Name(b"PinPaneUnicode".to_vec()));
+    fd.set("Flags", Object::Integer(32));
+    fd.set(
+        "FontBBox",
+        Object::Array(vec![
+            Object::Integer(0),
+            Object::Integer(-200),
+            Object::Integer(1000),
+            Object::Integer(900),
+        ]),
+    );
+    fd.set("ItalicAngle", Object::Integer(0));
+    fd.set("Ascent", Object::Integer(800));
+    fd.set("Descent", Object::Integer(-200));
+    fd.set("CapHeight", Object::Integer(700));
+    fd.set("StemV", Object::Integer(80));
+    let fd_id = doc.add_object(Object::Dictionary(fd));
+
+    let mut cid_sys = Dictionary::new();
+    cid_sys.set(
+        "Registry",
+        Object::String(b"Adobe".to_vec(), StringFormat::Literal),
+    );
+    cid_sys.set(
+        "Ordering",
+        Object::String(b"Identity".to_vec(), StringFormat::Literal),
+    );
+    cid_sys.set("Supplement", Object::Integer(0));
+
+    let mut cid_font = Dictionary::new();
+    cid_font.set("Type", Object::Name(b"Font".to_vec()));
+    cid_font.set("Subtype", Object::Name(b"CIDFontType2".to_vec()));
+    cid_font.set("BaseFont", Object::Name(b"PinPaneUnicode".to_vec()));
+    cid_font.set("CIDSystemInfo", Object::Dictionary(cid_sys));
+    cid_font.set("FontDescriptor", Object::Reference(fd_id));
+    cid_font.set("DW", Object::Integer(500));
+    let cid_font_id = doc.add_object(Object::Dictionary(cid_font));
+
+    let mut type0 = Dictionary::new();
+    type0.set("Type", Object::Name(b"Font".to_vec()));
+    type0.set("Subtype", Object::Name(b"Type0".to_vec()));
+    type0.set("BaseFont", Object::Name(b"PinPaneUnicode".to_vec()));
+    type0.set("Encoding", Object::Name(b"Identity-H".to_vec()));
+    type0.set(
+        "DescendantFonts",
+        Object::Array(vec![Object::Reference(cid_font_id)]),
+    );
+    type0.set("ToUnicode", Object::Reference(cmap_id));
+    doc.add_object(Object::Dictionary(type0))
+}
+
+fn is_rtl_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0590..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF
+    )
+}
+
+/// Convert logical Unicode text into PDF left-to-right visual glyph order for RTL segments
+/// so PDFium, Adobe Acrobat, and Chrome extract logical Arabic text on `Ctrl+F` and copy.
+fn to_pdf_visual_order(text: &str) -> String {
+    if !text.chars().any(is_rtl_char) {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if is_rtl_char(chars[i]) {
+            let start = i;
+            let mut end = i + 1;
+            while end < chars.len() {
+                let is_internal_space = chars[end].is_whitespace()
+                    && chars[end + 1..]
+                        .iter()
+                        .take_while(|c| c.is_whitespace() || is_rtl_char(**c))
+                        .any(|c| is_rtl_char(*c));
+                if is_rtl_char(chars[end]) || is_internal_space {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            for ch in chars[start..end].iter().rev() {
+                out.push(*ch);
+            }
+            i = end;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn encode_utf16be_hex(text: &str) -> String {
+    let visual = to_pdf_visual_order(text);
+    let mut out = String::with_capacity(visual.len() * 4);
+    for u in visual.encode_utf16() {
+        out.push_str(&format!("{u:04X}"));
+    }
+    out
+}
+
+fn format_invisible_unicode_text_op(
+    font_name: &str,
+    text: &str,
+    rect: [f64; 4],
+    font_size_pt: f64,
+) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    let w = (rect[2] - rect[0]).max(4.0);
+    let h = (rect[3] - rect[1]).max(4.0);
+    let fs = font_size_pt.clamp(6.0, (h / (lines.len() as f64)).clamp(6.0, 72.0));
+    let line_step = (h / (lines.len() as f64)).max(fs);
+
+    let mut ops = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let hex = encode_utf16be_hex(line);
+        if hex.is_empty() {
+            continue;
+        }
+        let char_count = line.encode_utf16().count().max(1) as f64;
+        let est_w = (char_count * fs * 0.5).max(1.0);
+        let tz = ((w / est_w) * 100.0).clamp(25.0, 220.0);
+        let y = (rect[3] - ((i as f64) + 0.82) * line_step).clamp(rect[1], rect[3]);
+        ops.push_str(&format!(
+            "q BT /{font_name} {fs:.2} Tf 3 Tr {tz:.1} Tz {:.2} {y:.2} Td <{hex}> Tj ET Q\n",
+            rect[0]
+        ));
+    }
+    ops
+}
+
+fn apply_page_content_burnins(
+    doc: &mut Document,
+    page_id: ObjectId,
+    replacements: &[&PdfTextReplacement],
+    ocr_lines: &[&PdfSearchableOcrLine],
+    redacts: &[&PdfAnnotation],
+    img_seq: &mut usize,
+) -> Result<(), String> {
+    let page_box = resolve_page_box(doc, page_id);
+    let rot_deg = page_rotate_deg(doc, page_id);
+
+    // Collect every UTF-16 code unit used across replacements + OCR layers on this page.
+    let mut used_units: BTreeSet<u16> = BTreeSet::new();
+    for rep in replacements {
+        for u in rep.new_text.trim().encode_utf16() {
+            used_units.insert(u);
+        }
+    }
+    for line in ocr_lines {
+        for u in line.text.trim().encode_utf16() {
+            used_units.insert(u);
+        }
+    }
+
+    let font_name = "PinUniF0";
+    if !used_units.is_empty() {
+        let font_id = build_unicode_searchable_font(doc, &used_units);
+        insert_page_resource(doc, page_id, b"Font", font_name, font_id)?;
+    }
+
+    let mut ops = String::new();
+
+    // 1. Burn in existing-text replacements (cover patch + 4x HiDPI image + searchable 3 Tr layer).
+    for rep in replacements {
+        if rep.paint_cover {
+            let orig = display_norm_rect_to_pdf(rep.orig_rect, page_box, rot_deg);
+            let pad = 0.8;
+            let x0 = (orig[0] - pad).max(page_box[0]);
+            let y0 = (orig[1] - pad).max(page_box[1]);
+            let x1 = (orig[2] + pad).min(page_box[2]);
+            let y1 = (orig[3] + pad).min(page_box[3]);
+            let cw = (x1 - x0).max(1.0);
+            let ch = (y1 - y0).max(1.0);
+            let bg = if rep.cover_color.trim().is_empty() {
+                [1.0f32, 1.0, 1.0]
+            } else {
+                parse_hex_color(&rep.cover_color)
+            };
+            ops.push_str(&format!(
+                "q {:.4} {:.4} {:.4} rg {x0:.2} {y0:.2} {cw:.2} {ch:.2} re f Q\n",
+                bg[0], bg[1], bg[2]
+            ));
+        }
+
+        if !rep.new_text.trim().is_empty() {
+            let target = display_norm_rect_to_pdf(rep.new_rect, page_box, rot_deg);
+            let tw = (target[2] - target[0]).max(4.0);
+            let th = (target[3] - target[1]).max(4.0);
+
+            if let Some(ref b64) = rep.rendered_png_base64
+                && !b64.trim().is_empty()
+            {
+                let img_id = embed_rgba_png_xobject(doc, b64)?;
+                let img_name = format!("PinImg{}", *img_seq);
+                *img_seq += 1;
+                insert_page_resource(doc, page_id, b"XObject", &img_name, img_id)?;
+                ops.push_str(&format!(
+                    "q {tw:.3} 0 0 {th:.3} {:.3} {:.3} cm /{img_name} Do Q\n",
+                    target[0], target[1]
+                ));
+            }
+
+            let fs = rep.font_size_pt.unwrap_or_else(|| (th * 0.75).clamp(6.0, 72.0));
+            ops.push_str(&format_invisible_unicode_text_op(
+                font_name,
+                &rep.new_text,
+                target,
+                fs,
+            ));
+        }
+    }
+
+    // 2. Burn in invisible searchable OCR text layers (`3 Tr`).
+    for line in ocr_lines {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        let rect = display_norm_rect_to_pdf(line.rect, page_box, rot_deg);
+        ops.push_str(&format_invisible_unicode_text_op(
+            font_name,
+            &line.text,
+            rect,
+            line.font_size_pt,
+        ));
+    }
+
+    // 3. Burn in permanent redactions directly into the page content stream.
+    for ann in redacts {
+        let norm = ann.rect.unwrap_or([0.1, 0.1, 0.25, 0.06]);
+        let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+        let rw = (rect[2] - rect[0]).max(2.0);
+        let rh = (rect[3] - rect[1]).max(2.0);
+        let rgb = parse_hex_color(&ann.color);
+        ops.push_str(&format!(
+            "q {:.4} {:.4} {:.4} rg {:.2} {:.2} {rw:.2} {rh:.2} re f Q\n",
+            rgb[0], rgb[1], rgb[2], rect[0], rect[1]
+        ));
+        if let Some(ref b64) = ann.stamp_png_base64
+            && !b64.trim().is_empty()
+        {
+            let img_id = embed_rgba_png_xobject(doc, b64)?;
+            let img_name = format!("PinImg{}", *img_seq);
+            *img_seq += 1;
+            insert_page_resource(doc, page_id, b"XObject", &img_name, img_id)?;
+            ops.push_str(&format!(
+                "q {rw:.3} 0 0 {rh:.3} {:.3} {:.3} cm /{img_name} Do Q\n",
+                rect[0], rect[1]
+            ));
+        }
+    }
+
+    append_page_content_overlay(doc, page_id, ops.into_bytes())
 }
 
 fn f32_obj(v: f64) -> Object {
@@ -599,9 +1094,16 @@ fn apply_annotation(
     ann: &PdfAnnotation,
 ) -> Result<(), String> {
     let page_box = resolve_page_box(doc, page_id);
+    let rot_deg = page_rotate_deg(doc, page_id);
     let rgb = parse_hex_color(&ann.color);
     let opacity = (ann.opacity.clamp(0.05, 1.0)) as f32;
     let stroke_w = ann.stroke_width.clamp(0.5, 24.0);
+    let fill_rgb = ann
+        .fill_color
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("transparent") && !s.eq_ignore_ascii_case("none"))
+        .map(parse_hex_color);
 
     let mut annot = Dictionary::new();
     annot.set("Type", Object::Name(b"Annot".to_vec()));
@@ -615,12 +1117,11 @@ fn apply_annotation(
     match ann.kind {
         PdfAnnotationKind::Highlight => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.04]);
-            let rect = norm_rect_to_pdf(norm, page_box);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
             let w = (rect[2] - rect[0]).max(1.0);
             let h = (rect[3] - rect[1]).max(1.0);
             annot.set("Subtype", Object::Name(b"Highlight".to_vec()));
             annot.set("Rect", rect_array(rect));
-            // QuadPoints: top-left, top-right, bottom-left, bottom-right
             annot.set(
                 "QuadPoints",
                 Object::Array(vec![
@@ -646,29 +1147,260 @@ fn apply_annotation(
             );
             annot.set("AP", build_ap_dict(ap_id));
         }
+        PdfAnnotationKind::Underline => {
+            let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.03]);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+            let w = (rect[2] - rect[0]).max(2.0);
+            let h = (rect[3] - rect[1]).max(2.0);
+            let lw = stroke_w.clamp(1.0, 6.0);
+            annot.set("Subtype", Object::Name(b"Underline".to_vec()));
+            annot.set("Rect", rect_array(rect));
+            annot.set(
+                "QuadPoints",
+                Object::Array(vec![
+                    f32_obj(rect[0]),
+                    f32_obj(rect[3]),
+                    f32_obj(rect[2]),
+                    f32_obj(rect[3]),
+                    f32_obj(rect[0]),
+                    f32_obj(rect[1]),
+                    f32_obj(rect[2]),
+                    f32_obj(rect[1]),
+                ]),
+            );
+            let y_line = (lw * 0.6).min(h * 0.45);
+            let stream = format!(
+                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_line:.2} m {w:.2} {y_line:.2} l S Q\n",
+                rgb[0], rgb[1], rgb[2]
+            );
+            let ap_id = add_form_xobject(
+                doc,
+                [0.0, 0.0, w, h],
+                build_ext_gstate_resources(opacity),
+                stream.into_bytes(),
+            );
+            annot.set("AP", build_ap_dict(ap_id));
+        }
+        PdfAnnotationKind::StrikeOut => {
+            let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.03]);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+            let w = (rect[2] - rect[0]).max(2.0);
+            let h = (rect[3] - rect[1]).max(2.0);
+            let lw = stroke_w.clamp(1.0, 6.0);
+            annot.set("Subtype", Object::Name(b"StrikeOut".to_vec()));
+            annot.set("Rect", rect_array(rect));
+            annot.set(
+                "QuadPoints",
+                Object::Array(vec![
+                    f32_obj(rect[0]),
+                    f32_obj(rect[3]),
+                    f32_obj(rect[2]),
+                    f32_obj(rect[3]),
+                    f32_obj(rect[0]),
+                    f32_obj(rect[1]),
+                    f32_obj(rect[2]),
+                    f32_obj(rect[1]),
+                ]),
+            );
+            let y_mid = h * 0.5;
+            let stream = format!(
+                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_mid:.2} m {w:.2} {y_mid:.2} l S Q\n",
+                rgb[0], rgb[1], rgb[2]
+            );
+            let ap_id = add_form_xobject(
+                doc,
+                [0.0, 0.0, w, h],
+                build_ext_gstate_resources(opacity),
+                stream.into_bytes(),
+            );
+            annot.set("AP", build_ap_dict(ap_id));
+        }
         PdfAnnotationKind::Rect => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.25, 0.15]);
-            let rect = norm_rect_to_pdf(norm, page_box);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
             let w = (rect[2] - rect[0]).max(2.0);
             let h = (rect[3] - rect[1]).max(2.0);
             annot.set("Subtype", Object::Name(b"Square".to_vec()));
             annot.set("Rect", rect_array(rect));
+            if let Some(fc) = fill_rgb {
+                annot.set("IC", color_array(fc));
+            }
             let mut bs = Dictionary::new();
             bs.set("W", f32_obj(stroke_w));
             annot.set("BS", Object::Dictionary(bs));
 
             let half = (stroke_w / 2.0).min(w / 4.0).min(h / 4.0);
+            let rw = (w - 2.0 * half).max(1.0);
+            let rh = (h - 2.0 * half).max(1.0);
+            let stream = if let Some(fc) = fill_rgb {
+                format!(
+                    "q /GS1 gs {:.4} {:.4} {:.4} rg {:.4} {:.4} {:.4} RG {stroke_w:.3} w {half:.3} {half:.3} {rw:.3} {rh:.3} re B Q\n",
+                    fc[0], fc[1], fc[2], rgb[0], rgb[1], rgb[2]
+                )
+            } else {
+                format!(
+                    "q /GS1 gs {:.4} {:.4} {:.4} RG {stroke_w:.3} w {half:.3} {half:.3} {rw:.3} {rh:.3} re S Q\n",
+                    rgb[0], rgb[1], rgb[2]
+                )
+            };
+            let ap_id = add_form_xobject(
+                doc,
+                [0.0, 0.0, w, h],
+                build_ext_gstate_resources(opacity),
+                stream.into_bytes(),
+            );
+            annot.set("AP", build_ap_dict(ap_id));
+        }
+        PdfAnnotationKind::Ellipse => {
+            let norm = ann.rect.unwrap_or([0.1, 0.1, 0.2, 0.15]);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+            let w = (rect[2] - rect[0]).max(2.0);
+            let h = (rect[3] - rect[1]).max(2.0);
+            annot.set("Subtype", Object::Name(b"Circle".to_vec()));
+            annot.set("Rect", rect_array(rect));
+            if let Some(fc) = fill_rgb {
+                annot.set("IC", color_array(fc));
+            }
+            let mut bs = Dictionary::new();
+            bs.set("W", f32_obj(stroke_w));
+            annot.set("BS", Object::Dictionary(bs));
+
+            let half = (stroke_w / 2.0).min(w / 4.0).min(h / 4.0);
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            let rx = (w * 0.5 - half).max(0.5);
+            let ry = (h * 0.5 - half).max(0.5);
+            let kx = rx * 0.552_284_749_8;
+            let ky = ry * 0.552_284_749_8;
+            let op = if fill_rgb.is_some() { "B" } else { "S" };
+            let fill_cmd = fill_rgb
+                .map(|fc| format!("{:.4} {:.4} {:.4} rg ", fc[0], fc[1], fc[2]))
+                .unwrap_or_default();
             let stream = format!(
-                "q /GS1 gs {:.4} {:.4} {:.4} RG {:.3} w {:.3} {:.3} {:.3} {:.3} re S Q\n",
+                "q /GS1 gs {fill_cmd}{:.4} {:.4} {:.4} RG {stroke_w:.3} w \
+                 {:.3} {:.3} m \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+                 {op} Q\n",
                 rgb[0],
                 rgb[1],
                 rgb[2],
-                stroke_w,
-                half,
-                half,
-                (w - 2.0 * half).max(1.0),
-                (h - 2.0 * half).max(1.0)
+                cx + rx,
+                cy,
+                cx + rx,
+                cy + ky,
+                cx + kx,
+                cy + ry,
+                cx,
+                cy + ry,
+                cx - kx,
+                cy + ry,
+                cx - rx,
+                cy + ky,
+                cx - rx,
+                cy,
+                cx - rx,
+                cy - ky,
+                cx - kx,
+                cy - ry,
+                cx,
+                cy - ry,
+                cx + kx,
+                cy - ry,
+                cx + rx,
+                cy - ky,
+                cx + rx,
+                cy,
             );
+            let ap_id = add_form_xobject(
+                doc,
+                [0.0, 0.0, w, h],
+                build_ext_gstate_resources(opacity),
+                stream.into_bytes(),
+            );
+            annot.set("AP", build_ap_dict(ap_id));
+        }
+        PdfAnnotationKind::Line => {
+            let (p0, p1) = if ann.points.len() >= 2 {
+                (
+                    display_norm_point_to_pdf(ann.points[0].x, ann.points[0].y, page_box, rot_deg),
+                    display_norm_point_to_pdf(ann.points[1].x, ann.points[1].y, page_box, rot_deg),
+                )
+            } else if let Some(r) = ann.rect {
+                let pr = display_norm_rect_to_pdf(r, page_box, rot_deg);
+                ((pr[0], pr[1]), (pr[2], pr[3]))
+            } else {
+                return Ok(());
+            };
+            let arrow = ann.arrow_end.unwrap_or(false);
+            let pad = (stroke_w * 3.5).max(10.0);
+            let rect = [
+                p0.0.min(p1.0) - pad,
+                p0.1.min(p1.1) - pad,
+                p0.0.max(p1.0) + pad,
+                p0.1.max(p1.1) + pad,
+            ];
+            let w = (rect[2] - rect[0]).max(4.0);
+            let h = (rect[3] - rect[1]).max(4.0);
+
+            annot.set("Subtype", Object::Name(b"Line".to_vec()));
+            annot.set("Rect", rect_array(rect));
+            annot.set(
+                "L",
+                Object::Array(vec![
+                    f32_obj(p0.0),
+                    f32_obj(p0.1),
+                    f32_obj(p1.0),
+                    f32_obj(p1.1),
+                ]),
+            );
+            if arrow {
+                annot.set(
+                    "LE",
+                    Object::Array(vec![
+                        Object::Name(b"None".to_vec()),
+                        Object::Name(b"ClosedArrow".to_vec()),
+                    ]),
+                );
+            }
+            let mut bs = Dictionary::new();
+            bs.set("W", f32_obj(stroke_w));
+            annot.set("BS", Object::Dictionary(bs));
+
+            let lx0 = p0.0 - rect[0];
+            let ly0 = p0.1 - rect[1];
+            let lx1 = p1.0 - rect[0];
+            let ly1 = p1.1 - rect[1];
+            let mut stream = format!(
+                "q /GS1 gs 1 J 1 j {:.4} {:.4} {:.4} RG {stroke_w:.3} w {lx0:.3} {ly0:.3} m {lx1:.3} {ly1:.3} l S ",
+                rgb[0], rgb[1], rgb[2]
+            );
+            if arrow {
+                let dx = lx1 - lx0;
+                let dy = ly1 - ly0;
+                let len = dx.hypot(dy).max(1.0);
+                let ux = dx / len;
+                let uy = dy / len;
+                let head_len = (stroke_w * 3.8).clamp(8.0, 22.0);
+                let head_w = head_len * 0.45;
+                let bx = lx1 - ux * head_len;
+                let by = ly1 - uy * head_len;
+                let px = -uy * head_w;
+                let py = ux * head_w;
+                stream.push_str(&format!(
+                    "{:.4} {:.4} {:.4} rg {lx1:.3} {ly1:.3} m {:.3} {:.3} l {:.3} {:.3} l h f ",
+                    rgb[0],
+                    rgb[1],
+                    rgb[2],
+                    bx + px,
+                    by + py,
+                    bx - px,
+                    by - py
+                ));
+            }
+            stream.push_str("Q\n");
             let ap_id = add_form_xobject(
                 doc,
                 [0.0, 0.0, w, h],
@@ -684,7 +1416,7 @@ fn apply_annotation(
             let pdf_pts: Vec<(f64, f64)> = ann
                 .points
                 .iter()
-                .map(|p| norm_point_to_pdf(p.x, p.y, page_box))
+                .map(|p| display_norm_point_to_pdf(p.x, p.y, page_box, rot_deg))
                 .collect();
             let mut min_x = f64::INFINITY;
             let mut min_y = f64::INFINITY;
@@ -745,7 +1477,7 @@ fn apply_annotation(
         }
         PdfAnnotationKind::Note => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.04, 0.04]);
-            let (px, py) = norm_point_to_pdf(norm[0], norm[1], page_box);
+            let (px, py) = display_norm_point_to_pdf(norm[0], norm[1], page_box, rot_deg);
             let size = 22.0;
             let rect = [
                 px.clamp(page_box[0], (page_box[2] - size).max(page_box[0])),
@@ -761,7 +1493,6 @@ fn apply_annotation(
             if let Some(ref text) = ann.text {
                 annot.set("Contents", encode_pdf_utf16be(text));
             }
-            // Crisp sticky-note icon appearance stream (rounded-corner note + 3 horizontal lines)
             let stream = format!(
                 "q /GS1 gs {:.4} {:.4} {:.4} rg 0.25 0.22 0.18 RG 1.2 w \
                  1 1 {:.3} {:.3} re B \
@@ -794,7 +1525,7 @@ fn apply_annotation(
         }
         PdfAnnotationKind::FreeText => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.08]);
-            let rect = norm_rect_to_pdf(norm, page_box);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
             let w = (rect[2] - rect[0]).max(8.0);
             let h = (rect[3] - rect[1]).max(8.0);
             let font_size = ann.font_size.unwrap_or(14.0).clamp(6.0, 96.0);
@@ -830,27 +1561,42 @@ fn apply_annotation(
             };
             annot.set("AP", build_ap_dict(ap_id));
         }
+        PdfAnnotationKind::Image => {
+            let Some(ref b64) = ann.stamp_png_base64 else {
+                return Ok(());
+            };
+            if b64.trim().is_empty() {
+                return Ok(());
+            }
+            let norm = ann.rect.unwrap_or([0.2, 0.2, 0.25, 0.15]);
+            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+            let w = (rect[2] - rect[0]).max(8.0);
+            let h = (rect[3] - rect[1]).max(8.0);
+            annot.set("Subtype", Object::Name(b"Stamp".to_vec()));
+            annot.set("Rect", rect_array(rect));
+            annot.set("Name", Object::Name(b"Draft".to_vec()));
+            let ap_id = build_png_stamp_ap(doc, b64, w, h, opacity)?;
+            annot.set("AP", build_ap_dict(ap_id));
+        }
+        PdfAnnotationKind::Redact => {
+            // Permanent redactions are burned directly into the page content stream above.
+            return Ok(());
+        }
     }
 
     let annot_id = doc.add_object(Object::Dictionary(annot));
     append_page_annot(doc, page_id, annot_id)
 }
 
-fn build_png_stamp_ap(
-    doc: &mut Document,
-    b64: &str,
-    w: f64,
-    h: f64,
-    opacity: f32,
-) -> Result<ObjectId, String> {
+fn embed_rgba_png_xobject(doc: &mut Document, b64: &str) -> Result<ObjectId, String> {
     let png_bytes = decode_base64_str(b64)?;
     let img = image::load_from_memory(&png_bytes)
-        .map_err(|err| format!("Failed decoding FreeText stamp PNG: {err}"))?
+        .map_err(|err| format!("Failed decoding stamp image: {err}"))?
         .to_rgba8();
     let img_w = img.width();
     let img_h = img.height();
     if img_w == 0 || img_h == 0 {
-        return Err("FreeText stamp PNG has zero dimensions".to_owned());
+        return Err("Stamp image has zero dimensions".to_owned());
     }
 
     let pixel_count = usize::try_from(img_w)
@@ -886,8 +1632,17 @@ fn build_png_stamp_ap(
     img_dict.set("SMask", Object::Reference(smask_id));
     let mut img_stream = Stream::new(img_dict, rgb_bytes);
     let _ = img_stream.compress();
-    let img_id = doc.add_object(Object::Stream(img_stream));
+    Ok(doc.add_object(Object::Stream(img_stream)))
+}
 
+fn build_png_stamp_ap(
+    doc: &mut Document,
+    b64: &str,
+    w: f64,
+    h: f64,
+    opacity: f32,
+) -> Result<ObjectId, String> {
+    let img_id = embed_rgba_png_xobject(doc, b64)?;
     let mut xobj_map = Dictionary::new();
     xobj_map.set("Im1", Object::Reference(img_id));
     let mut resources = build_ext_gstate_resources(opacity);
@@ -1134,6 +1889,8 @@ mod tests {
                 PdfPageOp::Reorder { order: vec![1, 0] },
             ],
             annotations: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -1167,6 +1924,8 @@ mod tests {
             target_path: single,
             page_ops: vec![PdfPageOp::Delete { page_index: 0 }],
             annotations: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -1201,6 +1960,8 @@ mod tests {
                 },
             ],
             annotations: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -1218,6 +1979,34 @@ mod tests {
         Ok(())
     }
 
+    fn empty_ann(id: &str, kind: PdfAnnotationKind, color: &str) -> PdfAnnotation {
+        PdfAnnotation {
+            id: id.to_owned(),
+            page_index: 0,
+            orig_page_index: Some(0),
+            kind,
+            color: color.to_owned(),
+            opacity: 1.0,
+            stroke_width: 2.0,
+            rect: None,
+            points: Vec::new(),
+            text: None,
+            font_size: None,
+            stamp_png_base64: None,
+            fill_color: None,
+            border_color: None,
+            font_family: None,
+            bold: None,
+            italic: None,
+            underline: None,
+            strikethrough: None,
+            align: None,
+            direction: None,
+            line_height: None,
+            arrow_end: None,
+        }
+    }
+
     #[test]
     fn annotations_highlight_rect_ink_note_and_freetext_png_stamp()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1226,7 +2015,6 @@ mod tests {
         let dst = dir.join("annotated.pdf");
         create_sample_pdf(&src, 1)?;
 
-        // Build a tiny 4x4 RGBA PNG in memory to verify FreeText PNG stamp + /SMask embedding.
         let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 200, 180]));
         let mut png_cursor = io::Cursor::new(Vec::new());
         img.write_to(&mut png_cursor, image::ImageFormat::Png)?;
@@ -1235,94 +2023,86 @@ mod tests {
             encode_base64_for_test(&png_cursor.into_inner())
         );
 
+        let mut hl = empty_ann("hl-1", PdfAnnotationKind::Highlight, "#fde047");
+        hl.opacity = 0.35;
+        hl.rect = Some([0.1, 0.1, 0.4, 0.05]);
+
+        let mut sq = empty_ann("sq-1", PdfAnnotationKind::Rect, "#ef4444");
+        sq.stroke_width = 2.5;
+        sq.rect = Some([0.2, 0.25, 0.3, 0.15]);
+        sq.fill_color = Some("#fee2e2".to_owned());
+
+        let mut ink = empty_ann("ink-1", PdfAnnotationKind::Ink, "#3b82f6");
+        ink.stroke_width = 3.0;
+        ink.points = vec![
+            PdfPoint { x: 0.1, y: 0.5 },
+            PdfPoint { x: 0.2, y: 0.55 },
+            PdfPoint { x: 0.35, y: 0.52 },
+        ];
+
+        let mut note = empty_ann("note-1", PdfAnnotationKind::Note, "#f59e0b");
+        note.stroke_width = 1.0;
+        note.rect = Some([0.7, 0.2, 0.04, 0.04]);
+        note.text = Some("ملاحظة مهمة".to_owned());
+
+        let mut ft = empty_ann("ft-1", PdfAnnotationKind::FreeText, "#111827");
+        ft.stroke_width = 1.0;
+        ft.rect = Some([0.15, 0.7, 0.35, 0.08]);
+        ft.text = Some("عنوان عربي".to_owned());
+        ft.font_size = Some(16.0);
+        ft.stamp_png_base64 = Some(stamp_b64.clone());
+
+        let mut ft_ascii = empty_ann("ft-ascii", PdfAnnotationKind::FreeText, "#111827");
+        ft_ascii.stroke_width = 1.0;
+        ft_ascii.rect = Some([0.15, 0.82, 0.35, 0.06]);
+        ft_ascii.text = Some("ASCII fallback".to_owned());
+        ft_ascii.font_size = Some(12.0);
+
+        let mut ul = empty_ann("ul-1", PdfAnnotationKind::Underline, "#2563eb");
+        ul.rect = Some([0.1, 0.3, 0.3, 0.03]);
+
+        let mut so = empty_ann("so-1", PdfAnnotationKind::StrikeOut, "#dc2626");
+        so.rect = Some([0.1, 0.35, 0.3, 0.03]);
+
+        let mut el = empty_ann("el-1", PdfAnnotationKind::Ellipse, "#10b981");
+        el.rect = Some([0.55, 0.4, 0.2, 0.12]);
+        el.fill_color = Some("#d1fae5".to_owned());
+
+        let mut arrow = empty_ann("arr-1", PdfAnnotationKind::Line, "#7c3aed");
+        arrow.points = vec![PdfPoint { x: 0.1, y: 0.6 }, PdfPoint { x: 0.4, y: 0.65 }];
+        arrow.arrow_end = Some(true);
+
+        let mut pic = empty_ann("img-1", PdfAnnotationKind::Image, "#000000");
+        pic.rect = Some([0.6, 0.6, 0.2, 0.12]);
+        pic.stamp_png_base64 = Some(stamp_b64.clone());
+
+        let mut redact = empty_ann("red-1", PdfAnnotationKind::Redact, "#000000");
+        redact.rect = Some([0.1, 0.9, 0.3, 0.04]);
+
         let plan = PdfEditPlan {
             source_path: src,
             target_path: dst.clone(),
             page_ops: Vec::new(),
-            annotations: vec![
-                PdfAnnotation {
-                    id: "hl-1".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::Highlight,
-                    color: "#fde047".to_owned(),
-                    opacity: 0.35,
-                    stroke_width: 2.0,
-                    rect: Some([0.1, 0.1, 0.4, 0.05]),
-                    points: Vec::new(),
-                    text: None,
-                    font_size: None,
-                    stamp_png_base64: None,
-                },
-                PdfAnnotation {
-                    id: "sq-1".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::Rect,
-                    color: "#ef4444".to_owned(),
-                    opacity: 1.0,
-                    stroke_width: 2.5,
-                    rect: Some([0.2, 0.25, 0.3, 0.15]),
-                    points: Vec::new(),
-                    text: None,
-                    font_size: None,
-                    stamp_png_base64: None,
-                },
-                PdfAnnotation {
-                    id: "ink-1".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::Ink,
-                    color: "#3b82f6".to_owned(),
-                    opacity: 1.0,
-                    stroke_width: 3.0,
-                    rect: None,
-                    points: vec![
-                        PdfPoint { x: 0.1, y: 0.5 },
-                        PdfPoint { x: 0.2, y: 0.55 },
-                        PdfPoint { x: 0.35, y: 0.52 },
-                    ],
-                    text: None,
-                    font_size: None,
-                    stamp_png_base64: None,
-                },
-                PdfAnnotation {
-                    id: "note-1".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::Note,
-                    color: "#f59e0b".to_owned(),
-                    opacity: 1.0,
-                    stroke_width: 1.0,
-                    rect: Some([0.7, 0.2, 0.04, 0.04]),
-                    points: Vec::new(),
-                    text: Some("ملاحظة مهمة".to_owned()),
-                    font_size: None,
-                    stamp_png_base64: None,
-                },
-                PdfAnnotation {
-                    id: "ft-1".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::FreeText,
-                    color: "#111827".to_owned(),
-                    opacity: 1.0,
-                    stroke_width: 1.0,
-                    rect: Some([0.15, 0.7, 0.35, 0.08]),
-                    points: Vec::new(),
-                    text: Some("عنوان عربي".to_owned()),
-                    font_size: Some(16.0),
-                    stamp_png_base64: Some(stamp_b64),
-                },
-                PdfAnnotation {
-                    id: "ft-ascii".to_owned(),
-                    page_index: 0,
-                    kind: PdfAnnotationKind::FreeText,
-                    color: "#111827".to_owned(),
-                    opacity: 1.0,
-                    stroke_width: 1.0,
-                    rect: Some([0.15, 0.82, 0.35, 0.06]),
-                    points: Vec::new(),
-                    text: Some("ASCII fallback".to_owned()),
-                    font_size: Some(12.0),
-                    stamp_png_base64: None,
-                },
-            ],
+            annotations: vec![hl, sq, ink, note, ft, ft_ascii, ul, so, el, arrow, pic, redact],
+            text_replacements: vec![PdfTextReplacement {
+                id: "rep-1".to_owned(),
+                page_index: 0,
+                orig_page_index: 0,
+                orig_rect: [0.1, 0.05, 0.4, 0.04],
+                new_rect: [0.1, 0.05, 0.45, 0.045],
+                remove_object_indices: Vec::new(),
+                paint_cover: true,
+                cover_color: "#ffffff".to_owned(),
+                new_text: "النص الجديد Edited".to_owned(),
+                rendered_png_base64: Some(stamp_b64),
+                font_size_pt: Some(14.0),
+            }],
+            ocr_text_layers: vec![PdfSearchableOcrLine {
+                page_index: 0,
+                rect: [0.1, 0.45, 0.5, 0.04],
+                text: "سطر OCR searchable".to_owned(),
+                font_size_pt: 12.0,
+            }],
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -1335,11 +2115,11 @@ mod tests {
 
         let reloaded = Document::load(&dst)?;
         let pages = ordered_page_ids(&reloaded);
-        let annots = reloaded
-            .get_dictionary(pages[0])?
-            .get(b"Annots")?
-            .as_array()?;
-        assert_eq!(annots.len(), 6);
+        let page_dict = reloaded.get_dictionary(pages[0])?;
+
+        // Redact is burned directly into /Contents, so 11 annotations remain in /Annots.
+        let annots = page_dict.get(b"Annots")?.as_array()?;
+        assert_eq!(annots.len(), 11);
 
         let mut subtypes = Vec::new();
         for a in annots {
@@ -1350,8 +2130,27 @@ mod tests {
         }
         assert_eq!(
             subtypes,
-            vec!["Highlight", "Square", "Ink", "Text", "FreeText", "FreeText"]
+            vec![
+                "Highlight",
+                "Square",
+                "Ink",
+                "Text",
+                "FreeText",
+                "FreeText",
+                "Underline",
+                "StrikeOut",
+                "Circle",
+                "Line",
+                "Stamp",
+            ]
         );
+
+        // Verify /Resources has PinUniF0 font and PinImg0 XObject for burned-in text replacement.
+        let resources = page_dict.get(b"Resources")?.as_dict()?;
+        let fonts = resources.get(b"Font")?.as_dict()?;
+        assert!(fonts.has(b"PinUniF0"), "must register PinUniF0 searchable Unicode font");
+        let xobjs = resources.get(b"XObject")?.as_dict()?;
+        assert!(xobjs.has(b"PinImg0"), "must register PinImg0 burned-in replacement image");
 
         fs::remove_dir_all(&dir)?;
         Ok(())
@@ -1374,6 +2173,8 @@ mod tests {
                 delta_deg: 90,
             }],
             annotations: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
             expected_baseline: Some(baseline.clone()),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -1393,6 +2194,8 @@ mod tests {
                 delta_deg: 90,
             }],
             annotations: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
             expected_baseline: Some(baseline),
             create_backup: true,
             backup_policy: "original_once".to_owned(),

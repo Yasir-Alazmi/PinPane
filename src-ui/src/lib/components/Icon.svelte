@@ -92,7 +92,20 @@
     | 'eraser'
     | 'merge'
     | 'arrowUp'
-    | 'arrowDown';
+    | 'arrowDown'
+    | 'underline'
+    | 'alignLeft'
+    | 'alignCenter'
+    | 'alignRight'
+    | 'circle'
+    | 'line'
+    | 'arrowUpRight'
+    | 'signature'
+    | 'scanText'
+    | 'redact'
+    | 'duplicate'
+    | 'reset'
+    | 'textCursor';
 
   interface Props {
     name: IconName;
@@ -408,5 +421,51 @@
   {:else if name === 'arrowDown'}
     <path d="M12 5v14" />
     <path d="m19 12-7 7-7-7" />
+  {:else if name === 'underline'}
+    <path d="M6 4v6a6 6 0 0 0 12 0V4" />
+    <line x1="4" y1="20" x2="20" y2="20" />
+  {:else if name === 'alignLeft'}
+    <line x1="3" y1="6" x2="21" y2="6" />
+    <line x1="3" y1="12" x2="15" y2="12" />
+    <line x1="3" y1="18" x2="18" y2="18" />
+  {:else if name === 'alignCenter'}
+    <line x1="3" y1="6" x2="21" y2="6" />
+    <line x1="6" y1="12" x2="18" y2="12" />
+    <line x1="4" y1="18" x2="20" y2="18" />
+  {:else if name === 'alignRight'}
+    <line x1="3" y1="6" x2="21" y2="6" />
+    <line x1="9" y1="12" x2="21" y2="12" />
+    <line x1="6" y1="18" x2="21" y2="18" />
+  {:else if name === 'circle'}
+    <circle cx="12" cy="12" r="8.5" />
+  {:else if name === 'line'}
+    <line x1="4" y1="20" x2="20" y2="4" />
+  {:else if name === 'arrowUpRight'}
+    <line x1="5" y1="19" x2="19" y2="5" />
+    <polyline points="9 5 19 5 19 15" />
+  {:else if name === 'signature'}
+    <path d="M3 17c3.5-6 6-10 7.5-10s1.5 5 0 8c-.8 1.5 1 2 2.5.5 1.2-1.2 2-3.5 3-3.5 1 0 1 2.5 2.5 2.5.8 0 1.7-.7 2.5-1.5" />
+    <line x1="3" y1="21" x2="21" y2="21" />
+  {:else if name === 'scanText'}
+    <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+    <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+    <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+    <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+    <path d="M7 9h10M7 12h8M7 15h6" />
+  {:else if name === 'redact'}
+    <rect x="3" y="6" width="18" height="12" rx="2" fill="currentColor" opacity="0.28" />
+    <rect x="3" y="6" width="18" height="12" rx="2" />
+    <line x1="6" y1="12" x2="18" y2="12" />
+  {:else if name === 'duplicate'}
+    <rect x="8" y="8" width="12" height="12" rx="2" />
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  {:else if name === 'reset'}
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  {:else if name === 'textCursor'}
+    <path d="M17 22h-1a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4h1" />
+    <path d="M7 22h1a4 4 0 0 0 4-4v-1" />
+    <path d="M7 2h1a4 4 0 0 1 4 4v1" />
+    <path d="M5 12h14" />
   {/if}
 </svg>

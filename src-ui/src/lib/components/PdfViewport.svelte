@@ -3,7 +3,10 @@
   import { buildFrameUrl } from '../ipc';
   import type { UiStrings } from '../i18n';
   import type {
+    PdfActiveTextEdit,
     PdfPageSlot,
+    PdfResizeHandle,
+    PdfSelectedItem,
     PdfStudioAnnotation,
     PdfStudioBridgeState,
   } from '../pdf/renderTextStamp';
@@ -161,16 +164,65 @@
     return list;
   }
 
-  function normalizedCoords(e: PointerEvent): { nx: number; ny: number } | null {
-    const target = e.currentTarget as HTMLElement | null;
-    if (!target) return null;
-    const rect = target.getBoundingClientRect();
+  function pageTextEditsFor(origPageIndex: number): PdfActiveTextEdit[] {
+    if (!studioBridge) return [];
+    return studioBridge.textEdits.filter((te) => te.origPageIndex === origPageIndex);
+  }
+
+  function isSelectedItem(kind: 'annotation' | 'textEdit', id: string): boolean {
+    return studioBridge?.selectedItem?.kind === kind && studioBridge?.selectedItem?.id === id;
+  }
+
+  function normalizedCoordsInOverlay(overlayEl: Element | null, e: PointerEvent): { nx: number; ny: number } | null {
+    if (!overlayEl) return null;
+    const rect = overlayEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     return {
       nx: (e.clientX - rect.left) / rect.width,
       ny: (e.clientY - rect.top) / rect.height,
     };
   }
+
+  function normalizedCoords(e: PointerEvent): { nx: number; ny: number } | null {
+    return normalizedCoordsInOverlay(e.currentTarget as Element | null, e);
+  }
+
+  function textDecorationCss(u?: boolean | null, s?: boolean | null): string {
+    if (u && s) return 'underline line-through';
+    if (u) return 'underline';
+    if (s) return 'line-through';
+    return 'none';
+  }
+
+  function arrowPolygonPoints(x0: number, y0: number, x1: number, y1: number, strokeW: number): string {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const headLen = Math.max(14, Math.min(34, strokeW * 5));
+    const headW = headLen * 0.45;
+    const bx = x1 - ux * headLen;
+    const by = y1 - uy * headLen;
+    const px = -uy * headW;
+    const py = ux * headW;
+    return `${x1.toFixed(1)},${y1.toFixed(1)} ${(bx + px).toFixed(1)},${(by + py).toFixed(1)} ${(bx - px).toFixed(1)},${(by - py).toFixed(1)}`;
+  }
+
+  function autofocusNode(node: HTMLElement) {
+    requestAnimationFrame(() => {
+      node.focus();
+    });
+  }
+
+  const RESIZE_HANDLES: Array<{ id: PdfResizeHandle; style: string; cursor: string }> = [
+    { id: 'nw', style: 'left: -4px; top: -4px;', cursor: 'nwse-resize' },
+    { id: 'ne', style: 'right: -4px; top: -4px;', cursor: 'nesw-resize' },
+    { id: 'sw', style: 'left: -4px; bottom: -4px;', cursor: 'nesw-resize' },
+    { id: 'se', style: 'right: -4px; bottom: -4px;', cursor: 'nwse-resize' },
+    { id: 'w', style: 'left: -4px; top: calc(50% - 4px);', cursor: 'ew-resize' },
+    { id: 'e', style: 'right: -4px; top: calc(50% - 4px);', cursor: 'ew-resize' },
+  ];
 
   function inkPointsToAttr(points: Array<{ x: number; y: number }> | undefined): string {
     if (!points || points.length === 0) return '';
@@ -400,7 +452,7 @@
   $effect(() => {
     const active = Boolean(editState?.editMode);
     if (active === prevEditMode) return;
-    const delta = active ? -34 : 34;
+    const delta = active ? -72 : 72;
     prevEditMode = active;
     void tick().then(() => {
       if (scrollRef && scrollRef.scrollTop > 0) {
@@ -1007,10 +1059,39 @@
     {/key}
   {/if}
 
-  {#snippet renderPageStudioOverlay(origPageIndex: number)}
+  {#snippet renderResizeHandles(item: PdfSelectedItem, origPageIndex: number)}
+    {#each RESIZE_HANDLES as h}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        data-pdf-ann-interactive
+        onpointerdown={(e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+          const coords = normalizedCoordsInOverlay(overlayEl, e);
+          if (!coords) return;
+          if (overlayEl instanceof HTMLElement) {
+            overlayEl.setPointerCapture(e.pointerId);
+          }
+          studioBridge?.onStartResizeItem(item, origPageIndex, h.id, coords.nx, coords.ny);
+        }}
+        class="absolute w-2 h-2 rounded-[2px] border z-30"
+        style={`${h.style} cursor: ${h.cursor}; background-color: #ffffff; border-color: var(--pin-accent);`}
+      ></div>
+    {/each}
+  {/snippet}
+
+  {#snippet renderPageStudioOverlay(origPageIndex: number, dims: { widthPt: number; heightPt: number }, displayW: number)}
     {#if isEditingPdf && studioBridge}
       {@const anns = pageAnnotationsFor(origPageIndex)}
-      {@const interactiveDraw = studioBridge.activeTool !== 'select'}
+      {@const edits = pageTextEditsFor(origPageIndex)}
+      {@const editedBlockIds = new Set(edits.map((t) => t.blockId))}
+      {@const existingBlocks = (studioBridge.pageBlocks[origPageIndex] ?? []).filter(
+        (b) => !editedBlockIds.has(b.id),
+      )}
+      {@const ptToPx = displayW / Math.max(1, dims.widthPt)}
+      {@const interactiveDraw =
+        studioBridge.activeTool !== 'select' && studioBridge.activeTool !== 'editText'}
       {@const pendingText =
         studioBridge.pendingTextInput && studioBridge.pendingTextInput.origPageIndex === origPageIndex
           ? studioBridge.pendingTextInput
@@ -1049,20 +1130,126 @@
             ? 'default'
             : studioBridge.activeTool === 'eraser'
               ? 'not-allowed'
-              : studioBridge.activeTool === 'freeText'
+              : studioBridge.activeTool === 'freeText' || studioBridge.activeTool === 'editText'
                 ? 'text'
                 : 'crosshair'
         }; touch-action: ${interactiveDraw ? 'none' : 'auto'};`}
       >
+        <!-- Layer 1: Existing Digital / OCR Text Block Hit-Boxes (when Edit Text tool is active) -->
+        {#if studioBridge.activeTool === 'editText'}
+          {#each existingBlocks as blk (blk.id)}
+            <button
+              type="button"
+              data-pdf-ann-interactive
+              title={strings.pdfEditTextHint}
+              onclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onClickExistingBlock(blk);
+              }}
+              class="absolute rounded-[2px] cursor-text transition-colors hover:bg-blue-500/10 hover:outline hover:outline-1 hover:outline-dashed hover:outline-[var(--pin-accent)]"
+              style={`left: ${(blk.rect[0] * 100).toFixed(3)}%; top: ${(blk.rect[1] * 100).toFixed(3)}%; width: ${(blk.rect[2] * 100).toFixed(3)}%; height: ${(blk.rect[3] * 100).toFixed(3)}%;`}
+            ></button>
+          {/each}
+        {/if}
+
+        <!-- Layer 2: Active In-Place Text Edits (cover patch + WYSIWYG editor / styled preview) -->
+        {#each edits as te (te.id)}
+          {@const selected = isSelectedItem('textEdit', te.id)}
+          {@const inlineEditing = studioBridge.activeInlineEditId === te.id}
+          {@const scaledFontPx = Math.max(8, te.style.fontSizePt * ptToPx)}
+          <!-- Opaque paper cover hiding original text in live preview -->
+          <div
+            class="absolute pointer-events-none"
+            style={`left: ${(te.origRect[0] * 100).toFixed(3)}%; top: ${(te.origRect[1] * 100).toFixed(3)}%; width: ${(te.origRect[2] * 100).toFixed(3)}%; height: ${(te.origRect[3] * 100).toFixed(3)}%; background-color: ${te.coverColor || '#ffffff'};`}
+          ></div>
+
+          {#if inlineEditing}
+            <!-- Live WYSIWYG in-place textarea -->
+            <div
+              data-pdf-ann-interactive
+              class="absolute z-20"
+              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${Math.max(12, te.rect[2] * 100).toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%;`}
+            >
+              <textarea
+                use:autofocusNode
+                rows="1"
+                dir={te.style.direction}
+                value={te.text}
+                oninput={(e) =>
+                  studioBridge?.onUpdateTextEditText(
+                    te.id,
+                    (e.currentTarget as HTMLTextAreaElement).value,
+                  )}
+                onkeydown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    studioBridge?.onCommitInlineEdit();
+                  }
+                }}
+                class="w-full h-full min-h-[1.4em] px-0.5 py-0 rounded-[2px] outline-2 outline-[var(--pin-accent)] resize-both overflow-hidden"
+                style={`font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || te.coverColor || '#ffffff'}; text-align: ${te.style.align}; line-height: ${te.style.lineHeight}; opacity: ${te.style.opacity};`}
+              ></textarea>
+            </div>
+          {:else}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              data-pdf-ann-interactive
+              onpointerdown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                const coords = normalizedCoordsInOverlay(overlayEl, e);
+                if (!coords) return;
+                if (overlayEl instanceof HTMLElement) {
+                  overlayEl.setPointerCapture(e.pointerId);
+                }
+                studioBridge?.onStartMoveItem(
+                  { kind: 'textEdit', id: te.id },
+                  origPageIndex,
+                  coords.nx,
+                  coords.ny,
+                );
+              }}
+              ondblclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onDoubleClickItem({ kind: 'textEdit', id: te.id });
+              }}
+              dir={te.style.direction}
+              class="absolute z-15 whitespace-pre-wrap break-words cursor-move"
+              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${(te.rect[2] * 100).toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%; font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || 'transparent'}; text-align: ${te.style.align}; line-height: ${te.style.lineHeight}; opacity: ${te.style.opacity}; ${
+                selected
+                  ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;'
+                  : studioBridge.activeTool === 'editText'
+                    ? 'outline: 1px dashed var(--pin-accent-border);'
+                    : ''
+              }`}
+            >
+              {#if te.text.trim().length > 0}
+                {te.text}
+              {:else if selected || studioBridge.activeTool === 'editText'}
+                <span
+                  class="inline-block px-1 py-0.5 rounded text-[9px] font-medium"
+                  style="background-color: var(--pin-danger-soft); color: var(--pin-danger);"
+                >
+                  {strings.pdfTextDeletedBadge}
+                </span>
+              {/if}
+              {#if selected}
+                {@render renderResizeHandles({ kind: 'textEdit', id: te.id }, origPageIndex)}
+              {/if}
+            </div>
+          {/if}
+        {/each}
+
+        <!-- Layer 3: SVG Vector Annotations (Highlight, Underline, StrikeOut, Rect, Ellipse, Line/Arrow, Ink, Redact) -->
         <svg
           viewBox="0 0 1000 1000"
           preserveAspectRatio="none"
           class="w-full h-full block overflow-visible pointer-events-none"
         >
           {#each anns as ann (ann.id)}
-            {@const isSelected = studioBridge.selectedAnnId === ann.id}
+            {@const isSelected = isSelectedItem('annotation', ann.id)}
             {#if ann.kind === 'highlight' && ann.rect}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <rect
                 data-pdf-ann-interactive
@@ -1074,14 +1261,88 @@
                 fill-opacity={ann.opacity}
                 stroke={isSelected ? 'var(--pin-accent)' : 'none'}
                 stroke-width={isSelected ? 4 : 0}
-                class="pointer-events-auto cursor-pointer"
-                onclick={(e) => {
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
                   e.stopPropagation();
-                  studioBridge?.onSelectAnnotation(ann.id);
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
                 }}
               />
+            {:else if ann.kind === 'underline' && ann.rect}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <g
+                data-pdf-ann-interactive
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+                }}
+              >
+                <rect
+                  x={ann.rect[0] * 1000}
+                  y={ann.rect[1] * 1000}
+                  width={ann.rect[2] * 1000}
+                  height={Math.max(8, ann.rect[3] * 1000)}
+                  fill="transparent"
+                  stroke={isSelected ? 'var(--pin-accent)' : 'none'}
+                  stroke-dasharray="6 3"
+                  stroke-width={isSelected ? 2 : 0}
+                />
+                <line
+                  x1={ann.rect[0] * 1000}
+                  y1={(ann.rect[1] + ann.rect[3]) * 1000}
+                  x2={(ann.rect[0] + ann.rect[2]) * 1000}
+                  y2={(ann.rect[1] + ann.rect[3]) * 1000}
+                  stroke={ann.color}
+                  stroke-opacity={ann.opacity}
+                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                />
+              </g>
+            {:else if ann.kind === 'strikeOut' && ann.rect}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <g
+                data-pdf-ann-interactive
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+                }}
+              >
+                <rect
+                  x={ann.rect[0] * 1000}
+                  y={ann.rect[1] * 1000}
+                  width={ann.rect[2] * 1000}
+                  height={Math.max(8, ann.rect[3] * 1000)}
+                  fill="transparent"
+                  stroke={isSelected ? 'var(--pin-accent)' : 'none'}
+                  stroke-dasharray="6 3"
+                  stroke-width={isSelected ? 2 : 0}
+                />
+                <line
+                  x1={ann.rect[0] * 1000}
+                  y1={(ann.rect[1] + ann.rect[3] * 0.5) * 1000}
+                  x2={(ann.rect[0] + ann.rect[2]) * 1000}
+                  y2={(ann.rect[1] + ann.rect[3] * 0.5) * 1000}
+                  stroke={ann.color}
+                  stroke-opacity={ann.opacity}
+                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                />
+              </g>
             {:else if ann.kind === 'rect' && ann.rect}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <rect
                 data-pdf-ann-interactive
@@ -1089,66 +1350,226 @@
                 y={ann.rect[1] * 1000}
                 width={ann.rect[2] * 1000}
                 height={ann.rect[3] * 1000}
-                fill="none"
+                fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
+                fill-opacity={ann.opacity}
                 stroke={ann.color}
+                stroke-opacity={ann.opacity}
                 stroke-width={Math.max(2, ann.strokeWidth * 2)}
                 stroke-dasharray={isSelected ? '8 4' : undefined}
-                class="pointer-events-auto cursor-pointer"
-                onclick={(e) => {
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
                   e.stopPropagation();
-                  studioBridge?.onSelectAnnotation(ann.id);
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
                 }}
               />
+            {:else if ann.kind === 'ellipse' && ann.rect}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <ellipse
+                data-pdf-ann-interactive
+                cx={(ann.rect[0] + ann.rect[2] / 2) * 1000}
+                cy={(ann.rect[1] + ann.rect[3] / 2) * 1000}
+                rx={(ann.rect[2] / 2) * 1000}
+                ry={(ann.rect[3] / 2) * 1000}
+                fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
+                fill-opacity={ann.opacity}
+                stroke={ann.color}
+                stroke-opacity={ann.opacity}
+                stroke-width={Math.max(2, ann.strokeWidth * 2)}
+                stroke-dasharray={isSelected ? '8 4' : undefined}
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+                }}
+              />
+            {:else if ann.kind === 'line' && ann.points && ann.points.length >= 2}
+              {@const x0 = ann.points[0].x * 1000}
+              {@const y0 = ann.points[0].y * 1000}
+              {@const x1 = ann.points[1].x * 1000}
+              {@const y1 = ann.points[1].y * 1000}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <g
+                data-pdf-ann-interactive
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+                }}
+              >
+                <line
+                  x1={x0}
+                  y1={y0}
+                  x2={x1}
+                  y2={y1}
+                  stroke={ann.color}
+                  stroke-opacity={ann.opacity}
+                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                  stroke-linecap="round"
+                  stroke-dasharray={isSelected ? '8 4' : undefined}
+                />
+                {#if ann.arrowEnd}
+                  <polygon
+                    points={arrowPolygonPoints(x0, y0, x1, y1, ann.strokeWidth)}
+                    fill={ann.color}
+                    fill-opacity={ann.opacity}
+                  />
+                {/if}
+              </g>
             {:else if ann.kind === 'ink' && ann.points && ann.points.length > 1}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <polyline
                 data-pdf-ann-interactive
                 points={inkPointsToAttr(ann.points)}
                 fill="none"
                 stroke={ann.color}
+                stroke-opacity={ann.opacity}
                 stroke-width={Math.max(2, ann.strokeWidth * 2)}
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                class="pointer-events-auto cursor-pointer"
-                onclick={(e) => {
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
                   e.stopPropagation();
-                  studioBridge?.onSelectAnnotation(ann.id);
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+                }}
+              />
+            {:else if ann.kind === 'redact' && ann.rect}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <rect
+                data-pdf-ann-interactive
+                x={ann.rect[0] * 1000}
+                y={ann.rect[1] * 1000}
+                width={ann.rect[2] * 1000}
+                height={ann.rect[3] * 1000}
+                fill={ann.color || '#000000'}
+                stroke={isSelected ? 'var(--pin-accent)' : '#ef4444'}
+                stroke-width={isSelected ? 4 : 1.5}
+                stroke-dasharray={isSelected ? undefined : '6 4'}
+                class="pointer-events-auto cursor-move"
+                onpointerdown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                  const coords = normalizedCoordsInOverlay(overlayEl, e);
+                  if (!coords) return;
+                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
                 }}
               />
             {/if}
           {/each}
         </svg>
 
-        <!-- HTML overlays for FreeText stamps & Sticky Notes -->
+        <!-- Layer 4: Resize Handle Frames for Selected SVG Rect-based Annotations -->
         {#each anns as ann (ann.id)}
-          {@const isSelected = studioBridge.selectedAnnId === ann.id}
+          {#if isSelectedItem('annotation', ann.id) && ann.rect && (ann.kind === 'rect' || ann.kind === 'ellipse' || ann.kind === 'highlight' || ann.kind === 'underline' || ann.kind === 'strikeOut' || ann.kind === 'redact')}
+            <div
+              class="absolute pointer-events-none z-20"
+              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; height: ${(ann.rect[3] * 100).toFixed(3)}%; outline: 1px solid var(--pin-accent);`}
+            >
+              {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, origPageIndex)}
+            </div>
+          {/if}
+        {/each}
+
+        <!-- Layer 5: HTML Overlays for Rich FreeText, Image/Signature, and Sticky Notes -->
+        {#each anns as ann (ann.id)}
+          {@const isSelected = isSelectedItem('annotation', ann.id)}
           {#if ann.kind === 'freeText' && ann.rect}
-            <button
-              type="button"
+            {@const scaledPx = Math.max(8, (ann.fontSize ?? 14) * ptToPx)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
               data-pdf-ann-interactive
-              onclick={(e) => {
+              onpointerdown={(e) => {
+                if (e.button !== 0) return;
                 e.stopPropagation();
-                studioBridge?.onSelectAnnotation(ann.id);
+                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                const coords = normalizedCoordsInOverlay(overlayEl, e);
+                if (!coords) return;
+                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
               }}
-              dir="auto"
-              class="absolute text-start px-1.5 py-0.5 rounded cursor-pointer font-semibold leading-snug whitespace-pre-wrap"
-              style={`left: ${(ann.rect[0] * 100).toFixed(2)}%; top: ${(ann.rect[1] * 100).toFixed(2)}%; max-width: ${Math.max(20, ann.rect[2] * 100).toFixed(1)}%; color: ${ann.color}; font-size: ${ann.fontSize ?? 16}px; ${
-                isSelected ? 'outline: 1.5px dashed var(--pin-accent); background-color: rgb(255 255 255 / 0.72);' : ''
+              ondblclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onDoubleClickItem({ kind: 'annotation', id: ann.id });
+              }}
+              dir={ann.direction ?? 'auto'}
+              class="absolute px-1 py-0.5 rounded-[2px] cursor-move whitespace-pre-wrap break-words"
+              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; min-height: ${(ann.rect[3] * 100).toFixed(3)}%; font-family: "${ann.fontFamily || 'IBM Plex Sans Arabic'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledPx.toFixed(1)}px; font-weight: ${ann.bold ? 700 : 400}; font-style: ${ann.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(ann.underline, ann.strikethrough)}; color: ${ann.color}; background-color: ${ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'transparent'}; text-align: ${ann.align ?? 'start'}; line-height: ${ann.lineHeight ?? 1.35}; opacity: ${ann.opacity}; ${
+                isSelected ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;' : ''
               }`}
             >
               {ann.text}
-            </button>
+              {#if isSelected}
+                {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, origPageIndex)}
+              {/if}
+            </div>
+          {:else if ann.kind === 'image' && ann.rect && ann.stampPngBase64}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              data-pdf-ann-interactive
+              onpointerdown={(e) => {
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                const coords = normalizedCoordsInOverlay(overlayEl, e);
+                if (!coords) return;
+                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
+              }}
+              class="absolute cursor-move"
+              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; height: ${(ann.rect[3] * 100).toFixed(3)}%; opacity: ${ann.opacity}; ${
+                isSelected ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;' : ''
+              }`}
+            >
+              <img
+                src={`data:image/png;base64,${ann.stampPngBase64}`}
+                alt="Inserted graphic"
+                draggable="false"
+                class="w-full h-full object-contain block pointer-events-none"
+              />
+              {#if isSelected}
+                {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, origPageIndex)}
+              {/if}
+            </div>
           {:else if ann.kind === 'note' && ann.rect}
             <button
               type="button"
               data-pdf-ann-interactive
               title={ann.text ?? ''}
-              onclick={(e) => {
+              onpointerdown={(e) => {
+                if (e.button !== 0) return;
                 e.stopPropagation();
-                studioBridge?.onSelectAnnotation(ann.id);
+                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
+                const coords = normalizedCoordsInOverlay(overlayEl, e);
+                if (!coords) return;
+                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
+                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, origPageIndex, coords.nx, coords.ny);
               }}
-              class="absolute px-1.5 py-1 rounded-md border shadow-sm flex items-center gap-1 text-[11px] max-w-[180px] cursor-pointer"
+              ondblclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onDoubleClickItem({ kind: 'annotation', id: ann.id });
+              }}
+              class="absolute px-1.5 py-1 rounded-md border shadow-sm flex items-center gap-1 text-[11px] max-w-[180px] cursor-move"
               style={`left: ${(ann.rect[0] * 100).toFixed(2)}%; top: ${(ann.rect[1] * 100).toFixed(2)}%; background-color: var(--pin-amber-soft); border-color: ${ann.color}; color: var(--pin-text); ${
                 isSelected ? 'outline: 2px solid var(--pin-accent);' : ''
               }`}
@@ -1164,10 +1585,11 @@
           <div
             data-pdf-ann-interactive
             dir={isRtl ? 'rtl' : 'ltr'}
-            class="absolute z-20 p-2 rounded-lg border flex flex-col gap-1.5 w-56 pin-popover"
-            style={`left: ${Math.min(62, Math.max(2, pendingText.x * 100)).toFixed(1)}%; top: ${Math.min(78, Math.max(2, pendingText.y * 100)).toFixed(1)}%;`}
+            class="absolute z-20 p-2 rounded-lg border flex flex-col gap-1.5 w-60 pin-popover"
+            style={`left: ${Math.min(60, Math.max(2, pendingText.x * 100)).toFixed(1)}%; top: ${Math.min(76, Math.max(2, pendingText.y * 100)).toFixed(1)}%;`}
           >
             <textarea
+              use:autofocusNode
               rows="2"
               dir="auto"
               value={pendingText.text}
@@ -1415,7 +1837,7 @@
                     onload={() => markLoaded(frameUrl)}
                     onerror={() => markFailed(frameUrl)}
                   />
-                  {@render renderPageStudioOverlay(slot.origPageIndex)}
+                  {@render renderPageStudioOverlay(slot.origPageIndex, dims, displayW)}
                 {:else}
                   <div
                     class="w-full h-full flex items-center justify-center mono-data text-xs"
@@ -1497,7 +1919,7 @@
                   onload={() => markLoaded(frameUrl)}
                   onerror={() => markFailed(frameUrl)}
                 />
-                {@render renderPageStudioOverlay(slot.origPageIndex)}
+                {@render renderPageStudioOverlay(slot.origPageIndex, dims, displayW)}
               {/if}
             </div>
           </div>

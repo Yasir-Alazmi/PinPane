@@ -6,10 +6,14 @@ import type {
   EditFileStatus,
   EditSessionMeta,
   LineEnding,
+  OcrCapabilities,
   OverlayState,
   PackStatusInfo,
   PdfAnnotation,
   PdfPageOp,
+  PdfPageTextInspection,
+  PdfSearchableOcrLine,
+  PdfTextReplacement,
   PinPaneSettings,
   SaveAsPdfResult,
   SaveAsTextResult,
@@ -307,16 +311,46 @@ export async function checkEditFileStatus(docId: string): Promise<EditFileStatus
   return invoke<EditFileStatus>('check_edit_file_status', { docId });
 }
 
+export async function inspectPdfPageText(
+  docId: string,
+  pageIndex: number,
+): Promise<PdfPageTextInspection> {
+  return invoke<PdfPageTextInspection>('inspect_pdf_page_text', {
+    docId,
+    pageIndex,
+  });
+}
+
+export async function getOcrCapabilities(): Promise<OcrCapabilities> {
+  return invoke<OcrCapabilities>('get_ocr_capabilities');
+}
+
+export async function ocrPdfPage(
+  docId: string,
+  pageIndex: number,
+  languageTag?: string | null,
+): Promise<PdfPageTextInspection> {
+  return invoke<PdfPageTextInspection>('ocr_pdf_page', {
+    docId,
+    pageIndex,
+    languageTag: languageTag ?? null,
+  });
+}
+
 export async function savePdfEdits(
   docId: string,
   pageOps: PdfPageOp[],
   annotations: PdfAnnotation[],
   forceOverwrite = false,
+  textReplacements: PdfTextReplacement[] = [],
+  ocrTextLayers: PdfSearchableOcrLine[] = [],
 ): Promise<SavePdfResult> {
   return invoke<SavePdfResult>('save_pdf_edits', {
     docId,
     pageOps,
     annotations,
+    textReplacements,
+    ocrTextLayers,
     forceOverwrite,
   });
 }
@@ -327,12 +361,16 @@ export async function savePdfEditsAs(
   pageOps: PdfPageOp[],
   annotations: PdfAnnotation[],
   rebindTab = true,
+  textReplacements: PdfTextReplacement[] = [],
+  ocrTextLayers: PdfSearchableOcrLine[] = [],
 ): Promise<SaveAsPdfResult> {
   return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
     docId,
     targetPath,
     pageOps,
     annotations,
+    textReplacements,
+    ocrTextLayers,
     rebindTab,
   });
 }

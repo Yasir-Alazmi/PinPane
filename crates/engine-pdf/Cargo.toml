@@ -14,5 +14,6 @@ doc-core = { path = "../doc-core" }
 image.workspace = true
 lopdf.workspace = true
 pdfium-render.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

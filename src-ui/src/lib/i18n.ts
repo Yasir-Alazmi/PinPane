@@ -372,16 +372,59 @@ export interface UiStrings {
   packPromptInstallingBtn: string;
   packPromptManageBtn: string;
 
-  // PDF Studio (v0.4.0)
+  // PDF Studio (v0.4.0 + v0.5.0 Pro)
   pdfToolSelect: string;
+  pdfToolEditText: string;
   pdfToolHighlight: string;
+  pdfToolUnderline: string;
+  pdfToolStrikeOut: string;
   pdfToolFreeText: string;
   pdfToolNote: string;
   pdfToolRect: string;
+  pdfToolEllipse: string;
+  pdfToolLine: string;
+  pdfToolArrow: string;
   pdfToolInk: string;
+  pdfToolImage: string;
+  pdfToolSignature: string;
+  pdfToolRedact: string;
   pdfToolEraser: string;
   pdfStrokeWidthLabel: string;
+  pdfFontFamilyLabel: string;
   pdfFontSizeLabel: string;
+  pdfTextColorLabel: string;
+  pdfFillColorLabel: string;
+  pdfFillTransparent: string;
+  pdfFillAutoPaper: string;
+  pdfFillCustom: string;
+  pdfOpacityLabel: string;
+  pdfLineHeightLabel: string;
+  pdfAlignLeft: string;
+  pdfAlignCenter: string;
+  pdfAlignRight: string;
+  pdfDirAuto: string;
+  pdfDirRtl: string;
+  pdfDirLtr: string;
+  pdfDuplicateItemBtn: string;
+  pdfRestoreOriginalTextBtn: string;
+  pdfEditTextHint: string;
+  pdfTextDeletedBadge: string;
+  pdfOcrBtn: string;
+  pdfOcrRunning: string;
+  pdfOcrAutoLang: string;
+  pdfOcrScannedBanner: string;
+  pdfOcrFoundToast: (count: number) => string;
+  pdfOcrEmptyToast: string;
+  pdfOcrUnavailableToast: string;
+  pdfOcrEmbedSearchableLabel: string;
+  pdfOcrEmbedSearchableActive: string;
+  pdfSignatureTitle: string;
+  pdfSignatureDrawTab: string;
+  pdfSignatureTypeTab: string;
+  pdfSignatureClearBtn: string;
+  pdfSignatureInsertBtn: string;
+  pdfSignatureTypePlaceholder: string;
+  pdfSignatureSavedTitle: string;
   pdfRotatePageBtn: string;
   pdfMovePageUpBtn: string;
   pdfMovePageDownBtn: string;
@@ -897,14 +940,57 @@ const AR: UiStrings = {
   packPromptManageBtn: 'إدارة الحزم',
 
   pdfToolSelect: 'تحديد',
+  pdfToolEditText: 'تحرير النص',
   pdfToolHighlight: 'تظليل',
-  pdfToolFreeText: 'نص حر',
+  pdfToolUnderline: 'تسطير',
+  pdfToolStrikeOut: 'شطب',
+  pdfToolFreeText: 'إضافة نص',
   pdfToolNote: 'ملاحظة',
   pdfToolRect: 'مستطيل',
+  pdfToolEllipse: 'دائرة',
+  pdfToolLine: 'خط',
+  pdfToolArrow: 'سهم',
   pdfToolInk: 'قلم حر',
+  pdfToolImage: 'صورة',
+  pdfToolSignature: 'توقيع',
+  pdfToolRedact: 'طمس دائم',
   pdfToolEraser: 'ممحاة',
   pdfStrokeWidthLabel: 'السماكة',
+  pdfFontFamilyLabel: 'نوع الخط',
   pdfFontSizeLabel: 'حجم الخط',
+  pdfTextColorLabel: 'لون النص / الرسم',
+  pdfFillColorLabel: 'الخلفية / التعبئة',
+  pdfFillTransparent: 'شفاف',
+  pdfFillAutoPaper: 'لون الورقة',
+  pdfFillCustom: 'لون مخصص',
+  pdfOpacityLabel: 'الشفافية',
+  pdfLineHeightLabel: 'تباعد الأسطر',
+  pdfAlignLeft: 'محاذاة لليسار',
+  pdfAlignCenter: 'توسيط',
+  pdfAlignRight: 'محاذاة لليمين',
+  pdfDirAuto: 'اتجاه تلقائي',
+  pdfDirRtl: 'عربي RTL',
+  pdfDirLtr: 'إنجليزي LTR',
+  pdfDuplicateItemBtn: 'تكرار (Ctrl+D)',
+  pdfRestoreOriginalTextBtn: 'استعادة النص الأصلي',
+  pdfEditTextHint: 'انقر فوق أي نص في الصفحة لتحريره مباشرة',
+  pdfTextDeletedBadge: 'تم حذف النص',
+  pdfOcrBtn: 'OCR',
+  pdfOcrRunning: 'جارٍ التعرّف...',
+  pdfOcrAutoLang: 'تلقائي (عربي + إنجليزي)',
+  pdfOcrScannedBanner: 'صفحة مصوّرة — انقر OCR للتعرّف على النص وتعديله',
+  pdfOcrFoundToast: (count) => `تم التعرّف على ${count} سطر نصي قابل للتعديل والبحث.`,
+  pdfOcrEmptyToast: 'لم يتم العثور على نص واضح في هذه الصفحة.',
+  pdfOcrUnavailableToast: 'محرك OCR المدمج بالنظام غير متوفر على هذا الجهاز.',
+  pdfOcrEmbedSearchableLabel: 'تضمين للبحث',
+  pdfOcrEmbedSearchableActive: 'سيُحفظ نص OCR للبحث (Ctrl+F)',
+  pdfSignatureTitle: 'إدراج توقيع إلكتروني',
+  pdfSignatureDrawTab: 'رسم التوقيع',
+  pdfSignatureTypeTab: 'كتابة التوقيع',
+  pdfSignatureClearBtn: 'مسح',
+  pdfSignatureInsertBtn: 'إدراج التوقيع',
+  pdfSignatureTypePlaceholder: 'اكتب اسمك هنا...',
+  pdfSignatureSavedTitle: 'التوقيعات المحفوظة',
   pdfRotatePageBtn: 'تدوير الصفحة 90°',
   pdfMovePageUpBtn: 'نقل الصفحة للأعلى',
   pdfMovePageDownBtn: 'نقل الصفحة للأسفل',
@@ -1419,14 +1505,57 @@ const EN: UiStrings = {
   packPromptManageBtn: 'Manage Packs',
 
   pdfToolSelect: 'Select',
+  pdfToolEditText: 'Edit Text',
   pdfToolHighlight: 'Highlight',
-  pdfToolFreeText: 'FreeText',
+  pdfToolUnderline: 'Underline',
+  pdfToolStrikeOut: 'Strikeout',
+  pdfToolFreeText: 'Add Text',
   pdfToolNote: 'Sticky Note',
   pdfToolRect: 'Rectangle',
+  pdfToolEllipse: 'Ellipse',
+  pdfToolLine: 'Line',
+  pdfToolArrow: 'Arrow',
   pdfToolInk: 'Ink Pen',
+  pdfToolImage: 'Image',
+  pdfToolSignature: 'Signature',
+  pdfToolRedact: 'Redact',
   pdfToolEraser: 'Eraser',
   pdfStrokeWidthLabel: 'Stroke',
-  pdfFontSizeLabel: 'Font',
+  pdfFontFamilyLabel: 'Font Family',
+  pdfFontSizeLabel: 'Font Size',
+  pdfTextColorLabel: 'Text / Stroke Color',
+  pdfFillColorLabel: 'Fill / Background',
+  pdfFillTransparent: 'None',
+  pdfFillAutoPaper: 'Auto Paper',
+  pdfFillCustom: 'Custom',
+  pdfOpacityLabel: 'Opacity',
+  pdfLineHeightLabel: 'Line Height',
+  pdfAlignLeft: 'Align Left',
+  pdfAlignCenter: 'Align Center',
+  pdfAlignRight: 'Align Right',
+  pdfDirAuto: 'Auto Dir',
+  pdfDirRtl: 'RTL',
+  pdfDirLtr: 'LTR',
+  pdfDuplicateItemBtn: 'Duplicate (Ctrl+D)',
+  pdfRestoreOriginalTextBtn: 'Restore Original Text',
+  pdfEditTextHint: 'Click any existing text on the page to edit it in place',
+  pdfTextDeletedBadge: 'Text Deleted',
+  pdfOcrBtn: 'OCR',
+  pdfOcrRunning: 'Scanning...',
+  pdfOcrAutoLang: 'Auto (Arabic + English)',
+  pdfOcrScannedBanner: 'Scanned page detected — click OCR to recognize & edit text',
+  pdfOcrFoundToast: (count) => `Recognized ${count} editable & searchable text lines.`,
+  pdfOcrEmptyToast: 'No readable text detected on this page.',
+  pdfOcrUnavailableToast: 'Native OS OCR is unavailable on this platform.',
+  pdfOcrEmbedSearchableLabel: 'Embed Searchable',
+  pdfOcrEmbedSearchableActive: 'OCR text will be embedded for Ctrl+F search',
+  pdfSignatureTitle: 'Insert Signature',
+  pdfSignatureDrawTab: 'Draw Signature',
+  pdfSignatureTypeTab: 'Type Signature',
+  pdfSignatureClearBtn: 'Clear',
+  pdfSignatureInsertBtn: 'Insert Signature',
+  pdfSignatureTypePlaceholder: 'Type your signature...',
+  pdfSignatureSavedTitle: 'Saved Signatures',
   pdfRotatePageBtn: 'Rotate Page 90°',
   pdfMovePageUpBtn: 'Move Page Up',
   pdfMovePageDownBtn: 'Move Page Down',

@@ -1,5 +1,6 @@
 mod commands;
 mod edit_commands;
+mod ocr;
 mod pack_commands;
 mod packs;
 mod pdf_edit_commands;
@@ -137,6 +138,9 @@ pub fn run() {
             text_edit_commands::save_text_document_as,
             text_edit_commands::reload_text_document,
             text_edit_commands::check_edit_file_status,
+            pdf_edit_commands::inspect_pdf_page_text,
+            pdf_edit_commands::get_ocr_capabilities,
+            pdf_edit_commands::ocr_pdf_page,
             pdf_edit_commands::save_pdf_edits,
             pdf_edit_commands::save_pdf_edits_as,
         ]);
