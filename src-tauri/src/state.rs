@@ -401,6 +401,115 @@ impl AppState {
         Ok((updated_meta, updated_session))
     }
 
+    /// Update an open PDF entry and its edit session after an in-place save and PDFium reload.
+    pub fn update_pdf_entry_after_save(
+        &self,
+        doc_id: &str,
+        reloaded: DocumentMeta,
+        baseline: FileFingerprint,
+    ) -> DocResult<(DocumentMeta, Option<EditSessionMeta>)> {
+        let updated_meta = {
+            let mut docs = self.documents.write().map_err(|_| DocError::EngineFailure {
+                detail: "document registry lock poisoned".to_owned(),
+            })?;
+            let entry = docs.get_mut(doc_id).ok_or_else(|| DocError::NotFound {
+                id: doc_id.to_owned(),
+            })?;
+            entry.meta.page_count = reloaded.page_count;
+            entry.meta.page_dimensions = reloaded.page_dimensions;
+            entry.meta.file_size_bytes = reloaded.file_size_bytes;
+            entry.meta.clone()
+        };
+        let updated_session = {
+            let mut sessions = self
+                .edit_sessions
+                .write()
+                .map_err(|_| DocError::EngineFailure {
+                    detail: "edit session lock poisoned".to_owned(),
+                })?;
+            if let Some(session) = sessions.get_mut(doc_id) {
+                session.baseline = baseline;
+                session.dirty = false;
+                session.can_undo = false;
+                session.can_redo = false;
+                Some(session.clone())
+            } else {
+                None
+            }
+        };
+        Ok((updated_meta, updated_session))
+    }
+
+    /// Rebind an open PDF tab to a new path after Save As and PDFium reload.
+    pub fn rebind_pdf_entry_path(
+        &self,
+        doc_id: &str,
+        new_path: &Path,
+        reloaded: DocumentMeta,
+        new_caps: EditCapabilities,
+        new_baseline: FileFingerprint,
+    ) -> DocResult<(DocumentMeta, EditSessionMeta)> {
+        let canonical =
+            std::fs::canonicalize(new_path).unwrap_or_else(|_| new_path.to_path_buf());
+        let path_str = new_path.to_string_lossy().into_owned();
+        let title = new_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Document.pdf")
+            .to_owned();
+
+        let updated_meta = {
+            let mut docs = self.documents.write().map_err(|_| DocError::EngineFailure {
+                detail: "document registry lock poisoned".to_owned(),
+            })?;
+            let entry = docs.get_mut(doc_id).ok_or_else(|| DocError::NotFound {
+                id: doc_id.to_owned(),
+            })?;
+            entry.original_path = new_path.to_path_buf();
+            entry.canonical_path = canonical;
+            entry.render_pdf_path = Some(new_path.to_path_buf());
+            entry.meta.path.clone_from(&path_str);
+            entry.meta.title = title;
+            entry.meta.format = DocumentFormat::Pdf;
+            entry.meta.page_count = reloaded.page_count;
+            entry.meta.page_dimensions = reloaded.page_dimensions;
+            entry.meta.file_size_bytes = reloaded.file_size_bytes;
+            entry.meta.clone()
+        };
+
+        let updated_session = {
+            let mut sessions = self
+                .edit_sessions
+                .write()
+                .map_err(|_| DocError::EngineFailure {
+                    detail: "edit session lock poisoned".to_owned(),
+                })?;
+            if let Some(existing) = sessions.get_mut(doc_id) {
+                existing.path = new_path.to_path_buf();
+                existing.capabilities = new_caps;
+                existing.baseline = new_baseline;
+                existing.dirty = false;
+                existing.can_undo = false;
+                existing.can_redo = false;
+                existing.clone()
+            } else {
+                let created = EditSessionMeta {
+                    doc_id: doc_id.to_owned(),
+                    path: new_path.to_path_buf(),
+                    capabilities: new_caps,
+                    baseline: new_baseline,
+                    dirty: false,
+                    can_undo: false,
+                    can_redo: false,
+                };
+                sessions.insert(doc_id.to_owned(), created.clone());
+                created
+            }
+        };
+
+        Ok((updated_meta, updated_session))
+    }
+
     #[must_use]
     pub fn list_dirty_doc_ids(&self) -> Vec<String> {
         self.edit_sessions

@@ -167,7 +167,7 @@ jobs:
             done
           fi
 
-      - name: Build & package Office Pack sidecar
+      - name: Build & package Optional Pack sidecars
         shell: bash
         run: |
           set -euo pipefail
@@ -181,52 +181,63 @@ jobs:
           if [[ "$ARCH_KEY" == windows-* ]]; then
             BIN_EXT=".exe"
           fi
-          BIN_NAME="pinpane-pack-office${BIN_EXT}"
-          BIN_PATH="target/${TARGET_TRIPLE}/release/${BIN_NAME}"
-          ZIP_NAME="pinpane-pack-office-${VER}-${ARCH_KEY}.zip"
-          ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
-          SIDECAR_PATH="${PACK_OUT}/pinpane-pack-office-${ARCH_KEY}.pack.json"
-
-          cargo build --release -p pack-office --target "$TARGET_TRIPLE"
-          if [ ! -f "$BIN_PATH" ]; then
-            echo "Missing built pack binary: $BIN_PATH" >&2
-            exit 1
-          fi
-          "$BIN_PATH" --healthcheck
-
           mkdir -p "$PACK_OUT"
-          rm -f "$ZIP_PATH"
-          if [[ "$ARCH_KEY" == windows-* ]]; then
-            powershell.exe -NoProfile -Command "Compress-Archive -Path '$BIN_PATH' -DestinationPath '$ZIP_PATH' -Force"
-          else
-            zip -j -9 "$ZIP_PATH" "$BIN_PATH"
-          fi
 
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
-            const [binPath, zipPath, sidecarPath, archKey, ver, tag, repo, binName, zipName] = process.argv.slice(1);
-            const zipBuf = fs.readFileSync(zipPath);
-            const binStat = fs.statSync(binPath);
-            const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
-            const sidecar = {
-              packId: "office-engine",
-              version: ver,
-              protocolVersion: 1,
-              supportedExtensions: ["docx", "pptx", "doc", "ppt"],
-              capabilities: ["inspect", "convertToPdf", "extractText"],
-              arch: archKey,
-              artifact: {
-                url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
-                sha256,
-                downloadBytes: zipBuf.length,
-                installedBytes: binStat.size,
-                binaryName: binName
-              }
-            };
-            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
-            console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
-          ' "$BIN_PATH" "$ZIP_PATH" "$SIDECAR_PATH" "$ARCH_KEY" "$VER" "$TAG" "$REPO" "$BIN_NAME" "$ZIP_NAME"
+          package_sidecar() {
+            local CRATE="$1"
+            local BIN_BASE="$2"
+            local PACK_ID="$3"
+            local EXTS_JSON="$4"
+            local CAPS_JSON="$5"
+            local BIN_NAME="${BIN_BASE}${BIN_EXT}"
+            local BIN_PATH="target/${TARGET_TRIPLE}/release/${BIN_NAME}"
+            local ZIP_NAME="${BIN_BASE}-${VER}-${ARCH_KEY}.zip"
+            local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
+            local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-${ARCH_KEY}.pack.json"
+
+            cargo build --release -p "$CRATE" --target "$TARGET_TRIPLE"
+            if [ ! -f "$BIN_PATH" ]; then
+              echo "Missing built pack binary: $BIN_PATH" >&2
+              exit 1
+            fi
+            "$BIN_PATH" --healthcheck
+
+            rm -f "$ZIP_PATH"
+            if [[ "$ARCH_KEY" == windows-* ]]; then
+              powershell.exe -NoProfile -Command "Compress-Archive -Path '$BIN_PATH' -DestinationPath '$ZIP_PATH' -Force"
+            else
+              zip -j -9 "$ZIP_PATH" "$BIN_PATH"
+            fi
+
+            node -e '
+              const fs = require("fs");
+              const crypto = require("crypto");
+              const [binPath, zipPath, sidecarPath, archKey, ver, tag, repo, binName, zipName, packId, extsJson, capsJson] = process.argv.slice(1);
+              const zipBuf = fs.readFileSync(zipPath);
+              const binStat = fs.statSync(binPath);
+              const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+              const sidecar = {
+                packId,
+                version: ver,
+                protocolVersion: 1,
+                supportedExtensions: JSON.parse(extsJson),
+                capabilities: JSON.parse(capsJson),
+                arch: archKey,
+                artifact: {
+                  url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
+                  sha256,
+                  downloadBytes: zipBuf.length,
+                  installedBytes: binStat.size,
+                  binaryName: binName
+                }
+              };
+              fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
+              console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
+            ' "$BIN_PATH" "$ZIP_PATH" "$SIDECAR_PATH" "$ARCH_KEY" "$VER" "$TAG" "$REPO" "$BIN_NAME" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
+          }
+
+          package_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'
+          package_sidecar "pack-pdf" "pinpane-pack-pdf" "pdf-studio" '["pdf"]' '["annotate","pageOps","merge","save"]'
 
       - name: Build & collect macOS Intel (x86_64-apple-darwin) on same runner
         if: matrix.platform == 'macos-latest'
@@ -257,44 +268,56 @@ jobs:
             [ -f "$f" ] && cp "$f" "$OUT_DIR/$(basename "$f")"
           done
 
-          cargo build --release -p pack-office --target x86_64-apple-darwin
-          PACK_BIN="target/x86_64-apple-darwin/release/pinpane-pack-office"
           PACK_OUT="${OUT_DIR}/packs"
-          ZIP_NAME="pinpane-pack-office-${VER}-darwin-x86_64.zip"
-          ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
-          SIDECAR_PATH="${PACK_OUT}/pinpane-pack-office-darwin-x86_64.pack.json"
-          if [ ! -f "$PACK_BIN" ]; then
-            echo "Missing built macOS x64 pack binary: $PACK_BIN" >&2
-            exit 1
-          fi
           mkdir -p "$PACK_OUT"
-          rm -f "$ZIP_PATH"
-          zip -j -9 "$ZIP_PATH" "$PACK_BIN"
-          node -e '
-            const fs = require("fs");
-            const crypto = require("crypto");
-            const [binPath, zipPath, sidecarPath, ver, repo, zipName] = process.argv.slice(1);
-            const zipBuf = fs.readFileSync(zipPath);
-            const binStat = fs.statSync(binPath);
-            const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
-            const sidecar = {
-              packId: "office-engine",
-              version: ver,
-              protocolVersion: 1,
-              supportedExtensions: ["docx", "pptx", "doc", "ppt"],
-              capabilities: ["inspect", "convertToPdf", "extractText"],
-              arch: "darwin-x86_64",
-              artifact: {
-                url: `https://github.com/${repo}/releases/download/v${ver}/${zipName}`,
-                sha256,
-                downloadBytes: zipBuf.length,
-                installedBytes: binStat.size,
-                binaryName: "pinpane-pack-office"
-              }
-            };
-            fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
-            console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
-          ' "$PACK_BIN" "$ZIP_PATH" "$SIDECAR_PATH" "$VER" "${{ github.repository }}" "$ZIP_NAME"
+
+          package_macos_x64_sidecar() {
+            local CRATE="$1"
+            local BIN_BASE="$2"
+            local PACK_ID="$3"
+            local EXTS_JSON="$4"
+            local CAPS_JSON="$5"
+            local PACK_BIN="target/x86_64-apple-darwin/release/${BIN_BASE}"
+            local ZIP_NAME="${BIN_BASE}-${VER}-darwin-x86_64.zip"
+            local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
+            local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-darwin-x86_64.pack.json"
+
+            cargo build --release -p "$CRATE" --target x86_64-apple-darwin
+            if [ ! -f "$PACK_BIN" ]; then
+              echo "Missing built macOS x64 pack binary: $PACK_BIN" >&2
+              exit 1
+            fi
+            rm -f "$ZIP_PATH"
+            zip -j -9 "$ZIP_PATH" "$PACK_BIN"
+            node -e '
+              const fs = require("fs");
+              const crypto = require("crypto");
+              const [binPath, zipPath, sidecarPath, ver, repo, binBase, zipName, packId, extsJson, capsJson] = process.argv.slice(1);
+              const zipBuf = fs.readFileSync(zipPath);
+              const binStat = fs.statSync(binPath);
+              const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+              const sidecar = {
+                packId,
+                version: ver,
+                protocolVersion: 1,
+                supportedExtensions: JSON.parse(extsJson),
+                capabilities: JSON.parse(capsJson),
+                arch: "darwin-x86_64",
+                artifact: {
+                  url: `https://github.com/${repo}/releases/download/v${ver}/${zipName}`,
+                  sha256,
+                  downloadBytes: zipBuf.length,
+                  installedBytes: binStat.size,
+                  binaryName: binBase
+                }
+              };
+              fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
+              console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
+            ' "$PACK_BIN" "$ZIP_PATH" "$SIDECAR_PATH" "$VER" "${{ github.repository }}" "$BIN_BASE" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
+          }
+
+          package_macos_x64_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'
+          package_macos_x64_sidecar "pack-pdf" "pinpane-pack-pdf" "pdf-studio" '["pdf"]' '["annotate","pageOps","merge","save"]'
 
       - uses: actions/upload-artifact@v7
         if: matrix.platform == 'macos-latest'
@@ -387,9 +410,12 @@ jobs:
 
           const packTargetTriple = process.env.TARGET_TRIPLE || '${{ matrix.target }}';
           const packBinTargets = [
-            [`target/${packTargetTriple}/release/pinpane-pack-office.exe`, 'Pack Binary (Windows)'],
-            [`target/${packTargetTriple}/release/pinpane-pack-office`, 'Pack Binary'],
-            ['target/x86_64-apple-darwin/release/pinpane-pack-office', 'Pack Binary (macOS x64)'],
+            [`target/${packTargetTriple}/release/pinpane-pack-office.exe`, 'Office Pack Binary (Windows)'],
+            [`target/${packTargetTriple}/release/pinpane-pack-office`, 'Office Pack Binary'],
+            ['target/x86_64-apple-darwin/release/pinpane-pack-office', 'Office Pack Binary (macOS x64)'],
+            [`target/${packTargetTriple}/release/pinpane-pack-pdf.exe`, 'PDF Studio Pack Binary (Windows)'],
+            [`target/${packTargetTriple}/release/pinpane-pack-pdf`, 'PDF Studio Pack Binary'],
+            ['target/x86_64-apple-darwin/release/pinpane-pack-pdf', 'PDF Studio Pack Binary (macOS x64)'],
           ];
           for (const [binRel, kind] of packBinTargets) {
             if (fs.existsSync(binRel) && fs.lstatSync(binRel).isFile()) {

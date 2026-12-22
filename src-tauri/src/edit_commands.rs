@@ -41,6 +41,9 @@ pub async fn enter_edit_mode(
     {
         return Err("PACK_DISABLED:text-editor".to_owned());
     }
+    if matches!(sub_format, EditSubFormat::Pdf) {
+        state.packs.ensure_pdf_ready()?;
+    }
 
     let existing = {
         let guard = state

@@ -371,6 +371,43 @@ export interface UiStrings {
   packPromptEnableBtn: string;
   packPromptInstallingBtn: string;
   packPromptManageBtn: string;
+
+  // PDF Studio (v0.4.0)
+  pdfToolSelect: string;
+  pdfToolHighlight: string;
+  pdfToolFreeText: string;
+  pdfToolNote: string;
+  pdfToolRect: string;
+  pdfToolInk: string;
+  pdfToolEraser: string;
+  pdfStrokeWidthLabel: string;
+  pdfFontSizeLabel: string;
+  pdfRotatePageBtn: string;
+  pdfMovePageUpBtn: string;
+  pdfMovePageDownBtn: string;
+  pdfDeletePageBtn: string;
+  pdfDeleteLastPageGuard: string;
+  pdfMergeFileBtn: string;
+  pdfMergedPendingBadge: (count: number) => string;
+  pdfFreeTextPlaceholder: string;
+  pdfNotePlaceholder: string;
+  pdfApplyTextBtn: string;
+  pdfDeleteAnnBtn: string;
+  pdfSavedToast: string;
+  pdfSaveErrorToast: (detail: string) => string;
+
+  // Split-Screen Dual-Document View (v0.4.0)
+  splitViewToggle: string;
+  splitViewTooltip: string;
+  openInSplitView: string;
+  swapPanes: string;
+  closeSplitView: string;
+  paneOneLabel: string;
+  paneTwoLabel: string;
+  splitEmptyTitle: string;
+  splitEmptySubtitle: string;
+  splitSelectTabPlaceholder: string;
+  splitSameDocEditingHint: string;
 }
 
 const AR: UiStrings = {
@@ -641,8 +678,19 @@ const AR: UiStrings = {
   keepEditing: 'مواصلة التحرير',
   undoLabel: 'تراجع (Ctrl+Z)',
   redoLabel: 'إعادة (Ctrl+Y)',
-  editModeReadyNotice: (format) =>
-    `وضع التحرير مفعّل (${format.toUpperCase()}) — المعاينة ما زالت للقراءة فقط في هذا الإصدار؛ أدوات التعديل قادمة في المرحلة التالية.`,
+  editModeReadyNotice: (format) => {
+    const f = format.toLowerCase();
+    if (f === 'xlsx' || f === 'xls' || f === 'ods' || f === 'csv') {
+      return `وضع القراءة حالياً (${format.toUpperCase()}) — تحرير الجداول سيصل عبر حزمة «محرر الجداول (sheet-editor)» القادمة.`;
+    }
+    if (f === 'image') {
+      return `وضع القراءة حالياً (${format.toUpperCase()}) — أدوات تعديل وتعليق الصور ستصل عبر حزمة «استوديو الصور (image-studio)» القادمة.`;
+    }
+    if (f === 'docx' || f === 'pptx' || f === 'doc' || f === 'ppt') {
+      return `وضع القراءة حالياً (${format.toUpperCase()}) — حزمة «محرك Office» مخصصة للتحويل والعرض؛ تحرير ملفات Office قادم لاحقاً.`;
+    }
+    return `وضع التحرير مفعّل (${format.toUpperCase()}) — أدوات التعديل لهذه الصيغة ستصل عبر حزمة مخصصة قريباً.`;
+  },
   openFilters: {
     all_supported: 'كل المستندات المدعومة',
     pdf: 'مستندات PDF',
@@ -755,8 +803,8 @@ const AR: UiStrings = {
       case 'pdf-studio':
         return {
           title: 'استوديو PDF',
-          desc: 'تعليقات توضيحية، دمج وتقسيم الصفحات، وتعبئة النماذج.',
-          kindLabel: 'قريباً',
+          desc: 'عملية جانبية منفصلة لتظليل وتعليق صفحات PDF، إضافة نصوص عربية وإنجليزية، الرسم الحر، تدوير/حذف/ترتيب ودمج الصفحات.',
+          kindLabel: 'حزمة خارجية مستقلة',
         };
       case 'sheet-editor':
         return {
@@ -847,6 +895,41 @@ const AR: UiStrings = {
   packPromptEnableBtn: 'تفعيل والمتابعة',
   packPromptInstallingBtn: 'جارٍ التجهيز...',
   packPromptManageBtn: 'إدارة الحزم',
+
+  pdfToolSelect: 'تحديد',
+  pdfToolHighlight: 'تظليل',
+  pdfToolFreeText: 'نص حر',
+  pdfToolNote: 'ملاحظة',
+  pdfToolRect: 'مستطيل',
+  pdfToolInk: 'قلم حر',
+  pdfToolEraser: 'ممحاة',
+  pdfStrokeWidthLabel: 'السماكة',
+  pdfFontSizeLabel: 'حجم الخط',
+  pdfRotatePageBtn: 'تدوير الصفحة 90°',
+  pdfMovePageUpBtn: 'نقل الصفحة للأعلى',
+  pdfMovePageDownBtn: 'نقل الصفحة للأسفل',
+  pdfDeletePageBtn: 'حذف الصفحة الحالية',
+  pdfDeleteLastPageGuard: 'لا يمكن حذف آخر صفحة متبقية في ملف PDF.',
+  pdfMergeFileBtn: 'دمج PDF...',
+  pdfMergedPendingBadge: (count) => `دمج +${count}`,
+  pdfFreeTextPlaceholder: 'اكتب النص هنا...',
+  pdfNotePlaceholder: 'اكتب ملاحظة...',
+  pdfApplyTextBtn: 'إدراج',
+  pdfDeleteAnnBtn: 'حذف العنصر',
+  pdfSavedToast: 'تم حفظ تعديلات PDF بنجاح.',
+  pdfSaveErrorToast: (detail) => `تعذّر حفظ تعديلات PDF: ${detail}`,
+
+  splitViewToggle: 'تقسيم الشاشة',
+  splitViewTooltip: 'تفعيل أو إغلاق عرض مستندين جنباً إلى جنب (Ctrl+\\)',
+  openInSplitView: 'فتح في اللوحة الجانبية',
+  swapPanes: 'تبديل اللوحتين',
+  closeSplitView: 'إغلاق التقسيم',
+  paneOneLabel: 'اللوحة 1',
+  paneTwoLabel: 'اللوحة 2',
+  splitEmptyTitle: 'اللوحة الجانبية فارغة',
+  splitEmptySubtitle: 'افتح مستنداً هنا أو اختر من الملفات الأخيرة أو التبويبات المفتوحة للمقارنة جنباً إلى جنب.',
+  splitSelectTabPlaceholder: 'اختر تبويباً...',
+  splitSameDocEditingHint: 'هذا المستند مفتوح للتحرير في اللوحة الأخرى.',
 };
 
 const EN: UiStrings = {
@@ -1117,8 +1200,19 @@ const EN: UiStrings = {
   keepEditing: 'Keep Editing',
   undoLabel: 'Undo (Ctrl+Z)',
   redoLabel: 'Redo (Ctrl+Y)',
-  editModeReadyNotice: (format) =>
-    `Edit mode active (${format.toUpperCase()}) — content remains read-only in this release; format editing tools arrive next.`,
+  editModeReadyNotice: (format) => {
+    const f = format.toLowerCase();
+    if (f === 'xlsx' || f === 'xls' || f === 'ods' || f === 'csv') {
+      return `Read-only for now (${format.toUpperCase()}) — spreadsheet editing arrives in the upcoming “sheet-editor” pack.`;
+    }
+    if (f === 'image') {
+      return `Read-only for now (${format.toUpperCase()}) — image markup and editing arrive in the upcoming “image-studio” pack.`;
+    }
+    if (f === 'docx' || f === 'pptx' || f === 'doc' || f === 'ppt') {
+      return `Read-only for now (${format.toUpperCase()}) — “office-engine” handles conversion/viewing; native Office editing arrives later.`;
+    }
+    return `Edit mode active (${format.toUpperCase()}) — format editing tools arrive in a dedicated pack soon.`;
+  },
   openFilters: {
     all_supported: 'All Supported Documents',
     pdf: 'PDF Documents',
@@ -1231,8 +1325,8 @@ const EN: UiStrings = {
       case 'pdf-studio':
         return {
           title: 'PDF Studio',
-          desc: 'Annotations, page split/merge, and form filling.',
-          kindLabel: 'Coming Soon',
+          desc: 'Isolated sidecar for highlighting, Arabic/English FreeText stamps, sticky notes, freehand ink, page rotate/reorder/delete, and PDF merge.',
+          kindLabel: 'On-Demand Sidecar',
         };
       case 'sheet-editor':
         return {
@@ -1323,6 +1417,41 @@ const EN: UiStrings = {
   packPromptEnableBtn: 'Enable & Continue',
   packPromptInstallingBtn: 'Installing...',
   packPromptManageBtn: 'Manage Packs',
+
+  pdfToolSelect: 'Select',
+  pdfToolHighlight: 'Highlight',
+  pdfToolFreeText: 'FreeText',
+  pdfToolNote: 'Sticky Note',
+  pdfToolRect: 'Rectangle',
+  pdfToolInk: 'Ink Pen',
+  pdfToolEraser: 'Eraser',
+  pdfStrokeWidthLabel: 'Stroke',
+  pdfFontSizeLabel: 'Font',
+  pdfRotatePageBtn: 'Rotate Page 90°',
+  pdfMovePageUpBtn: 'Move Page Up',
+  pdfMovePageDownBtn: 'Move Page Down',
+  pdfDeletePageBtn: 'Delete Current Page',
+  pdfDeleteLastPageGuard: 'Cannot delete the last remaining page of a PDF.',
+  pdfMergeFileBtn: 'Merge PDF...',
+  pdfMergedPendingBadge: (count) => `Merge +${count}`,
+  pdfFreeTextPlaceholder: 'Type text here...',
+  pdfNotePlaceholder: 'Type sticky note...',
+  pdfApplyTextBtn: 'Insert',
+  pdfDeleteAnnBtn: 'Delete Item',
+  pdfSavedToast: 'PDF edits saved.',
+  pdfSaveErrorToast: (detail) => `Failed to save PDF edits: ${detail}`,
+
+  splitViewToggle: 'Split View',
+  splitViewTooltip: 'Toggle side-by-side dual document view (Ctrl+\\)',
+  openInSplitView: 'Open in Split View',
+  swapPanes: 'Swap Panes',
+  closeSplitView: 'Close Split',
+  paneOneLabel: 'Pane 1',
+  paneTwoLabel: 'Pane 2',
+  splitEmptyTitle: 'Side Pane is Empty',
+  splitEmptySubtitle: 'Open a document here, drop a file, or pick from recent files to compare side by side.',
+  splitSelectTabPlaceholder: 'Select tab...',
+  splitSameDocEditingHint: 'This document is currently being edited in the other pane.',
 };
 
 export function getStrings(locale: ResolvedLocale): UiStrings {

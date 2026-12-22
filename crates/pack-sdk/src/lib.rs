@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use doc_core::DocResult;
+use doc_core::{DocResult, FileFingerprint};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -179,7 +179,110 @@ pub struct PackHandshake {
     pub supported_extensions: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfAnnotationKind {
+    Highlight,
+    FreeText,
+    Note,
+    Rect,
+    Ink,
+}
+
+/// Normalized top-left page coordinate (`0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfAnnotation {
+    pub id: String,
+    pub page_index: usize,
+    pub kind: PdfAnnotationKind,
+    pub color: String,
+    pub opacity: f64,
+    pub stroke_width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[f64; 4]>,
+    #[serde(default)]
+    pub points: Vec<PdfPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp_png_base64: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PdfPageOp {
+    Rotate {
+        page_index: usize,
+        delta_deg: i32,
+    },
+    Delete {
+        page_index: usize,
+    },
+    Reorder {
+        order: Vec<usize>,
+    },
+    MergeFile {
+        source_path: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        insert_at: Option<usize>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfEditPlan {
+    pub source_path: PathBuf,
+    pub target_path: PathBuf,
+    #[serde(default)]
+    pub page_ops: Vec<PdfPageOp>,
+    #[serde(default)]
+    pub annotations: Vec<PdfAnnotation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_baseline: Option<FileFingerprint>,
+    #[serde(default)]
+    pub create_backup: bool,
+    #[serde(default)]
+    pub backup_policy: String,
+    #[serde(default)]
+    pub force_overwrite: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfApplyStatus {
+    Saved,
+    ExternalConflict,
+    ReadOnly,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfApplyResult {
+    pub status: PdfApplyStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<FileFingerprint>,
+    #[serde(default)]
+    pub backup_created: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "camelCase")]
 pub enum PackMethod {
     Handshake,
@@ -197,10 +300,13 @@ pub enum PackMethod {
     OfficeExtractText {
         path: PathBuf,
     },
+    PdfApplyEdits {
+        plan: PdfEditPlan,
+    },
     Shutdown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackRequest {
     pub id: u64,
@@ -473,6 +579,90 @@ mod tests {
         assert_eq!(artifact.download_bytes, 8);
         assert_eq!(artifact.installed_bytes, 123);
         assert_eq!(artifact.binary_name, "pinpane-pack-office.exe");
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_studio_dtos_roundtrip_camel_case() -> Result<(), Box<dyn std::error::Error>> {
+        let plan = PdfEditPlan {
+            source_path: PathBuf::from("in.pdf"),
+            target_path: PathBuf::from("out.pdf"),
+            page_ops: vec![
+                PdfPageOp::Rotate {
+                    page_index: 0,
+                    delta_deg: 90,
+                },
+                PdfPageOp::Delete { page_index: 2 },
+                PdfPageOp::Reorder {
+                    order: vec![1, 0],
+                },
+                PdfPageOp::MergeFile {
+                    source_path: PathBuf::from("extra.pdf"),
+                    insert_at: Some(1),
+                },
+            ],
+            annotations: vec![
+                PdfAnnotation {
+                    id: "a1".to_owned(),
+                    page_index: 0,
+                    kind: PdfAnnotationKind::Highlight,
+                    color: "#fde047".to_owned(),
+                    opacity: 0.35,
+                    stroke_width: 2.0,
+                    rect: Some([0.1, 0.2, 0.4, 0.05]),
+                    points: Vec::new(),
+                    text: None,
+                    font_size: None,
+                    stamp_png_base64: None,
+                },
+                PdfAnnotation {
+                    id: "a2".to_owned(),
+                    page_index: 0,
+                    kind: PdfAnnotationKind::FreeText,
+                    color: "#111827".to_owned(),
+                    opacity: 1.0,
+                    stroke_width: 1.0,
+                    rect: Some([0.2, 0.3, 0.3, 0.1]),
+                    points: Vec::new(),
+                    text: Some("مرحبا".to_owned()),
+                    font_size: Some(16.0),
+                    stamp_png_base64: Some("AAAA".to_owned()),
+                },
+            ],
+            expected_baseline: None,
+            create_backup: true,
+            backup_policy: "original_once".to_owned(),
+            force_overwrite: false,
+        };
+
+        let req = PackRequest {
+            id: 42,
+            method: PackMethod::PdfApplyEdits { plan: plan.clone() },
+        };
+        let json = serde_json::to_string(&req)?;
+        assert!(json.contains("\"method\":\"pdfApplyEdits\""));
+        assert!(json.contains("\"op\":\"rotate\""));
+        assert!(json.contains("\"pageIndex\":0"));
+        assert!(json.contains("\"deltaDeg\":90"));
+        assert!(json.contains("\"op\":\"mergeFile\""));
+        assert!(json.contains("\"insertAt\":1"));
+        assert!(json.contains("\"kind\":\"freeText\""));
+        assert!(json.contains("\"stampPngBase64\":\"AAAA\""));
+
+        let decoded: PackRequest = serde_json::from_str(&json)?;
+        assert_eq!(decoded, req);
+
+        let res = PdfApplyResult {
+            status: PdfApplyStatus::Saved,
+            file_size_bytes: Some(1024),
+            page_count: Some(3),
+            baseline: None,
+            backup_created: true,
+            detail: None,
+        };
+        let res_json = serde_json::to_string(&res)?;
+        let res_dec: PdfApplyResult = serde_json::from_str(&res_json)?;
+        assert_eq!(res_dec, res);
         Ok(())
     }
 }

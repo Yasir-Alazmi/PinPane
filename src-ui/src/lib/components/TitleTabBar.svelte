@@ -19,8 +19,11 @@
     onCloseOtherTabs?: (id: string) => void;
     onCloseTabsToRight?: (id: string) => void;
     onToggleEditMode?: (id: string) => void;
+    onOpenInSplitView?: (id: string) => void;
     isTabEditing?: (id: string) => boolean;
     isTabDirty?: (id: string) => boolean;
+    splitEnabled?: boolean;
+    onToggleSplitView?: () => void;
     onOpenFile: () => void;
     onTogglePin: () => void;
     onToggleNoActivate: () => void;
@@ -53,8 +56,11 @@
     onCloseOtherTabs,
     onCloseTabsToRight,
     onToggleEditMode,
+    onOpenInSplitView,
     isTabEditing,
     isTabDirty,
+    splitEnabled = false,
+    onToggleSplitView,
     onOpenFile,
     onTogglePin,
     onToggleNoActivate,
@@ -465,6 +471,20 @@
       {/if}
     </button>
 
+    {#if onToggleSplitView}
+      <!-- Split-Screen Dual-Document View toggle -->
+      <button
+        type="button"
+        onclick={onToggleSplitView}
+        aria-pressed={splitEnabled}
+        aria-label={strings.splitViewToggle}
+        title={strings.splitViewTooltip}
+        class={`hidden min-[460px]:inline-flex w-7 h-7 ${splitEnabled ? 'pin-btn-active' : 'pin-btn-ghost'}`}
+      >
+        <Icon name="splitPane" size={14} />
+      </button>
+    {/if}
+
     <!-- Window Size Presets dropdown trigger -->
     <button
       bind:this={presetBtnRef}
@@ -869,6 +889,21 @@
         <Icon name={ctxEditing ? 'lock' : 'edit'} size={12} />
         <span class="truncate">{ctxEditing ? strings.returnToReadMode : strings.switchToEditMode}</span>
       </button>
+      {#if onOpenInSplitView}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            closeMenus();
+            onOpenInSplitView(ctx.tabId);
+          }}
+          class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
+          style="color: var(--pin-text);"
+        >
+          <Icon name="splitPane" size={12} />
+          <span class="truncate">{strings.openInSplitView}</span>
+        </button>
+      {/if}
       <div class="my-0.5 h-px" style="background-color: var(--pin-border-subtle);"></div>
     {/if}
     <button

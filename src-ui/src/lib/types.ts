@@ -348,6 +348,54 @@ export interface PackProgressEvent {
   message: string | null;
 }
 
+export type PdfAnnotationKind = 'highlight' | 'freeText' | 'note' | 'rect' | 'ink';
+
+export interface PdfPoint {
+  x: number;
+  y: number;
+}
+
+export interface PdfAnnotation {
+  id: string;
+  pageIndex: number;
+  kind: PdfAnnotationKind;
+  color: string;
+  opacity: number;
+  strokeWidth: number;
+  rect?: [number, number, number, number] | null;
+  points?: PdfPoint[];
+  text?: string | null;
+  fontSize?: number | null;
+  stampPngBase64?: string | null;
+}
+
+export type PdfPageOp =
+  | { op: 'rotate'; pageIndex: number; deltaDeg: number }
+  | { op: 'delete'; pageIndex: number }
+  | { op: 'reorder'; order: number[] }
+  | { op: 'mergeFile'; sourcePath: string; insertAt?: number | null };
+
+export type SavePdfStatus = 'saved' | 'externalConflict' | 'readOnly' | 'error';
+
+export interface SavePdfResult {
+  status: SavePdfStatus;
+  fileSizeBytes: number | null;
+  pageCount: number | null;
+  meta: DocumentMeta | null;
+  session: EditSessionMeta | null;
+  backupCreated: boolean;
+  detail: string | null;
+}
+
+export interface SaveAsPdfResult {
+  savedPath: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  rebound: boolean;
+  meta: DocumentMeta | null;
+  session: EditSessionMeta | null;
+}
+
 export interface OpenTab {
   meta: DocumentMeta;
   currentPage: number;

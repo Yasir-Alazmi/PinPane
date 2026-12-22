@@ -11,9 +11,9 @@ use pack_sdk::{
     FORMAT_CONVERTER_PACK_ID, IMAGE_STUDIO_PACK_ID, OFFICE_PACK_ID, OfficeConvertConfig,
     OfficeConvertResult, OfficeExtractTextResult, PDF_STUDIO_PACK_ID, PROTOCOL_VERSION,
     PackHandshake, PackKind, PackMethod, PackProgressEvent, PackProgressPhase, PackRequest,
-    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, SHEET_EDITOR_PACK_ID,
-    TEXT_EDITOR_PACK_ID, current_platform_key,
-    office_cache_key_for_path, office_cached_pdf_path, platform_binary_name, verify_sha256_hex,
+    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, PdfApplyResult, PdfEditPlan,
+    SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID, current_platform_key, office_cache_key_for_path,
+    office_cached_pdf_path, platform_binary_name, verify_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -27,6 +27,69 @@ const MAX_UNPACKED_PACK_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 65_536;
 const REGISTRY_FILENAME: &str = "installed-packs.json";
 const OFFICE_BINARY_BASE: &str = "pinpane-pack-office";
+const PDF_BINARY_BASE: &str = "pinpane-pack-pdf";
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidecarPack {
+    Office,
+    Pdf,
+}
+
+impl SidecarPack {
+    fn from_pack_id(pack_id: &str) -> Option<Self> {
+        match pack_id {
+            OFFICE_PACK_ID => Some(Self::Office),
+            PDF_STUDIO_PACK_ID => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    const fn pack_id(self) -> &'static str {
+        match self {
+            Self::Office => OFFICE_PACK_ID,
+            Self::Pdf => PDF_STUDIO_PACK_ID,
+        }
+    }
+
+    const fn binary_base(self) -> &'static str {
+        match self {
+            Self::Office => OFFICE_BINARY_BASE,
+            Self::Pdf => PDF_BINARY_BASE,
+        }
+    }
+
+    const fn required_error(self) -> &'static str {
+        match self {
+            Self::Office => "PACK_REQUIRED:office-engine",
+            Self::Pdf => "PACK_REQUIRED:pdf-studio",
+        }
+    }
+
+    const fn disabled_error(self) -> &'static str {
+        match self {
+            Self::Office => "PACK_DISABLED:office-engine",
+            Self::Pdf => "PACK_DISABLED:pdf-studio",
+        }
+    }
+
+    fn default_exts(self) -> Vec<String> {
+        match self {
+            Self::Office => default_office_exts(),
+            Self::Pdf => default_pdf_exts(),
+        }
+    }
+
+    fn default_caps(self) -> Vec<String> {
+        match self {
+            Self::Office => default_office_caps(),
+            Self::Pdf => default_pdf_caps(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +111,10 @@ struct PackRegistryFile {
     pub text_editor_enabled: bool,
     pub office_sideload_enabled: bool,
     pub office_pack: Option<InstalledSidecarRecord>,
+    #[serde(default = "default_true")]
+    pub pdf_sideload_enabled: bool,
+    #[serde(default)]
+    pub pdf_pack: Option<InstalledSidecarRecord>,
 }
 
 impl Default for PackRegistryFile {
@@ -56,6 +123,38 @@ impl Default for PackRegistryFile {
             text_editor_enabled: true,
             office_sideload_enabled: true,
             office_pack: None,
+            pdf_sideload_enabled: true,
+            pdf_pack: None,
+        }
+    }
+}
+
+impl PackRegistryFile {
+    fn sidecar_record(&self, pack: SidecarPack) -> Option<&InstalledSidecarRecord> {
+        match pack {
+            SidecarPack::Office => self.office_pack.as_ref(),
+            SidecarPack::Pdf => self.pdf_pack.as_ref(),
+        }
+    }
+
+    fn sidecar_record_mut(&mut self, pack: SidecarPack) -> &mut Option<InstalledSidecarRecord> {
+        match pack {
+            SidecarPack::Office => &mut self.office_pack,
+            SidecarPack::Pdf => &mut self.pdf_pack,
+        }
+    }
+
+    const fn sideload_enabled(&self, pack: SidecarPack) -> bool {
+        match pack {
+            SidecarPack::Office => self.office_sideload_enabled,
+            SidecarPack::Pdf => self.pdf_sideload_enabled,
+        }
+    }
+
+    fn set_sideload_enabled(&mut self, pack: SidecarPack, enabled: bool) {
+        match pack {
+            SidecarPack::Office => self.office_sideload_enabled = enabled,
+            SidecarPack::Pdf => self.pdf_sideload_enabled = enabled,
         }
     }
 }
@@ -187,7 +286,7 @@ impl SidecarRuntime {
 }
 
 #[derive(Debug, Clone)]
-enum OfficeResolution {
+enum SidecarResolution {
     Missing,
     Disabled,
     Ready { binary_path: PathBuf },
@@ -204,6 +303,9 @@ pub struct PackManager {
     office_downloading: AtomicBool,
     office_last_error: RwLock<Option<String>>,
     office_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
+    pdf_downloading: AtomicBool,
+    pdf_last_error: RwLock<Option<String>>,
+    pdf_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
     watchdog_active: Arc<AtomicBool>,
     install_lock: tauri::async_runtime::Mutex<()>,
 }
@@ -231,6 +333,9 @@ impl PackManager {
             office_downloading: AtomicBool::new(false),
             office_last_error: RwLock::new(None),
             office_runtime: Arc::new(Mutex::new(None)),
+            pdf_downloading: AtomicBool::new(false),
+            pdf_last_error: RwLock::new(None),
+            pdf_runtime: Arc::new(Mutex::new(None)),
             watchdog_active: Arc::new(AtomicBool::new(false)),
             install_lock: tauri::async_runtime::Mutex::new(()),
         }
@@ -242,6 +347,113 @@ impl PackManager {
             .read()
             .map(|r| r.text_editor_enabled)
             .unwrap_or(true)
+    }
+
+    fn build_sidecar_status(
+        &self,
+        pack: SidecarPack,
+        reg: &PackRegistryFile,
+        catalog: Option<&PacksManifest>,
+    ) -> PackStatusInfo {
+        let pack_error = self
+            .sidecar_error_lock(pack)
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or(None);
+        let pid = self
+            .sidecar_runtime(pack)
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                if let Some(rt) = g.as_mut() {
+                    if let Ok(Some(_)) = rt.child.try_wait() {
+                        *g = None;
+                        return None;
+                    }
+                    Some(rt.pid)
+                } else {
+                    None
+                }
+            });
+
+        let remote_entry = catalog.and_then(|m| m.find_pack(pack.pack_id())).cloned();
+        let remote_artifact = remote_entry
+            .as_ref()
+            .and_then(|e| e.platforms.get(current_platform_key()));
+
+        let managed = reg
+            .sidecar_record(pack)
+            .filter(|rec| rec.binary_path.is_file());
+        let sideloaded = if managed.is_none() {
+            self.find_sideloaded_binary(pack)
+        } else {
+            None
+        };
+
+        let (installed, enabled, version, installed_bytes, exts, caps) =
+            if let Some(rec) = managed {
+                (
+                    true,
+                    rec.enabled,
+                    Some(rec.version.clone()),
+                    rec.installed_bytes,
+                    non_empty_or(rec.supported_extensions.clone(), pack.default_exts()),
+                    non_empty_or(rec.capabilities.clone(), pack.default_caps()),
+                )
+            } else if let Some((_path, bytes)) = sideloaded {
+                (
+                    true,
+                    reg.sideload_enabled(pack),
+                    Some("sideload".to_owned()),
+                    bytes,
+                    pack.default_exts(),
+                    pack.default_caps(),
+                )
+            } else {
+                (
+                    false,
+                    false,
+                    None,
+                    0,
+                    pack.default_exts(),
+                    pack.default_caps(),
+                )
+            };
+
+        let downloading = self.sidecar_downloading_flag(pack).load(Ordering::SeqCst);
+        let state = if downloading {
+            PackRuntimeState::Downloading
+        } else if !installed {
+            if pack_error.is_some() {
+                PackRuntimeState::Error
+            } else {
+                PackRuntimeState::NotInstalled
+            }
+        } else if !enabled {
+            PackRuntimeState::Disabled
+        } else if pid.is_some() {
+            PackRuntimeState::Running
+        } else if pack_error.is_some() {
+            PackRuntimeState::Error
+        } else {
+            PackRuntimeState::InstalledIdle
+        };
+
+        PackStatusInfo {
+            id: pack.pack_id().to_owned(),
+            kind: PackKind::SidecarBinary,
+            version,
+            remote_version: remote_entry.as_ref().map(|e| e.version.clone()),
+            installed,
+            enabled,
+            state,
+            pid,
+            installed_bytes,
+            download_bytes: remote_artifact.map(|a| a.download_bytes),
+            supported_extensions: exts,
+            capabilities: caps,
+            error: pack_error,
+        }
     }
 
     /// Return ordered pack status entries for the UI Packs Manager and pre-flight gates.
@@ -257,93 +469,6 @@ impl PackManager {
             .read()
             .map(|g| g.clone())
             .unwrap_or(None);
-        let office_error = self
-            .office_last_error
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or(None);
-        let office_pid = self
-            .office_runtime
-            .lock()
-            .ok()
-            .and_then(|mut g| {
-                if let Some(rt) = g.as_mut() {
-                    if let Ok(Some(_)) = rt.child.try_wait() {
-                        *g = None;
-                        return None;
-                    }
-                    Some(rt.pid)
-                } else {
-                    None
-                }
-            });
-
-        let office_remote = catalog
-            .as_ref()
-            .and_then(|m| m.find_pack(OFFICE_PACK_ID))
-            .cloned();
-        let office_artifact = office_remote
-            .as_ref()
-            .and_then(|e| e.platforms.get(current_platform_key()));
-
-        let managed_office = reg
-            .office_pack
-            .as_ref()
-            .filter(|rec| rec.binary_path.is_file());
-        let sideloaded_office = if managed_office.is_none() {
-            self.find_sideloaded_office_binary()
-        } else {
-            None
-        };
-
-        let (office_installed, office_enabled, office_version, office_bytes, office_exts, office_caps) =
-            if let Some(rec) = managed_office {
-                (
-                    true,
-                    rec.enabled,
-                    Some(rec.version.clone()),
-                    rec.installed_bytes,
-                    non_empty_or(rec.supported_extensions.clone(), default_office_exts()),
-                    non_empty_or(rec.capabilities.clone(), default_office_caps()),
-                )
-            } else if let Some((_path, bytes)) = sideloaded_office {
-                (
-                    true,
-                    reg.office_sideload_enabled,
-                    Some("sideload".to_owned()),
-                    bytes,
-                    default_office_exts(),
-                    default_office_caps(),
-                )
-            } else {
-                (
-                    false,
-                    false,
-                    None,
-                    0,
-                    default_office_exts(),
-                    default_office_caps(),
-                )
-            };
-
-        let office_downloading = self.office_downloading.load(Ordering::SeqCst);
-        let office_state = if office_downloading {
-            PackRuntimeState::Downloading
-        } else if !office_installed {
-            if office_error.is_some() {
-                PackRuntimeState::Error
-            } else {
-                PackRuntimeState::NotInstalled
-            }
-        } else if !office_enabled {
-            PackRuntimeState::Disabled
-        } else if office_pid.is_some() {
-            PackRuntimeState::Running
-        } else if office_error.is_some() {
-            PackRuntimeState::Error
-        } else {
-            PackRuntimeState::InstalledIdle
-        };
 
         vec![
             PackStatusInfo {
@@ -379,26 +504,8 @@ impl PackManager {
                 .collect(),
                 error: None,
             },
-            PackStatusInfo {
-                id: OFFICE_PACK_ID.to_owned(),
-                kind: PackKind::SidecarBinary,
-                version: office_version,
-                remote_version: office_remote.as_ref().map(|e| e.version.clone()),
-                installed: office_installed,
-                enabled: office_enabled,
-                state: office_state,
-                pid: office_pid,
-                installed_bytes: office_bytes,
-                download_bytes: office_artifact.map(|a| a.download_bytes),
-                supported_extensions: office_exts,
-                capabilities: office_caps,
-                error: office_error,
-            },
-            coming_soon_pack(
-                PDF_STUDIO_PACK_ID,
-                &["pdf"],
-                &["annotations", "pageReorder", "mergeSplit", "redaction"],
-            ),
+            self.build_sidecar_status(SidecarPack::Office, &reg, catalog.as_ref()),
+            self.build_sidecar_status(SidecarPack::Pdf, &reg, catalog.as_ref()),
             coming_soon_pack(
                 SHEET_EDITOR_PACK_ID,
                 &["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"],
@@ -448,7 +555,8 @@ impl PackManager {
         if let Ok(mut guard) = self.remote_catalog.write() {
             *guard = Some(manifest);
         }
-        self.clear_office_error();
+        self.clear_sidecar_error(SidecarPack::Office);
+        self.clear_sidecar_error(SidecarPack::Pdf);
 
         let packs = self.list_packs();
         if let Some(app_handle) = app {
@@ -469,17 +577,19 @@ impl PackManager {
                 .find_pack_status(TEXT_EDITOR_PACK_ID)
                 .ok_or_else(|| "Text editor pack status missing".to_owned());
         }
-        if pack_id != OFFICE_PACK_ID {
+        let Some(pack) = SidecarPack::from_pack_id(pack_id) else {
             return Err(format!("Pack '{pack_id}' is not installable yet."));
-        }
+        };
 
         let _install_guard = self.install_lock.lock().await;
-        self.office_downloading.store(true, Ordering::SeqCst);
-        self.clear_office_error();
+        self.sidecar_downloading_flag(pack)
+            .store(true, Ordering::SeqCst);
+        self.clear_sidecar_error(pack);
         self.emit_packs_changed(app);
 
-        let res = self.install_office_pack_inner(settings_token, app).await;
-        self.office_downloading.store(false, Ordering::SeqCst);
+        let res = self.install_sidecar_pack_inner(pack, settings_token, app).await;
+        self.sidecar_downloading_flag(pack)
+            .store(false, Ordering::SeqCst);
 
         match res {
             Ok(status) => {
@@ -487,10 +597,10 @@ impl PackManager {
                 Ok(status)
             }
             Err(err) => {
-                self.set_office_error(Some(err.clone()));
+                self.set_sidecar_error(pack, Some(err.clone()));
                 emit_progress(
                     app,
-                    OFFICE_PACK_ID,
+                    pack.pack_id(),
                     PackProgressPhase::Error,
                     0,
                     None,
@@ -502,17 +612,19 @@ impl PackManager {
         }
     }
 
-    async fn install_office_pack_inner(
+    async fn install_sidecar_pack_inner(
         &self,
+        pack: SidecarPack,
         settings_token: &str,
         app: &AppHandle,
     ) -> Result<PackStatusInfo, String> {
+        let pack_id = pack.pack_id();
         let remote_entry = {
             let existing = self
                 .remote_catalog
                 .read()
                 .ok()
-                .and_then(|g| g.as_ref().and_then(|m| m.find_pack(OFFICE_PACK_ID).cloned()));
+                .and_then(|g| g.as_ref().and_then(|m| m.find_pack(pack_id).cloned()));
             if let Some(found) = existing {
                 found
             } else {
@@ -520,10 +632,8 @@ impl PackManager {
                 self.remote_catalog
                     .read()
                     .ok()
-                    .and_then(|g| g.as_ref().and_then(|m| m.find_pack(OFFICE_PACK_ID).cloned()))
-                    .ok_or_else(|| {
-                        format!("Pack '{OFFICE_PACK_ID}' not found in remote pack catalog")
-                    })?
+                    .and_then(|g| g.as_ref().and_then(|m| m.find_pack(pack_id).cloned()))
+                    .ok_or_else(|| format!("Pack '{pack_id}' not found in remote pack catalog"))?
             }
         };
 
@@ -536,10 +646,10 @@ impl PackManager {
 
         let platform = current_platform_key();
         let artifact = remote_entry.platforms.get(platform).cloned().ok_or_else(|| {
-            format!("No '{OFFICE_PACK_ID}' binary artifact available for platform '{platform}'")
+            format!("No '{pack_id}' binary artifact available for platform '{platform}'")
         })?;
 
-        let pack_root = self.packs_dir.join(OFFICE_PACK_ID);
+        let pack_root = self.packs_dir.join(pack_id);
         fs::create_dir_all(&pack_root)
             .map_err(|e| format!("Failed creating packs directory: {e}"))?;
 
@@ -551,7 +661,7 @@ impl PackManager {
 
         emit_progress(
             app,
-            OFFICE_PACK_ID,
+            pack_id,
             PackProgressPhase::Downloading,
             0,
             Some(artifact.download_bytes),
@@ -559,6 +669,7 @@ impl PackManager {
         );
 
         let dl_res = download_pack_zip_to_part(
+            pack_id,
             &artifact.url,
             &part_path,
             artifact.download_bytes,
@@ -576,7 +687,7 @@ impl PackManager {
             .unwrap_or(artifact.download_bytes);
         emit_progress(
             app,
-            OFFICE_PACK_ID,
+            pack_id,
             PackProgressPhase::Verifying,
             downloaded_total,
             Some(downloaded_total),
@@ -600,7 +711,7 @@ impl PackManager {
 
         emit_progress(
             app,
-            OFFICE_PACK_ID,
+            pack_id,
             PackProgressPhase::Extracting,
             downloaded_total,
             Some(downloaded_total),
@@ -609,9 +720,19 @@ impl PackManager {
 
         let part_extract = part_path.clone();
         let staging_extract = staging_dir.clone();
-        let expected_bin = artifact.binary_name.clone();
+        let expected_bin = if artifact.binary_name.trim().is_empty() {
+            platform_binary_name(pack.binary_base())
+        } else {
+            artifact.binary_name.clone()
+        };
+        let expected_pack_id = pack_id.to_owned();
         let extract_res = tauri::async_runtime::spawn_blocking(move || {
-            extract_and_verify_sidecar(&part_extract, &staging_extract, &expected_bin)
+            extract_and_verify_sidecar(
+                &part_extract,
+                &staging_extract,
+                &expected_bin,
+                &expected_pack_id,
+            )
         })
         .await
         .map_err(|e| format!("Extraction task failed: {e}"))?;
@@ -625,7 +746,7 @@ impl PackManager {
             }
         };
 
-        self.stop_office_sidecar_internal();
+        self.stop_sidecar_internal(pack);
 
         let final_version_dir = pack_root.join(&remote_entry.version);
         if final_version_dir.exists() {
@@ -635,7 +756,6 @@ impl PackManager {
         fs::rename(&staging_dir, &final_version_dir)
             .map_err(|e| format!("Failed activating extracted pack directory: {e}"))?;
 
-        // Clean any older version folders under packs/office-engine.
         if let Ok(entries) = fs::read_dir(&pack_root) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -654,55 +774,55 @@ impl PackManager {
             sha256: verified_sha,
             supported_extensions: non_empty_or(
                 handshake.supported_extensions,
-                non_empty_or(remote_entry.supported_extensions, default_office_exts()),
+                non_empty_or(remote_entry.supported_extensions, pack.default_exts()),
             ),
             capabilities: non_empty_or(
                 handshake.capabilities,
-                non_empty_or(remote_entry.capabilities, default_office_caps()),
+                non_empty_or(remote_entry.capabilities, pack.default_caps()),
             ),
         };
 
         self.update_and_persist_registry(|reg| {
-            reg.office_pack = Some(record);
-            reg.office_sideload_enabled = true;
+            *reg.sidecar_record_mut(pack) = Some(record);
+            reg.set_sideload_enabled(pack, true);
         })?;
 
         emit_progress(
             app,
-            OFFICE_PACK_ID,
+            pack_id,
             PackProgressPhase::Ready,
             downloaded_total,
             Some(downloaded_total),
             None,
         );
 
-        self.find_pack_status(OFFICE_PACK_ID)
-            .ok_or_else(|| "Installed Office pack status unavailable".to_owned())
+        self.find_pack_status(pack_id)
+            .ok_or_else(|| format!("Installed pack '{pack_id}' status unavailable"))
     }
 
     pub fn uninstall_pack(&self, pack_id: &str, app: &AppHandle) -> Result<PackStatusInfo, String> {
         if pack_id == TEXT_EDITOR_PACK_ID {
             return Err("Built-in text editor pack cannot be uninstalled; disable it instead.".to_owned());
         }
-        if pack_id != OFFICE_PACK_ID {
+        let Some(pack) = SidecarPack::from_pack_id(pack_id) else {
             return Err(format!("Pack '{pack_id}' is not installed."));
-        }
+        };
 
-        self.stop_office_sidecar_internal();
-        let pack_root = self.packs_dir.join(OFFICE_PACK_ID);
+        self.stop_sidecar_internal(pack);
+        let pack_root = self.packs_dir.join(pack.pack_id());
         if pack_root.exists() {
             fs::remove_dir_all(&pack_root)
                 .map_err(|e| format!("Failed removing installed pack files: {e}"))?;
         }
 
         self.update_and_persist_registry(|reg| {
-            reg.office_pack = None;
+            *reg.sidecar_record_mut(pack) = None;
         })?;
-        self.clear_office_error();
+        self.clear_sidecar_error(pack);
         self.emit_packs_changed(app);
 
-        self.find_pack_status(OFFICE_PACK_ID)
-            .ok_or_else(|| "Office pack status unavailable".to_owned())
+        self.find_pack_status(pack.pack_id())
+            .ok_or_else(|| format!("Pack '{pack_id}' status unavailable"))
     }
 
     pub fn set_pack_enabled(
@@ -711,62 +831,92 @@ impl PackManager {
         enabled: bool,
         app: &AppHandle,
     ) -> Result<PackStatusInfo, String> {
-        match pack_id {
-            TEXT_EDITOR_PACK_ID => {
-                self.update_and_persist_registry(|reg| {
-                    reg.text_editor_enabled = enabled;
-                })?;
-                self.emit_packs_changed(app);
-                self.find_pack_status(TEXT_EDITOR_PACK_ID)
-                    .ok_or_else(|| "Text editor pack status missing".to_owned())
-            }
-            OFFICE_PACK_ID => {
-                let has_managed = self
-                    .registry
-                    .read()
-                    .ok()
-                    .and_then(|r| r.office_pack.as_ref().map(|p| p.binary_path.is_file()))
-                    .unwrap_or(false);
-                let has_sideload = self.find_sideloaded_office_binary().is_some();
-
-                if !has_managed && !has_sideload {
-                    return Err("PACK_REQUIRED:office-engine".to_owned());
-                }
-
-                if !enabled {
-                    self.stop_office_sidecar_internal();
-                }
-
-                self.update_and_persist_registry(|reg| {
-                    if let Some(rec) = reg.office_pack.as_mut() {
-                        rec.enabled = enabled;
-                    }
-                    reg.office_sideload_enabled = enabled;
-                })?;
-                self.clear_office_error();
-                self.emit_packs_changed(app);
-                self.find_pack_status(OFFICE_PACK_ID)
-                    .ok_or_else(|| "Office pack status missing".to_owned())
-            }
-            _ => Err(format!("Pack '{pack_id}' cannot be toggled yet.")),
+        if pack_id == TEXT_EDITOR_PACK_ID {
+            self.update_and_persist_registry(|reg| {
+                reg.text_editor_enabled = enabled;
+            })?;
+            self.emit_packs_changed(app);
+            return self
+                .find_pack_status(TEXT_EDITOR_PACK_ID)
+                .ok_or_else(|| "Text editor pack status missing".to_owned());
         }
+
+        let Some(pack) = SidecarPack::from_pack_id(pack_id) else {
+            return Err(format!("Pack '{pack_id}' cannot be toggled yet."));
+        };
+
+        let has_managed = self
+            .registry
+            .read()
+            .ok()
+            .and_then(|r| r.sidecar_record(pack).map(|p| p.binary_path.is_file()))
+            .unwrap_or(false);
+        let has_sideload = self.find_sideloaded_binary(pack).is_some();
+
+        if !has_managed && !has_sideload {
+            return Err(pack.required_error().to_owned());
+        }
+
+        if !enabled {
+            self.stop_sidecar_internal(pack);
+        }
+
+        self.update_and_persist_registry(|reg| {
+            if let Some(rec) = reg.sidecar_record_mut(pack).as_mut() {
+                rec.enabled = enabled;
+            }
+            reg.set_sideload_enabled(pack, enabled);
+        })?;
+        self.clear_sidecar_error(pack);
+        self.emit_packs_changed(app);
+        self.find_pack_status(pack.pack_id())
+            .ok_or_else(|| format!("Pack '{pack_id}' status missing"))
     }
 
     pub fn stop_pack_runtime(&self, pack_id: &str, app: &AppHandle) -> Result<PackStatusInfo, String> {
-        if pack_id != OFFICE_PACK_ID {
+        let Some(pack) = SidecarPack::from_pack_id(pack_id) else {
             return self
                 .find_pack_status(pack_id)
                 .ok_or_else(|| format!("Unknown pack '{pack_id}'"));
-        }
-        self.stop_office_sidecar_internal();
+        };
+        self.stop_sidecar_internal(pack);
         self.emit_packs_changed(app);
-        self.find_pack_status(OFFICE_PACK_ID)
-            .ok_or_else(|| "Office pack status unavailable".to_owned())
+        self.find_pack_status(pack.pack_id())
+            .ok_or_else(|| format!("Pack '{pack_id}' status unavailable"))
     }
 
     /// Cleanly terminate any running pack sidecars (window close, tray Quit, Drop).
     pub fn shutdown_all(&self) {
-        self.stop_office_sidecar_internal();
+        self.stop_sidecar_internal(SidecarPack::Office);
+        self.stop_sidecar_internal(SidecarPack::Pdf);
+    }
+
+    /// Pre-flight check before entering PDF Studio Edit Mode.
+    pub fn ensure_pdf_ready(&self) -> Result<(), String> {
+        match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { .. } => Ok(()),
+        }
+    }
+
+    /// Apply PDF page operations and annotations via the isolated `pinpane-pack-pdf` sidecar.
+    pub fn pdf_apply_edits(
+        &self,
+        plan: PdfEditPlan,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfApplyResult, String> {
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
+        };
+        self.call_sidecar_rpc(
+            SidecarPack::Pdf,
+            &sidecar_bin,
+            PackMethod::PdfApplyEdits { plan },
+            app,
+        )
     }
 
     /// Clear Core's converted Office PDF cache directory without loading `engine-office`.
@@ -807,10 +957,10 @@ impl PackManager {
             return Err(format!("Not an Office format: {format:?}"));
         }
 
-        let sidecar_bin = match self.resolve_office_execution() {
-            OfficeResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
-            OfficeResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
-            OfficeResolution::Ready { binary_path } => binary_path,
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
+            SidecarResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
+            SidecarResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
         };
 
         if format.is_ooxml_archive() {
@@ -895,10 +1045,10 @@ impl PackManager {
         path: &Path,
         app: Option<&AppHandle>,
     ) -> Result<String, String> {
-        let sidecar_bin = match self.resolve_office_execution() {
-            OfficeResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
-            OfficeResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
-            OfficeResolution::Ready { binary_path } => binary_path,
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
+            SidecarResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
+            SidecarResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
         };
         let res: OfficeExtractTextResult = self.call_office_rpc(
             &sidecar_bin,
@@ -916,12 +1066,22 @@ impl PackManager {
         method: PackMethod,
         app: Option<&AppHandle>,
     ) -> Result<T, String> {
+        self.call_sidecar_rpc(SidecarPack::Office, bin_path, method, app)
+    }
+
+    fn call_sidecar_rpc<T: serde::de::DeserializeOwned>(
+        &self,
+        pack: SidecarPack,
+        bin_path: &Path,
+        method: PackMethod,
+        app: Option<&AppHandle>,
+    ) -> Result<T, String> {
         let mut spawned_now = false;
         let result = {
             let mut guard = self
-                .office_runtime
+                .sidecar_runtime(pack)
                 .lock()
-                .map_err(|_| "Office sidecar lock poisoned".to_owned())?;
+                .map_err(|_| format!("{} sidecar lock poisoned", pack.pack_id()))?;
 
             let needs_spawn = match guard.as_mut() {
                 Some(rt) => matches!(rt.child.try_wait(), Ok(Some(_))),
@@ -934,7 +1094,7 @@ impl PackManager {
 
             let rt = guard
                 .as_mut()
-                .ok_or_else(|| "Office sidecar unavailable".to_owned())?;
+                .ok_or_else(|| format!("{} sidecar unavailable", pack.pack_id()))?;
             let call_res = rt.call(method);
             if call_res.is_err() {
                 rt.shutdown_best_effort();
@@ -960,29 +1120,33 @@ impl PackManager {
         if self.watchdog_active.swap(true, Ordering::SeqCst) {
             return;
         }
-        let runtime_arc = Arc::clone(&self.office_runtime);
+        let office_arc = Arc::clone(&self.office_runtime);
+        let pdf_arc = Arc::clone(&self.pdf_runtime);
         let active_flag = Arc::clone(&self.watchdog_active);
 
         std::thread::spawn(move || {
+            let runtimes = [office_arc, pdf_arc];
             loop {
                 std::thread::sleep(WATCHDOG_POLL_INTERVAL);
                 let mut did_shutdown = false;
-                let mut should_exit = false;
+                let mut any_alive = false;
 
-                if let Ok(mut guard) = runtime_arc.try_lock() {
-                    if let Some(rt) = guard.as_mut() {
-                        if let Ok(Some(_)) = rt.child.try_wait() {
-                            *guard = None;
-                            did_shutdown = true;
-                            should_exit = true;
-                        } else if rt.last_used_at.elapsed() >= SIDECAR_IDLE_TIMEOUT {
-                            rt.shutdown_best_effort();
-                            *guard = None;
-                            did_shutdown = true;
-                            should_exit = true;
+                for runtime_arc in &runtimes {
+                    if let Ok(mut guard) = runtime_arc.try_lock() {
+                        if let Some(rt) = guard.as_mut() {
+                            if let Ok(Some(_)) = rt.child.try_wait() {
+                                *guard = None;
+                                did_shutdown = true;
+                            } else if rt.last_used_at.elapsed() >= SIDECAR_IDLE_TIMEOUT {
+                                rt.shutdown_best_effort();
+                                *guard = None;
+                                did_shutdown = true;
+                            } else {
+                                any_alive = true;
+                            }
                         }
                     } else {
-                        should_exit = true;
+                        any_alive = true;
                     }
                 }
 
@@ -993,13 +1157,11 @@ impl PackManager {
                         let _ = app.emit("app://packs-changed", packs);
                     }
                 }
-                if should_exit {
+                if !any_alive {
                     active_flag.store(false, Ordering::SeqCst);
-                    // Re-check once in case a concurrent spawn set runtime right before clearing flag.
-                    let rearmed = runtime_arc
-                        .try_lock()
-                        .map(|g| g.is_some())
-                        .unwrap_or(false);
+                    let rearmed = runtimes.iter().any(|r| {
+                        r.try_lock().map(|g| g.is_some()).unwrap_or(true)
+                    });
                     if rearmed && !active_flag.swap(true, Ordering::SeqCst) {
                         continue;
                     }
@@ -1009,54 +1171,76 @@ impl PackManager {
         });
     }
 
-    fn stop_office_sidecar_internal(&self) {
-        if let Ok(mut guard) = self.office_runtime.lock()
+    fn sidecar_runtime(&self, pack: SidecarPack) -> &Arc<Mutex<Option<SidecarRuntime>>> {
+        match pack {
+            SidecarPack::Office => &self.office_runtime,
+            SidecarPack::Pdf => &self.pdf_runtime,
+        }
+    }
+
+    fn sidecar_downloading_flag(&self, pack: SidecarPack) -> &AtomicBool {
+        match pack {
+            SidecarPack::Office => &self.office_downloading,
+            SidecarPack::Pdf => &self.pdf_downloading,
+        }
+    }
+
+    fn sidecar_error_lock(&self, pack: SidecarPack) -> &RwLock<Option<String>> {
+        match pack {
+            SidecarPack::Office => &self.office_last_error,
+            SidecarPack::Pdf => &self.pdf_last_error,
+        }
+    }
+
+    fn stop_sidecar_internal(&self, pack: SidecarPack) {
+        if let Ok(mut guard) = self.sidecar_runtime(pack).lock()
             && let Some(mut rt) = guard.take()
         {
             rt.shutdown_best_effort();
         }
     }
 
-    fn resolve_office_execution(&self) -> OfficeResolution {
+    fn resolve_sidecar_execution(&self, pack: SidecarPack) -> SidecarResolution {
         let reg = self
             .registry
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        if let Some(rec) = reg.office_pack
+        if let Some(rec) = reg.sidecar_record(pack)
             && rec.binary_path.is_file()
         {
             if rec.enabled {
-                return OfficeResolution::Ready {
-                    binary_path: rec.binary_path,
+                return SidecarResolution::Ready {
+                    binary_path: rec.binary_path.clone(),
                 };
             }
-            return OfficeResolution::Disabled;
+            return SidecarResolution::Disabled;
         }
 
-        if let Some((path, _)) = self.find_sideloaded_office_binary() {
-            if reg.office_sideload_enabled {
-                return OfficeResolution::Ready { binary_path: path };
+        if let Some((path, _)) = self.find_sideloaded_binary(pack) {
+            if reg.sideload_enabled(pack) {
+                return SidecarResolution::Ready { binary_path: path };
             }
-            return OfficeResolution::Disabled;
+            return SidecarResolution::Disabled;
         }
 
-        OfficeResolution::Missing
+        SidecarResolution::Missing
     }
 
     #[must_use]
-    fn find_sideloaded_office_binary(&self) -> Option<(PathBuf, u64)> {
-        let bin_name = platform_binary_name(OFFICE_BINARY_BASE);
+    fn find_sideloaded_binary(&self, pack: SidecarPack) -> Option<(PathBuf, u64)> {
+        let bin_name = platform_binary_name(pack.binary_base());
+        let pack_id = pack.pack_id();
         let mut candidates = Vec::new();
         if let Some(env_dir) = std::env::var_os("PINPANE_PACKS_DIR") {
             let base = PathBuf::from(env_dir);
-            candidates.push(base.join(OFFICE_PACK_ID).join(&bin_name));
+            candidates.push(base.join(pack_id).join(&bin_name));
             candidates.push(base.join(&bin_name));
         }
         if let Some(exe_dir) = &self.exe_dir {
             let base = exe_dir.join("packs");
-            candidates.push(base.join(OFFICE_PACK_ID).join(&bin_name));
+            candidates.push(base.join(pack_id).join(&bin_name));
             candidates.push(base.join(&bin_name));
         }
         for path in candidates {
@@ -1077,12 +1261,12 @@ impl PackManager {
         let _ = app.emit("app://packs-changed", self.list_packs());
     }
 
-    fn clear_office_error(&self) {
-        self.set_office_error(None);
+    fn clear_sidecar_error(&self, pack: SidecarPack) {
+        self.set_sidecar_error(pack, None);
     }
 
-    fn set_office_error(&self, err: Option<String>) {
-        if let Ok(mut guard) = self.office_last_error.write() {
+    fn set_sidecar_error(&self, pack: SidecarPack, err: Option<String>) {
+        if let Ok(mut guard) = self.sidecar_error_lock(pack).write() {
             *guard = err;
         }
     }
@@ -1136,6 +1320,17 @@ fn default_office_exts() -> Vec<String> {
 
 fn default_office_caps() -> Vec<String> {
     ["inspect", "convertToPdf", "extractText"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn default_pdf_exts() -> Vec<String> {
+    vec!["pdf".to_owned()]
+}
+
+fn default_pdf_caps() -> Vec<String> {
+    ["annotate", "pageOps", "merge", "save"]
         .into_iter()
         .map(str::to_owned)
         .collect()
@@ -1232,6 +1427,7 @@ async fn fetch_manifest_with_fallback(
 }
 
 async fn download_pack_zip_to_part(
+    pack_id: &str,
     url: &str,
     part_path: &Path,
     expected_bytes: u64,
@@ -1291,7 +1487,7 @@ async fn download_pack_zip_to_part(
             last_emitted = downloaded;
             emit_progress(
                 app,
-                OFFICE_PACK_ID,
+                pack_id,
                 PackProgressPhase::Downloading,
                 downloaded,
                 total_bytes,
@@ -1304,7 +1500,7 @@ async fn download_pack_zip_to_part(
         .map_err(|e| format!("Failed flushing downloaded pack file: {e}"))?;
     emit_progress(
         app,
-        OFFICE_PACK_ID,
+        pack_id,
         PackProgressPhase::Downloading,
         downloaded,
         total_bytes,
@@ -1317,6 +1513,7 @@ fn extract_and_verify_sidecar(
     zip_path: &Path,
     staging_dir: &Path,
     expected_bin_name: &str,
+    expected_pack_id: &str,
 ) -> Result<(PathBuf, u64, PackHandshake), String> {
     fs::create_dir_all(staging_dir)
         .map_err(|e| format!("Failed creating pack staging directory: {e}"))?;
@@ -1387,7 +1584,7 @@ fn extract_and_verify_sidecar(
             .map_err(|e| format!("Failed marking pack binary executable: {e}"))?;
     }
 
-    let handshake = run_healthcheck(&bin_abs)?;
+    let handshake = run_healthcheck(&bin_abs, expected_pack_id)?;
     Ok((bin_rel, total_unpacked, handshake))
 }
 
@@ -1420,7 +1617,7 @@ fn locate_binary_rel(staging_dir: &Path, expected_name: &str) -> Result<PathBuf,
     ))
 }
 
-fn run_healthcheck(bin_path: &Path) -> Result<PackHandshake, String> {
+fn run_healthcheck(bin_path: &Path, expected_pack_id: &str) -> Result<PackHandshake, String> {
     let mut cmd = Command::new(bin_path);
     cmd.arg("--healthcheck")
         .stdin(Stdio::null())
@@ -1443,9 +1640,9 @@ fn run_healthcheck(bin_path: &Path) -> Result<PackHandshake, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let handshake: PackHandshake = serde_json::from_str(stdout.trim())
         .map_err(|e| format!("Invalid pack healthcheck JSON: {e}"))?;
-    if handshake.pack_id != OFFICE_PACK_ID {
+    if handshake.pack_id != expected_pack_id {
         return Err(format!(
-            "Unexpected pack ID from healthcheck: {}",
+            "Unexpected pack ID from healthcheck: {} (expected {expected_pack_id})",
             handshake.pack_id
         ));
     }
@@ -1533,6 +1730,7 @@ mod tests {
             &zip_path,
             &root.join("staging"),
             &platform_binary_name(OFFICE_BINARY_BASE),
+            OFFICE_PACK_ID,
         );
         assert!(res.is_err());
         fs::remove_dir_all(&root)?;
@@ -1552,8 +1750,44 @@ mod tests {
             writer.finish()?;
         }
 
-        let res = extract_and_verify_sidecar(&zip_path, &root.join("staging"), "pinpane-pack-office");
+        let res = extract_and_verify_sidecar(
+            &zip_path,
+            &root.join("staging"),
+            "pinpane-pack-office",
+            OFFICE_PACK_ID,
+        );
         assert!(res.is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_studio_pack_is_sidecar_and_enforces_required_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("pdf_req")?;
+        let cfg_dir = root.join("cfg");
+        fs::create_dir_all(&cfg_dir)?;
+        fs::write(
+            cfg_dir.join(REGISTRY_FILENAME),
+            r#"{"textEditorEnabled":true,"officeSideloadEnabled":true,"officePack":null}"#,
+        )?;
+        let mgr = PackManager::initialize(
+            "0.4.0".to_owned(),
+            cfg_dir,
+            root.join("data"),
+            root.join("cache"),
+        );
+        let packs = mgr.list_packs();
+        let pdf = packs
+            .iter()
+            .find(|p| p.id == PDF_STUDIO_PACK_ID)
+            .ok_or("pdf-studio pack missing")?;
+        assert_eq!(pdf.kind, PackKind::SidecarBinary);
+        assert_eq!(pdf.state, PackRuntimeState::NotInstalled);
+        assert_eq!(
+            mgr.ensure_pdf_ready().err().as_deref(),
+            Some("PACK_REQUIRED:pdf-studio")
+        );
         fs::remove_dir_all(&root)?;
         Ok(())
     }

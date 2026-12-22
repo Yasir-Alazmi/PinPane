@@ -81,7 +81,18 @@
     | 'quote'
     | 'link'
     | 'eye'
-    | 'packs';
+    | 'packs'
+    | 'splitPane'
+    | 'swap'
+    | 'highlighter'
+    | 'typeText'
+    | 'stickyNote'
+    | 'square'
+    | 'pen'
+    | 'eraser'
+    | 'merge'
+    | 'arrowUp'
+    | 'arrowDown';
 
   interface Props {
     name: IconName;
@@ -360,5 +371,42 @@
     <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
     <path d="m3.3 7 8.7 5 8.7-5" />
     <path d="M12 22V12" />
+  {:else if name === 'splitPane'}
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M12 4v16" />
+    <path d="M7 9h2M15 9h2M7 13h2M15 13h2" />
+  {:else if name === 'swap'}
+    <path d="M7 16l-4-4 4-4" />
+    <path d="M3 12h13" />
+    <path d="M17 8l4 4-4 4" />
+    <path d="M21 12H8" />
+  {:else if name === 'highlighter'}
+    <path d="m9 11-6 6v3h9l3-3" />
+    <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+  {:else if name === 'typeText'}
+    <polyline points="4 7 4 4 20 4 20 7" />
+    <line x1="9" y1="20" x2="15" y2="20" />
+    <line x1="12" y1="4" x2="12" y2="20" />
+  {:else if name === 'stickyNote'}
+    <path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z" />
+    <path d="M15 3v4a2 2 0 0 0 2 2h4" />
+  {:else if name === 'square'}
+    <rect x="4" y="4" width="16" height="16" rx="2" />
+  {:else if name === 'pen'}
+    <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+  {:else if name === 'eraser'}
+    <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+    <path d="M22 21H7" />
+    <path d="m5 11 9 9" />
+  {:else if name === 'merge'}
+    <path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3" />
+    <path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3" />
+    <path d="M12 7v10M9 12h6" />
+  {:else if name === 'arrowUp'}
+    <path d="M12 19V5" />
+    <path d="m5 12 7-7 7 7" />
+  {:else if name === 'arrowDown'}
+    <path d="M12 5v14" />
+    <path d="m19 12-7 7-7-7" />
   {/if}
 </svg>

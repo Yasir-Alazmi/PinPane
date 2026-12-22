@@ -54,11 +54,16 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
   *(Optional **Direct Save** mode is available in Settings.)*
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
 
+### Split-Screen Dual-Document View (`Ctrl+\`)
+- **Side-by-Side Workspace:** Open any two documents together in the same PinPane window (e.g., PDF + PDF, PDF + Markdown, CSV + JSON, or Image + PDF) from the Titlebar toggle, `Ctrl+\`, or tab right-click (**Open in Split View**).
+- **Smooth RTL-Aware Resizing:** Drag the splitter (`25%–75%`), double-click to reset `50/50`, swap panes in one click, or drag & drop files straight into the active pane — with `0 B` extra overhead in single-document mode.
+
 ### Modular Pack System (`Core vs On-Demand Engine Packs`)
 PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
-- **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office engine weight in the Core binary.
+- **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office or PDF-mutation weight in the Core binary.
 - **In-App Packs Manager (`Settings → Packs`):** Browse available packs, toggle built-in lazy packs (`text-editor`), install/update/uninstall optional engine packs in one click, inspect live running PIDs, or stop a running sidecar immediately.
 - **Isolated `office-engine` Sidecar (`pinpane-pack-office`):** Downloaded on demand from GitHub Releases with strict SHA-256 verification and zip-slip/symlink rejection, launched out-of-process over JSON-RPC with a cache-first fast path, and automatically shut down after **15 seconds of idle** to return memory to the OS.
+- **Isolated `pdf-studio` Sidecar (`pinpane-pack-pdf`):** Opt-in PDF annotation & page-editing pack (`Highlight`, Arabic/RTL & English `FreeText`, `Sticky Note`, `Rect`, `Ink`, Undo/Redo, plus `Rotate`, `Delete`, `Reorder`, and `Merge PDF`) with atomic `.bak`-guarded saves and 15-second idle auto-shutdown.
 
 ### Native Bilingual AR/RTL + EN/LTR & Security-First Engineering
 - **1-Click Language & Direction Switch:** Full native Arabic (`RTL`) and English (`LTR`) interface (`AR · RTL` ↔ `EN · LTR`), Auto-RTL spreadsheets, and RTL/LTR Markdown controls.

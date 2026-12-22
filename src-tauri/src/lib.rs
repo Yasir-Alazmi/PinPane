@@ -2,6 +2,7 @@ mod commands;
 mod edit_commands;
 mod pack_commands;
 mod packs;
+mod pdf_edit_commands;
 mod protocol;
 mod settings;
 mod state;
@@ -136,6 +137,8 @@ pub fn run() {
             text_edit_commands::save_text_document_as,
             text_edit_commands::reload_text_document,
             text_edit_commands::check_edit_file_status,
+            pdf_edit_commands::save_pdf_edits,
+            pdf_edit_commands::save_pdf_edits_as,
         ]);
 
     match builder.build(tauri::generate_context!()) {

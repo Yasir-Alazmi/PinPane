@@ -1,9 +1,22 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { tick, untrack, type Component } from 'svelte';
   import { buildFrameUrl } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import type { TabEditEntry } from '../stores/editState.svelte';
-  import type { OpenTab, PaperCareMode, PdfViewMode, PdfZoomMode } from '../types';
+  import type {
+    PdfPageSlot,
+    PdfStudioAnnotation,
+    PdfStudioBridgeState,
+  } from '../pdf/renderTextStamp';
+  import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
+  import type {
+    DocumentMeta,
+    EditSaveMode,
+    EditSessionMeta,
+    OpenTab,
+    PaperCareMode,
+    PdfViewMode,
+    PdfZoomMode,
+  } from '../types';
   import EditContextBar from './EditContextBar.svelte';
   import EditModeToggle from './EditModeToggle.svelte';
   import Icon from './Icon.svelte';
@@ -18,6 +31,7 @@
     jumpTarget: { page: number; seq: number } | null;
     editState?: TabEditEntry;
     editBusy?: boolean;
+    editSaveMode?: EditSaveMode;
     onPageChange: (pageIndex: number) => void;
     onViewStateChange: (patch: {
       viewMode?: PdfViewMode;
@@ -31,6 +45,8 @@
     onTypingFocusChange?: (focused: boolean) => void;
     onLiveZoomChange?: (zoomPercent: number) => void;
     onScrollChange?: (scrollTop: number) => void;
+    onTabMetaUpdated?: (meta: DocumentMeta, session?: EditSessionMeta | null) => void;
+    onShowToast?: (message: string, tone?: 'error' | 'info') => void;
     onEnterEdit?: () => void;
     onRequestExitEdit?: () => void;
     onDiscardAndExitEdit?: () => void;
@@ -47,12 +63,15 @@
     jumpTarget,
     editState,
     editBusy = false,
+    editSaveMode = 'safeCopyPrompt',
     onPageChange,
     onViewStateChange,
     onOpenSearch,
     onTypingFocusChange,
     onLiveZoomChange,
     onScrollChange,
+    onTabMetaUpdated,
+    onShowToast,
     onEnterEdit,
     onRequestExitEdit,
     onDiscardAndExitEdit,
@@ -98,11 +117,65 @@
   let suppressObserverUntil = 0;
   let lastJumpSeq = -1;
 
-  let totalPages = $derived(Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1));
-  let pageIndices = $derived(Array.from({ length: totalPages }, (_, i) => i));
+  let PdfStudioComp = $state<Component<any> | null>(null);
+  let studioBridge = $state<PdfStudioBridgeState | null>(null);
+
+  let isPdfFormat = $derived(tab.meta.format === 'pdf');
+  let isEditingPdf = $derived(Boolean(editState?.editMode) && isPdfFormat);
+
+  $effect(() => {
+    if (isEditingPdf) {
+      if (!PdfStudioComp) {
+        void import('./editors/PdfStudioOverlay.svelte').then((m) => {
+          PdfStudioComp = m.default;
+        });
+      }
+    } else {
+      studioBridge = null;
+    }
+  });
+
+  let rawTotalPages = $derived(Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1));
+  let activePageSlots = $derived<PdfPageSlot[]>(
+    isEditingPdf && studioBridge && studioBridge.pageSlots.length > 0
+      ? studioBridge.pageSlots
+      : Array.from({ length: rawTotalPages }, (_, i) => ({
+          key: `raw-${i}`,
+          origPageIndex: i,
+          extraRotDeg: 0,
+        })),
+  );
+  let totalPages = $derived(activePageSlots.length);
   let matchedSet = $derived(new Set(matchedPages));
   let isNarrowViewport = $derived(rootWidth < 640);
-  let panReady = $derived(handPanMode || spaceHeld);
+  let panReady = $derived(
+    (handPanMode || spaceHeld) && !(isEditingPdf && studioBridge && studioBridge.activeTool !== 'select'),
+  );
+
+  function pageAnnotationsFor(origPageIndex: number): PdfStudioAnnotation[] {
+    if (!studioBridge) return [];
+    const list = studioBridge.annotations.filter((a) => a.origPageIndex === origPageIndex);
+    if (studioBridge.draftAnnotation && studioBridge.draftAnnotation.origPageIndex === origPageIndex) {
+      return [...list, studioBridge.draftAnnotation];
+    }
+    return list;
+  }
+
+  function normalizedCoords(e: PointerEvent): { nx: number; ny: number } | null {
+    const target = e.currentTarget as HTMLElement | null;
+    if (!target) return null;
+    const rect = target.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      nx: (e.clientX - rect.left) / rect.width,
+      ny: (e.clientY - rect.top) / rect.height,
+    };
+  }
+
+  function inkPointsToAttr(points: Array<{ x: number; y: number }> | undefined): string {
+    if (!points || points.length === 0) return '';
+    return points.map((p) => `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`).join(' ');
+  }
 
   $effect(() => {
     const tabId = tab.meta.id;
@@ -155,7 +228,7 @@
     return () => ro.disconnect();
   });
 
-  function getEffectiveDims(pageIndex: number): { widthPt: number; heightPt: number } {
+  function getEffectiveDims(pageIndex: number, extraRotDeg = 0): { widthPt: number; heightPt: number } {
     const dims = tab.meta.pageDimensions;
     const found =
       dims && dims.length > 0
@@ -163,18 +236,19 @@
         : null;
     const rawW = found && found.widthPt > 0 ? found.widthPt : 595;
     const rawH = found && found.heightPt > 0 ? found.heightPt : 842;
-    const rotatedQuarterTurns = ((tab.rotationDeg % 180) + 180) % 180 !== 0;
+    const totalRot = tab.rotationDeg + extraRotDeg;
+    const rotatedQuarterTurns = ((totalRot % 180) + 180) % 180 !== 0;
     return rotatedQuarterTurns
       ? { widthPt: rawH, heightPt: rawW }
       : { widthPt: rawW, heightPt: rawH };
   }
 
-  function computeDisplayWidthPx(pageIndex: number): number {
+  function computeDisplayWidthPx(pageIndex: number, extraRotDeg = 0): number {
     const hPad = rootWidth < 520 ? 20 : 48;
     const vPad = rootWidth < 520 ? 20 : 40;
     const availW = Math.max(200, viewportWidth - hPad);
     const availH = Math.max(200, viewportHeight - vPad);
-    const { widthPt, heightPt } = getEffectiveDims(pageIndex);
+    const { widthPt, heightPt } = getEffectiveDims(pageIndex, extraRotDeg);
     const aspect = widthPt / Math.max(1, heightPt);
 
     if (tab.zoomMode === 'fitWidth') {
@@ -898,11 +972,243 @@
       {editState}
       {strings}
       {isRtl}
+      hasEditor={isPdfFormat}
+      onUndo={() => getTabEditorController(tab.meta.id)?.undo()}
+      onRedo={() => getTabEditorController(tab.meta.id)?.redo()}
+      onSave={() => void getTabEditorController(tab.meta.id)?.save({ exitAfter: false })}
+      onSaveAs={() => void getTabEditorController(tab.meta.id)?.saveAs()}
+      onSaveAndExit={() =>
+        void getTabEditorController(tab.meta.id)?.save({ exitAfter: true, forcePrompt: false })}
       onExitEdit={() => onRequestExitEdit?.()}
       onDiscardAndExit={() => onDiscardAndExitEdit?.()}
       onKeepEditing={() => onKeepEditing?.()}
     />
   {/if}
+
+  {#if isEditingPdf && PdfStudioComp}
+    {#key tab.meta.id}
+      <PdfStudioComp
+        {tab}
+        currentSlotIndex={tab.currentPage}
+        {strings}
+        {isRtl}
+        {editSaveMode}
+        onStudioStateChange={(next: PdfStudioBridgeState | null) => {
+          studioBridge = next;
+        }}
+        onCurrentSlotChange={(slotIdx: number) => {
+          onPageChange(slotIdx);
+        }}
+        {onTabMetaUpdated}
+        onBumpGeneration={() => onViewStateChange({ bumpGeneration: true })}
+        {onShowToast}
+        onExitComplete={() => onDiscardAndExitEdit?.()}
+      />
+    {/key}
+  {/if}
+
+  {#snippet renderPageStudioOverlay(origPageIndex: number)}
+    {#if isEditingPdf && studioBridge}
+      {@const anns = pageAnnotationsFor(origPageIndex)}
+      {@const interactiveDraw = studioBridge.activeTool !== 'select'}
+      {@const pendingText =
+        studioBridge.pendingTextInput && studioBridge.pendingTextInput.origPageIndex === origPageIndex
+          ? studioBridge.pendingTextInput
+          : null}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        data-pdf-studio-overlay={origPageIndex}
+        onpointerdown={(e) => {
+          if (e.button !== 0) return;
+          const targetEl = e.target as Element | null;
+          if (targetEl?.closest('[data-pdf-ann-interactive]')) return;
+          const coords = normalizedCoords(e);
+          if (!coords) return;
+          if (interactiveDraw) {
+            e.stopPropagation();
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          }
+          studioBridge?.onPagePointerDown(origPageIndex, coords.nx, coords.ny, e);
+        }}
+        onpointermove={(e) => {
+          const coords = normalizedCoords(e);
+          if (!coords) return;
+          studioBridge?.onPagePointerMove(origPageIndex, coords.nx, coords.ny, e);
+        }}
+        onpointerup={(e) => {
+          const coords = normalizedCoords(e);
+          if (!coords) return;
+          if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+            (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+          }
+          studioBridge?.onPagePointerUp(origPageIndex, coords.nx, coords.ny, e);
+        }}
+        class="absolute inset-0 z-10 select-none"
+        style={`cursor: ${
+          studioBridge.activeTool === 'select'
+            ? 'default'
+            : studioBridge.activeTool === 'eraser'
+              ? 'not-allowed'
+              : studioBridge.activeTool === 'freeText'
+                ? 'text'
+                : 'crosshair'
+        }; touch-action: ${interactiveDraw ? 'none' : 'auto'};`}
+      >
+        <svg
+          viewBox="0 0 1000 1000"
+          preserveAspectRatio="none"
+          class="w-full h-full block overflow-visible pointer-events-none"
+        >
+          {#each anns as ann (ann.id)}
+            {@const isSelected = studioBridge.selectedAnnId === ann.id}
+            {#if ann.kind === 'highlight' && ann.rect}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <rect
+                data-pdf-ann-interactive
+                x={ann.rect[0] * 1000}
+                y={ann.rect[1] * 1000}
+                width={ann.rect[2] * 1000}
+                height={ann.rect[3] * 1000}
+                fill={ann.color}
+                fill-opacity={ann.opacity}
+                stroke={isSelected ? 'var(--pin-accent)' : 'none'}
+                stroke-width={isSelected ? 4 : 0}
+                class="pointer-events-auto cursor-pointer"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  studioBridge?.onSelectAnnotation(ann.id);
+                }}
+              />
+            {:else if ann.kind === 'rect' && ann.rect}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <rect
+                data-pdf-ann-interactive
+                x={ann.rect[0] * 1000}
+                y={ann.rect[1] * 1000}
+                width={ann.rect[2] * 1000}
+                height={ann.rect[3] * 1000}
+                fill="none"
+                stroke={ann.color}
+                stroke-width={Math.max(2, ann.strokeWidth * 2)}
+                stroke-dasharray={isSelected ? '8 4' : undefined}
+                class="pointer-events-auto cursor-pointer"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  studioBridge?.onSelectAnnotation(ann.id);
+                }}
+              />
+            {:else if ann.kind === 'ink' && ann.points && ann.points.length > 1}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <polyline
+                data-pdf-ann-interactive
+                points={inkPointsToAttr(ann.points)}
+                fill="none"
+                stroke={ann.color}
+                stroke-width={Math.max(2, ann.strokeWidth * 2)}
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="pointer-events-auto cursor-pointer"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  studioBridge?.onSelectAnnotation(ann.id);
+                }}
+              />
+            {/if}
+          {/each}
+        </svg>
+
+        <!-- HTML overlays for FreeText stamps & Sticky Notes -->
+        {#each anns as ann (ann.id)}
+          {@const isSelected = studioBridge.selectedAnnId === ann.id}
+          {#if ann.kind === 'freeText' && ann.rect}
+            <button
+              type="button"
+              data-pdf-ann-interactive
+              onclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onSelectAnnotation(ann.id);
+              }}
+              dir="auto"
+              class="absolute text-start px-1.5 py-0.5 rounded cursor-pointer font-semibold leading-snug whitespace-pre-wrap"
+              style={`left: ${(ann.rect[0] * 100).toFixed(2)}%; top: ${(ann.rect[1] * 100).toFixed(2)}%; max-width: ${Math.max(20, ann.rect[2] * 100).toFixed(1)}%; color: ${ann.color}; font-size: ${ann.fontSize ?? 16}px; ${
+                isSelected ? 'outline: 1.5px dashed var(--pin-accent); background-color: rgb(255 255 255 / 0.72);' : ''
+              }`}
+            >
+              {ann.text}
+            </button>
+          {:else if ann.kind === 'note' && ann.rect}
+            <button
+              type="button"
+              data-pdf-ann-interactive
+              title={ann.text ?? ''}
+              onclick={(e) => {
+                e.stopPropagation();
+                studioBridge?.onSelectAnnotation(ann.id);
+              }}
+              class="absolute px-1.5 py-1 rounded-md border shadow-sm flex items-center gap-1 text-[11px] max-w-[180px] cursor-pointer"
+              style={`left: ${(ann.rect[0] * 100).toFixed(2)}%; top: ${(ann.rect[1] * 100).toFixed(2)}%; background-color: var(--pin-amber-soft); border-color: ${ann.color}; color: var(--pin-text); ${
+                isSelected ? 'outline: 2px solid var(--pin-accent);' : ''
+              }`}
+            >
+              <Icon name="stickyNote" size={12} />
+              <span class="truncate" dir="auto">{ann.text}</span>
+            </button>
+          {/if}
+        {/each}
+
+        <!-- Inline FreeText / Sticky Note Input Popover -->
+        {#if pendingText}
+          <div
+            data-pdf-ann-interactive
+            dir={isRtl ? 'rtl' : 'ltr'}
+            class="absolute z-20 p-2 rounded-lg border flex flex-col gap-1.5 w-56 pin-popover"
+            style={`left: ${Math.min(62, Math.max(2, pendingText.x * 100)).toFixed(1)}%; top: ${Math.min(78, Math.max(2, pendingText.y * 100)).toFixed(1)}%;`}
+          >
+            <textarea
+              rows="2"
+              dir="auto"
+              value={pendingText.text}
+              oninput={(e) => studioBridge?.onUpdatePendingText((e.currentTarget as HTMLTextAreaElement).value)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  studioBridge?.onCommitPendingText();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  studioBridge?.onCancelPendingText();
+                }
+              }}
+              placeholder={pendingText.kind === 'freeText'
+                ? strings.pdfFreeTextPlaceholder
+                : strings.pdfNotePlaceholder}
+              class="w-full px-2 py-1 rounded border text-xs resize-none outline-none"
+              style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
+            ></textarea>
+            <div class="flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onclick={() => studioBridge?.onCancelPendingText()}
+                class="h-6 px-2 text-[11px] pin-btn-ghost"
+              >
+                {strings.cancel}
+              </button>
+              <button
+                type="button"
+                onclick={() => studioBridge?.onCommitPendingText()}
+                class="h-6 px-2.5 rounded text-[11px] font-semibold cursor-pointer"
+                style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+              >
+                {strings.pdfApplyTextBtn}
+              </button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  {/snippet}
 
   <!-- Body: Collapsible Thumbnail Sidebar + Document Canvas -->
   <div class="flex-1 min-h-0 flex relative overflow-hidden">
@@ -941,12 +1247,18 @@
           class="flex-1 overflow-y-auto p-2 flex flex-col gap-2.5"
           style="overscroll-behavior: contain;"
         >
-          {#each pageIndices as idx (idx)}
-            {@const dims = getEffectiveDims(idx)}
+          {#each activePageSlots as slot, idx (slot.key)}
+            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg)}
             {@const isCurrent = tab.currentPage === idx}
-            {@const isMatch = matchedSet.has(idx)}
-            {@const isActiveMatch = activeMatchPage === idx}
-            {@const thumbUrl = buildFrameUrl(tab.meta.id, idx, 220, tab.generation, tab.rotationDeg)}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
+            {@const thumbUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              220,
+              tab.generation,
+              (tab.rotationDeg + slot.extraRotDeg) % 360,
+            )}
             <button
               use:registerThumb={idx}
               data-thumb-index={idx}
@@ -1025,14 +1337,20 @@
     >
       {#if tab.viewMode === 'continuous'}
         <div class="w-full min-h-full flex flex-col items-center gap-3.5 sm:gap-4 pb-6">
-          {#each pageIndices as idx (idx)}
-            {@const dims = getEffectiveDims(idx)}
-            {@const displayW = computeDisplayWidthPx(idx)}
+          {#each activePageSlots as slot, idx (slot.key)}
+            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg)}
+            {@const displayW = computeDisplayWidthPx(slot.origPageIndex, slot.extraRotDeg)}
             {@const fetchW = computeFetchWidthPx(displayW)}
-            {@const frameUrl = buildFrameUrl(tab.meta.id, idx, fetchW, tab.generation, tab.rotationDeg)}
+            {@const frameUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              fetchW,
+              tab.generation,
+              (tab.rotationDeg + slot.extraRotDeg) % 360,
+            )}
             {@const mounted = isPageMounted(idx)}
-            {@const isMatch = matchedSet.has(idx)}
-            {@const isActiveMatch = activeMatchPage === idx}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
             {@const errMsg = failedUrls[frameUrl]}
 
             <div
@@ -1097,6 +1415,7 @@
                     onload={() => markLoaded(frameUrl)}
                     onerror={() => markFailed(frameUrl)}
                   />
+                  {@render renderPageStudioOverlay(slot.origPageIndex)}
                 {:else}
                   <div
                     class="w-full h-full flex items-center justify-center mono-data text-xs"
@@ -1110,12 +1429,19 @@
           {/each}
         </div>
       {:else if tab.viewMode === 'single'}
-        {@const idx = tab.currentPage}
-        {@const dims = getEffectiveDims(idx)}
-        {@const displayW = computeDisplayWidthPx(idx)}
+        {@const idx = Math.max(0, Math.min(activePageSlots.length - 1, tab.currentPage))}
+        {@const slot = activePageSlots[idx] ?? { key: 'raw-0', origPageIndex: 0, extraRotDeg: 0 }}
+        {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg)}
+        {@const displayW = computeDisplayWidthPx(slot.origPageIndex, slot.extraRotDeg)}
         {@const fetchW = computeFetchWidthPx(displayW)}
-        {@const frameUrl = buildFrameUrl(tab.meta.id, idx, fetchW, tab.generation, tab.rotationDeg)}
-        {@const isMatch = matchedSet.has(idx)}
+        {@const frameUrl = buildFrameUrl(
+          tab.meta.id,
+          slot.origPageIndex,
+          fetchW,
+          tab.generation,
+          (tab.rotationDeg + slot.extraRotDeg) % 360,
+        )}
+        {@const isMatch = matchedSet.has(slot.origPageIndex)}
         {@const errMsg = failedUrls[frameUrl]}
 
         <div class="w-full min-h-full flex flex-col items-center justify-start">
@@ -1171,6 +1497,7 @@
                   onload={() => markLoaded(frameUrl)}
                   onerror={() => markFailed(frameUrl)}
                 />
+                {@render renderPageStudioOverlay(slot.origPageIndex)}
               {/if}
             </div>
           </div>
@@ -1180,12 +1507,18 @@
           class="grid gap-3 pb-6"
           style="grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));"
         >
-          {#each pageIndices as idx (idx)}
-            {@const dims = getEffectiveDims(idx)}
-            {@const thumbUrl = buildFrameUrl(tab.meta.id, idx, 320, tab.generation, tab.rotationDeg)}
+          {#each activePageSlots as slot, idx (slot.key)}
+            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg)}
+            {@const thumbUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              320,
+              tab.generation,
+              (tab.rotationDeg + slot.extraRotDeg) % 360,
+            )}
             {@const isCurrent = tab.currentPage === idx}
-            {@const isMatch = matchedSet.has(idx)}
-            {@const isActiveMatch = activeMatchPage === idx}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
             <button
               use:registerSlot={idx}
               data-page-index={idx}

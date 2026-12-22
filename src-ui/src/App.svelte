@@ -302,9 +302,140 @@
   let startupOpenArrival = false;
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const SPLIT_RATIO_STORAGE_KEY = 'pinpane-split-ratio';
+  function loadSplitRatio(): number {
+    try {
+      const raw = Number(localStorage.getItem(SPLIT_RATIO_STORAGE_KEY));
+      if (Number.isFinite(raw) && raw >= 0.25 && raw <= 0.75) return raw;
+    } catch {
+      // Ignore storage error
+    }
+    return 0.5;
+  }
+
+  let splitEnabled = $state(false);
+  let secondaryTabId = $state<string | null>(null);
+  let activePane = $state<'primary' | 'secondary'>('primary');
+  let splitRatio = $state<number>(loadSplitRatio());
+  let splitContainerRef = $state<HTMLDivElement | null>(null);
+  let isDraggingSplit = $state(false);
+  let splitDragState = { startX: 0, startRatio: 0.5 };
+
   let activeTab = $derived(tabs.find((t) => t.meta.id === activeTabId) ?? null);
-  let activeTabEdit = $derived(getTabEdit(activeTabId));
+  let secondaryTab = $derived(tabs.find((t) => t.meta.id === secondaryTabId) ?? null);
+  let focusedTabId = $derived(
+    splitEnabled && activePane === 'secondary' && secondaryTab ? secondaryTab.meta.id : activeTabId,
+  );
+  let focusedTab = $derived(tabs.find((t) => t.meta.id === focusedTabId) ?? activeTab);
+  let activeTabEdit = $derived(getTabEdit(focusedTabId));
   let hasDirtyTabs = $derived(tabs.some((t) => getTabEdit(t.meta.id).isDirty));
+
+  function persistSplitRatio(ratio: number) {
+    try {
+      localStorage.setItem(SPLIT_RATIO_STORAGE_KEY, ratio.toFixed(3));
+    } catch {
+      // Ignore storage error
+    }
+  }
+
+  function handleToggleSplitView() {
+    if (splitEnabled) {
+      splitEnabled = false;
+      activePane = 'primary';
+      return;
+    }
+    splitEnabled = true;
+    if (!secondaryTabId || secondaryTabId === activeTabId || !tabs.some((t) => t.meta.id === secondaryTabId)) {
+      const candidate = tabs.find((t) => t.meta.id !== activeTabId) ?? null;
+      secondaryTabId = candidate?.meta.id ?? null;
+      if (candidate && candidate.hydrated === false) {
+        void hydrateTab(candidate);
+      }
+    }
+  }
+
+  async function handleOpenInSplitView(docId: string) {
+    splitEnabled = true;
+    if (docId === activeTabId) {
+      activePane = 'primary';
+      if (!secondaryTabId || secondaryTabId === docId) {
+        secondaryTabId = tabs.find((t) => t.meta.id !== docId)?.meta.id ?? null;
+      }
+      return;
+    }
+    secondaryTabId = docId;
+    activePane = 'secondary';
+    const target = tabs.find((t) => t.meta.id === docId);
+    if (target && target.hydrated === false) {
+      await hydrateTab(target);
+    }
+  }
+
+  function handleSwapPanes() {
+    if (!splitEnabled || !secondaryTabId) return;
+    const prevPrimary = activeTabId;
+    activeTabId = secondaryTabId;
+    secondaryTabId = prevPrimary;
+    activePane = activePane === 'primary' ? 'secondary' : 'primary';
+  }
+
+  function handleCloseSplitView() {
+    splitEnabled = false;
+    activePane = 'primary';
+  }
+
+  async function handleAssignTabToPane(paneKind: 'primary' | 'secondary', docId: string) {
+    if (!docId) return;
+    if (paneKind === 'primary') {
+      if (splitEnabled && secondaryTabId === docId) {
+        activePane = 'secondary';
+        if (getTabEdit(docId).editMode) {
+          showInfoToast(strings.splitSameDocEditingHint);
+        }
+        return;
+      }
+      activePane = 'primary';
+      await handleSelectTab(docId);
+      return;
+    }
+    if (activeTabId === docId) {
+      activePane = 'primary';
+      if (getTabEdit(docId).editMode) {
+        showInfoToast(strings.splitSameDocEditingHint);
+      }
+      return;
+    }
+    secondaryTabId = docId;
+    activePane = 'secondary';
+    const target = tabs.find((t) => t.meta.id === docId);
+    if (target && target.hydrated === false) {
+      await hydrateTab(target);
+    }
+  }
+
+  function handleSplitPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || !splitContainerRef) return;
+    e.preventDefault();
+    isDraggingSplit = true;
+    splitDragState = { startX: e.clientX, startRatio: splitRatio };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function handleSplitPointerMove(e: PointerEvent) {
+    if (!isDraggingSplit || !splitContainerRef) return;
+    const width = Math.max(200, splitContainerRef.clientWidth);
+    const deltaPx = isRtl ? -(e.clientX - splitDragState.startX) : e.clientX - splitDragState.startX;
+    splitRatio = Math.max(0.25, Math.min(0.75, splitDragState.startRatio + deltaPx / width));
+  }
+
+  function handleSplitPointerUp(e: PointerEvent) {
+    if (!isDraggingSplit) return;
+    isDraggingSplit = false;
+    if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    }
+    persistSplitRatio(splitRatio);
+  }
   let resolvedDark = $derived(
     settings.theme === 'dark' ? true : settings.theme === 'light' ? false : systemPrefersDark,
   );
@@ -320,11 +451,12 @@
   );
 
   let statusTab = $derived.by(() => {
-    if (!activeTab) return null;
-    if (isPagedTab(activeTab) && pdfLiveZoomPercent !== null) {
-      return { ...activeTab, zoomPercent: pdfLiveZoomPercent };
+    const target = focusedTab;
+    if (!target) return null;
+    if (isPagedTab(target) && pdfLiveZoomPercent !== null) {
+      return { ...target, zoomPercent: pdfLiveZoomPercent };
     }
-    return activeTab;
+    return target;
   });
 
   function loadRecentFiles(): RecentFileEntry[] {
@@ -462,31 +594,34 @@
     scheduleSessionPersist();
   });
 
-  // Lazily load ONLY the active viewer component chunk needed on screen.
+  // Lazily load ONLY the viewer component chunks needed by visible pane(s).
   $effect(() => {
-    if (!activeTab || activeTab.hydrated === false) return;
-    if (isPagedTab(activeTab)) {
-      if (!PdfViewportComp) {
-        void import('./lib/components/PdfViewport.svelte').then((m) => {
-          PdfViewportComp = m.default;
+    const visibleTabs = splitEnabled ? [activeTab, secondaryTab] : [activeTab];
+    for (const vt of visibleTabs) {
+      if (!vt || vt.hydrated === false) continue;
+      if (isPagedTab(vt)) {
+        if (!PdfViewportComp) {
+          void import('./lib/components/PdfViewport.svelte').then((m) => {
+            PdfViewportComp = m.default;
+          });
+        }
+      } else if (isSheetTab(vt)) {
+        if (!VirtualSheetGridComp) {
+          void import('./lib/components/VirtualSheetGrid.svelte').then((m) => {
+            VirtualSheetGridComp = m.default;
+          });
+        }
+      } else if (vt.meta.format === 'image') {
+        if (!ImageViewerComp) {
+          void import('./lib/components/ImageViewer.svelte').then((m) => {
+            ImageViewerComp = m.default;
+          });
+        }
+      } else if (!MarkdownViewerComp) {
+        void import('./lib/components/MarkdownViewer.svelte').then((m) => {
+          MarkdownViewerComp = m.default;
         });
       }
-    } else if (isSheetTab(activeTab)) {
-      if (!VirtualSheetGridComp) {
-        void import('./lib/components/VirtualSheetGrid.svelte').then((m) => {
-          VirtualSheetGridComp = m.default;
-        });
-      }
-    } else if (activeTab.meta.format === 'image') {
-      if (!ImageViewerComp) {
-        void import('./lib/components/ImageViewer.svelte').then((m) => {
-          ImageViewerComp = m.default;
-        });
-      }
-    } else if (!MarkdownViewerComp) {
-      void import('./lib/components/MarkdownViewer.svelte').then((m) => {
-        MarkdownViewerComp = m.default;
-      });
     }
   });
 
@@ -673,7 +808,11 @@
     startupOpenArrival = true;
     const existingLocal = tabs.find((t) => isSamePath(t.meta.path, filePath));
     if (existingLocal) {
-      await handleSelectTab(existingLocal.meta.id);
+      if (splitEnabled && activePane === 'secondary') {
+        await handleAssignTabToPane('secondary', existingLocal.meta.id);
+      } else {
+        await handleSelectTab(existingLocal.meta.id);
+      }
       clearStatusNotice();
       return true;
     }
@@ -707,7 +846,11 @@
         error: null,
       };
       tabs = [...tabs, newTab];
-      activeTabId = meta.id;
+      if (splitEnabled && activePane === 'secondary') {
+        secondaryTabId = meta.id;
+      } else {
+        activeTabId = meta.id;
+      }
       if (isTauriRuntime()) {
         overlay = await syncEditFocusOverride(false).catch(() => overlay);
       }
@@ -766,9 +909,20 @@
     clearTabEdit(docId);
     const idx = tabs.findIndex((t) => t.meta.id === docId);
     tabs = tabs.filter((t) => t.meta.id !== docId);
+    if (secondaryTabId === docId) {
+      const replacement = tabs.find((t) => t.meta.id !== activeTabId) ?? null;
+      secondaryTabId = replacement?.meta.id ?? null;
+      if (tabs.length === 0) {
+        splitEnabled = false;
+        activePane = 'primary';
+      }
+    }
     if (activeTabId === docId) {
       const next = tabs[Math.max(0, idx - 1)] ?? null;
       activeTabId = next?.meta.id ?? null;
+      if (splitEnabled && activeTabId && secondaryTabId === activeTabId) {
+        secondaryTabId = tabs.find((t) => t.meta.id !== activeTabId)?.meta.id ?? null;
+      }
       if (next && next.hydrated === false) {
         await hydrateTab(next);
       }
@@ -1104,11 +1258,12 @@
   }
 
   function handleKeyDown(e: KeyboardEvent) {
-    const activeCtrl = activeTabId ? getTabEditorController(activeTabId) : undefined;
+    const targetTabId = focusedTabId;
+    const activeCtrl = targetTabId ? getTabEditorController(targetTabId) : undefined;
     const activeEditingWithEditor = Boolean(
-      activeTabId &&
-        getTabEdit(activeTabId).editMode &&
-        getTabEdit(activeTabId).hasEditor &&
+      targetTabId &&
+        getTabEdit(targetTabId).editMode &&
+        getTabEdit(targetTabId).hasEditor &&
         activeCtrl,
     );
 
@@ -1117,6 +1272,9 @@
       void windowToggleFullscreen().then((ws) => {
         if (ws) windowState = ws;
       });
+    } else if (e.ctrlKey && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
+      e.preventDefault();
+      handleToggleSplitView();
     } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 's') {
       if (activeEditingWithEditor && activeCtrl) {
         e.preventDefault();
@@ -1126,9 +1284,9 @@
           void activeCtrl.save({ exitAfter: false });
         }
       }
-    } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e' && activeTabId) {
+    } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e' && targetTabId) {
       e.preventDefault();
-      void handleToggleEditMode(activeTabId);
+      void handleToggleEditMode(targetTabId);
     } else if (e.ctrlKey && !e.altKey && (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'h')) {
       if (activeEditingWithEditor) {
         return;
@@ -1143,9 +1301,9 @@
     } else if (e.ctrlKey && e.key === ',') {
       e.preventDefault();
       void openSettingsModal('appearance');
-    } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && activeTabId) {
+    } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && targetTabId) {
       e.preventDefault();
-      void handleCloseTab(activeTabId);
+      void handleCloseTab(targetTabId);
     } else if (e.ctrlKey && e.key === 'Tab' && tabs.length > 1 && activeTabId) {
       e.preventDefault();
       const idx = tabs.findIndex((t) => t.meta.id === activeTabId);
@@ -1156,9 +1314,9 @@
       if (pendingClose) {
         e.preventDefault();
         pendingClose = null;
-      } else if (activeTabId && getTabEdit(activeTabId).dirtyConfirmOpen) {
+      } else if (targetTabId && getTabEdit(targetTabId).dirtyConfirmOpen) {
         e.preventDefault();
-        patchTabEdit(activeTabId, { dirtyConfirmOpen: false });
+        patchTabEdit(targetTabId, { dirtyConfirmOpen: false });
       } else if (settingsOpen) {
         e.preventDefault();
         void closeSettingsModal();
@@ -1436,8 +1594,11 @@
     onCloseOtherTabs={handleCloseOtherTabs}
     onCloseTabsToRight={handleCloseTabsToRight}
     onToggleEditMode={(id) => void handleToggleEditMode(id)}
+    onOpenInSplitView={(id) => void handleOpenInSplitView(id)}
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
+    {splitEnabled}
+    onToggleSplitView={handleToggleSplitView}
     onOpenFile={handlePickFile}
     onTogglePin={async () => {
       overlay = await setAlwaysOnTop(!overlay.alwaysOnTop);
@@ -1764,9 +1925,238 @@
     </div>
   {/if}
 
+  {#snippet renderDocumentPane(paneTab: OpenTab | null, paneKind: 'primary' | 'secondary')}
+    {#if !paneTab}
+      {#if paneKind === 'secondary'}
+        <div class="h-full w-full flex items-center justify-center p-4 overflow-y-auto" style="background-color: var(--pin-canvas);">
+          <div class="max-w-[360px] w-full flex flex-col items-center text-center gap-3">
+            <div
+              class="w-10 h-10 rounded-xl border flex items-center justify-center"
+              style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
+            >
+              <Icon name="splitPane" size={18} />
+            </div>
+            <div class="space-y-1">
+              <div class="text-sm font-semibold">{strings.splitEmptyTitle}</div>
+              <p class="text-[11px] leading-relaxed" style="color: var(--pin-text-muted);">
+                {strings.splitEmptySubtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onclick={() => {
+                activePane = 'secondary';
+                void handlePickFile();
+              }}
+              class="h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+            >
+              <Icon name="plus" size={13} />
+              <span>{strings.openFile}</span>
+            </button>
+            {#if recentFiles.length > 0}
+              <div class="w-full text-start pt-1">
+                <div class="text-[10.5px] font-semibold uppercase tracking-wider px-1 mb-1" style="color: var(--pin-text-subtle);">
+                  {strings.recentFiles}
+                </div>
+                <div class="pin-card-group">
+                  {#each recentFiles as recent}
+                    <button
+                      type="button"
+                      onclick={() => {
+                        activePane = 'secondary';
+                        void handleOpenPath(recent.path);
+                      }}
+                      title={recent.path}
+                      class="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-start text-xs cursor-pointer hover:bg-[var(--pin-hover)]"
+                    >
+                      <span class="truncate font-medium" style="color: var(--pin-text);">{recent.title}</span>
+                      <span class="mono-data text-[9.5px] uppercase shrink-0" style="color: var(--pin-text-subtle);">
+                        {recent.format}
+                      </span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    {:else if paneTab.hydrated === false}
+      <div class="h-full w-full flex items-center justify-center p-4 text-xs" style="background-color: var(--pin-canvas); color: var(--pin-text-subtle);">
+        {strings.loadingDocument}
+      </div>
+    {:else}
+      {@const paneEdit = getTabEdit(paneTab.meta.id)}
+      {#if isPagedTab(paneTab)}
+        {#if PdfViewportComp}
+          <PdfViewportComp
+            tab={paneTab}
+            {strings}
+            {isRtl}
+            defaultShowThumbnails={settings.pdfShowThumbnails}
+            matchedPages={paneTab.meta.id === activeTabId ? matchedPages : []}
+            activeMatchPage={paneTab.meta.id === activeTabId ? activeMatchPage : null}
+            jumpTarget={paneTab.meta.id === activeTabId ? jumpTarget : null}
+            editState={paneEdit}
+            editBusy={editBusyDocId === paneTab.meta.id}
+            editSaveMode={settings.editSaveMode}
+            onPageChange={(page: number) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, currentPage: page } : t,
+              );
+            }}
+            onViewStateChange={(patch: {
+              viewMode?: OpenTab['viewMode'];
+              zoomMode?: OpenTab['zoomMode'];
+              zoomPercent?: number;
+              zoomWidthPx?: number;
+              rotationDeg?: number;
+              bumpGeneration?: boolean;
+            }) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id
+                  ? {
+                      ...t,
+                      viewMode: patch.viewMode ?? t.viewMode,
+                      zoomMode: patch.zoomMode ?? t.zoomMode,
+                      zoomPercent: patch.zoomPercent ?? t.zoomPercent,
+                      zoomWidthPx: patch.zoomWidthPx ?? t.zoomWidthPx,
+                      rotationDeg: patch.rotationDeg ?? t.rotationDeg,
+                      generation: patch.bumpGeneration ? t.generation + 1 : t.generation,
+                    }
+                  : t,
+              );
+            }}
+            onScrollChange={(scrollTop: number) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, scrollTop } : t,
+              );
+            }}
+            onOpenSearch={openSearchBox}
+            onLiveZoomChange={(pct: number) => {
+              if (paneTab.meta.id === focusedTabId) pdfLiveZoomPercent = pct;
+            }}
+            onTypingFocusChange={(focused: boolean) => {
+              void setSearchFocusOverride(focused);
+            }}
+            onTabMetaUpdated={handleTabMetaUpdated}
+            onShowToast={(msg: string, tone: 'info' | 'error' = 'info') => {
+              if (tone === 'error') {
+                showErrorStatus(msg);
+              } else {
+                showInfoToast(msg);
+              }
+            }}
+            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
+            onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
+            onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
+            onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
+          />
+        {/if}
+      {:else if isSheetTab(paneTab)}
+        {#if VirtualSheetGridComp}
+          <VirtualSheetGridComp
+            tab={paneTab}
+            searchQuery={paneTab.meta.id === focusedTabId ? searchQuery : ''}
+            searchStepRequest={paneTab.meta.id === focusedTabId ? viewerSearchStep : null}
+            autoRtl={settings.sheetAutoRtl}
+            defaultDenseRows={settings.sheetDenseRows}
+            {strings}
+            {isRtl}
+            editState={paneEdit}
+            editBusy={editBusyDocId === paneTab.meta.id}
+            onOpenSearch={openSearchBox}
+            onTelemetryChange={(t: SheetTelemetry) => {
+              if (paneTab.meta.id === focusedTabId) sheetTelemetry = t;
+            }}
+            onSearchMatchesChange={(info: { total: number; current: number }) => {
+              if (paneTab.meta.id === focusedTabId) viewerMatches = info;
+            }}
+            onScrollChange={(scrollTop: number) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, scrollTop } : t,
+              );
+            }}
+            onSheetChange={(sheetName: string) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, activeSheet: sheetName } : t,
+              );
+            }}
+            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
+            onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
+            onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
+            onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
+          />
+        {/if}
+      {:else if paneTab.meta.format === 'image'}
+        {#if ImageViewerComp}
+          <ImageViewerComp
+            tab={paneTab}
+            {strings}
+            {isRtl}
+            editState={paneEdit}
+            editBusy={editBusyDocId === paneTab.meta.id}
+            onTelemetryChange={(t: ImageTelemetry) => {
+              if (paneTab.meta.id === focusedTabId) imageTelemetry = t;
+            }}
+            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
+            onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
+            onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
+            onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
+          />
+        {/if}
+      {:else}
+        {#if MarkdownViewerComp}
+          <MarkdownViewerComp
+            tab={paneTab}
+            searchQuery={paneTab.meta.id === focusedTabId ? searchQuery : ''}
+            searchStepRequest={paneTab.meta.id === focusedTabId ? viewerSearchStep : null}
+            defaultFontSize={settings.markdownFontSize}
+            {strings}
+            {isRtl}
+            isDark={resolvedDark}
+            editSaveMode={settings.editSaveMode}
+            editState={paneEdit}
+            editBusy={editBusyDocId === paneTab.meta.id}
+            onOpenSearch={openSearchBox}
+            onTelemetryChange={(t: MarkdownTelemetry) => {
+              if (paneTab.meta.id === focusedTabId) markdownTelemetry = t;
+            }}
+            onSearchMatchesChange={(info: { total: number; current: number }) => {
+              if (paneTab.meta.id === focusedTabId) viewerMatches = info;
+            }}
+            onScrollChange={(scrollTop: number) => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, scrollTop } : t,
+              );
+            }}
+            onViewModeChange={(markdownViewMode: 'rendered' | 'raw') => {
+              tabs = tabs.map((t) =>
+                t.meta.id === paneTab.meta.id ? { ...t, markdownViewMode } : t,
+              );
+            }}
+            onTabMetaUpdated={handleTabMetaUpdated}
+            onShowToast={(msg: string, tone: 'info' | 'error' = 'info') => {
+              if (tone === 'error') {
+                showErrorStatus(msg);
+              } else {
+                showInfoToast(msg);
+              }
+            }}
+            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
+            onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
+            onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
+            onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
+          />
+        {/if}
+      {/if}
+    {/if}
+  {/snippet}
+
   <!-- Main Workspace Viewport -->
   <section class="flex-1 min-h-0 overflow-hidden relative">
-    {#if !activeTab}
+    {#if !activeTab && !splitEnabled}
       <div class="h-full w-full flex items-center justify-center p-4 overflow-y-auto" style="background-color: var(--pin-canvas);">
         <div class="max-w-[440px] w-full flex flex-col items-center text-center gap-4">
           <div class="flex flex-col items-center gap-1.5">
@@ -1855,163 +2245,152 @@
           {/if}
         </div>
       </div>
-    {:else if activeTab.hydrated === false}
-      <div class="h-full w-full flex items-center justify-center p-4 text-xs" style="background-color: var(--pin-canvas); color: var(--pin-text-subtle);">
-        {strings.loadingDocument}
+    {:else if splitEnabled}
+      <div bind:this={splitContainerRef} class="h-full w-full flex overflow-hidden">
+        <!-- Pane 1 (Primary) -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          onpointerdown={() => {
+            activePane = 'primary';
+          }}
+          class="h-full min-w-0 flex flex-col overflow-hidden"
+          style={`width: ${(splitRatio * 100).toFixed(2)}%; ${
+            activePane === 'primary' ? 'box-shadow: inset 0 2px 0 var(--pin-accent);' : ''
+          }`}
+        >
+          <div
+            class="h-[26px] shrink-0 px-2 border-b flex items-center justify-between gap-2 text-[10.5px] select-none"
+            style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle); color: var(--pin-text-muted);"
+          >
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span
+                class="px-1.5 py-0.5 rounded font-semibold shrink-0"
+                style={activePane === 'primary'
+                  ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
+                  : 'background-color: var(--pin-surface); color: var(--pin-text-subtle);'}
+              >
+                {strings.paneOneLabel}
+              </span>
+              <select
+                aria-label={strings.paneOneLabel}
+                value={activeTabId ?? ''}
+                onchange={(e) => void handleAssignTabToPane('primary', (e.currentTarget as HTMLSelectElement).value)}
+                class="min-w-0 max-w-[200px] truncate bg-transparent text-[11px] font-medium outline-none cursor-pointer"
+                style="color: var(--pin-text);"
+              >
+                {#if !activeTabId}
+                  <option value="">{strings.splitSelectTabPlaceholder}</option>
+                {/if}
+                {#each tabs as t (t.meta.id)}
+                  <option value={t.meta.id} style="background-color: var(--pin-chrome); color: var(--pin-text);">
+                    {t.meta.title}
+                  </option>
+                {/each}
+              </select>
+            </div>
+          </div>
+          <div class="flex-1 min-h-0 overflow-hidden">
+            {@render renderDocumentPane(activeTab, 'primary')}
+          </div>
+        </div>
+
+        <!-- Draggable Resize Splitter (6px hit zone, double-click resets 50/50, RTL-aware) -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-valuenow={Math.round(splitRatio * 100)}
+          aria-valuemin={25}
+          aria-valuemax={75}
+          tabindex="0"
+          data-split-divider
+          onpointerdown={handleSplitPointerDown}
+          onpointermove={handleSplitPointerMove}
+          onpointerup={handleSplitPointerUp}
+          onpointercancel={handleSplitPointerUp}
+          ondblclick={() => {
+            splitRatio = 0.5;
+            persistSplitRatio(0.5);
+          }}
+          class="w-[6px] shrink-0 h-full cursor-col-resize flex items-center justify-center transition-colors hover:bg-[var(--pin-accent-soft)]"
+          style="background-color: var(--pin-border-subtle);"
+        >
+          <span
+            class="w-[2px] h-8 rounded-full"
+            style={isDraggingSplit ? 'background-color: var(--pin-accent);' : 'background-color: var(--pin-border-strong);'}
+          ></span>
+        </div>
+
+        <!-- Pane 2 (Secondary) -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          onpointerdown={() => {
+            activePane = 'secondary';
+          }}
+          class="flex-1 h-full min-w-0 flex flex-col overflow-hidden"
+          style={activePane === 'secondary' ? 'box-shadow: inset 0 2px 0 var(--pin-accent);' : ''}
+        >
+          <div
+            class="h-[26px] shrink-0 px-2 border-b flex items-center justify-between gap-2 text-[10.5px] select-none"
+            style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle); color: var(--pin-text-muted);"
+          >
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span
+                class="px-1.5 py-0.5 rounded font-semibold shrink-0"
+                style={activePane === 'secondary'
+                  ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
+                  : 'background-color: var(--pin-surface); color: var(--pin-text-subtle);'}
+              >
+                {strings.paneTwoLabel}
+              </span>
+              <select
+                aria-label={strings.paneTwoLabel}
+                value={secondaryTabId ?? ''}
+                onchange={(e) => void handleAssignTabToPane('secondary', (e.currentTarget as HTMLSelectElement).value)}
+                class="min-w-0 max-w-[200px] truncate bg-transparent text-[11px] font-medium outline-none cursor-pointer"
+                style="color: var(--pin-text);"
+              >
+                <option value="" style="background-color: var(--pin-chrome); color: var(--pin-text-subtle);">
+                  {strings.splitSelectTabPlaceholder}
+                </option>
+                {#each tabs as t (t.meta.id)}
+                  <option value={t.meta.id} style="background-color: var(--pin-chrome); color: var(--pin-text);">
+                    {t.meta.title}
+                  </option>
+                {/each}
+              </select>
+            </div>
+
+            <div class="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={!secondaryTabId}
+                onclick={handleSwapPanes}
+                title={strings.swapPanes}
+                aria-label={strings.swapPanes}
+                class="w-5 h-5 pin-btn-ghost disabled:opacity-40"
+              >
+                <Icon name="swap" size={11} />
+              </button>
+              <button
+                type="button"
+                onclick={handleCloseSplitView}
+                title={strings.closeSplitView}
+                aria-label={strings.closeSplitView}
+                class="w-5 h-5 pin-btn-ghost"
+              >
+                <Icon name="close" size={11} />
+              </button>
+            </div>
+          </div>
+          <div class="flex-1 min-h-0 overflow-hidden">
+            {@render renderDocumentPane(secondaryTab, 'secondary')}
+          </div>
+        </div>
       </div>
-    {:else if isPagedTab(activeTab)}
-      {#if PdfViewportComp}
-        <PdfViewportComp
-          tab={activeTab}
-          {strings}
-          {isRtl}
-          defaultShowThumbnails={settings.pdfShowThumbnails}
-          {matchedPages}
-          {activeMatchPage}
-          {jumpTarget}
-          editState={activeTabEdit}
-          editBusy={editBusyDocId === activeTab.meta.id}
-          onPageChange={(page: number) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, currentPage: page } : t,
-            );
-          }}
-          onViewStateChange={(patch: {
-            viewMode?: OpenTab['viewMode'];
-            zoomMode?: OpenTab['zoomMode'];
-            zoomPercent?: number;
-            zoomWidthPx?: number;
-            rotationDeg?: number;
-            bumpGeneration?: boolean;
-          }) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id
-                ? {
-                    ...t,
-                    viewMode: patch.viewMode ?? t.viewMode,
-                    zoomMode: patch.zoomMode ?? t.zoomMode,
-                    zoomPercent: patch.zoomPercent ?? t.zoomPercent,
-                    zoomWidthPx: patch.zoomWidthPx ?? t.zoomWidthPx,
-                    rotationDeg: patch.rotationDeg ?? t.rotationDeg,
-                    generation: patch.bumpGeneration ? t.generation + 1 : t.generation,
-                  }
-                : t,
-            );
-          }}
-          onScrollChange={(scrollTop: number) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, scrollTop } : t,
-            );
-          }}
-          onOpenSearch={openSearchBox}
-          onLiveZoomChange={(pct: number) => {
-            pdfLiveZoomPercent = pct;
-          }}
-          onTypingFocusChange={(focused: boolean) => {
-            void setSearchFocusOverride(focused);
-          }}
-          onEnterEdit={() => void handleEnterEditForTab(activeTab.meta.id)}
-          onRequestExitEdit={() => void handleRequestExitEdit(activeTab.meta.id)}
-          onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(activeTab.meta.id)}
-          onKeepEditing={() => patchTabEdit(activeTab.meta.id, { dirtyConfirmOpen: false })}
-        />
-      {/if}
-    {:else if isSheetTab(activeTab)}
-      {#if VirtualSheetGridComp}
-        <VirtualSheetGridComp
-          tab={activeTab}
-          {searchQuery}
-          searchStepRequest={viewerSearchStep}
-          autoRtl={settings.sheetAutoRtl}
-          defaultDenseRows={settings.sheetDenseRows}
-          {strings}
-          {isRtl}
-          editState={activeTabEdit}
-          editBusy={editBusyDocId === activeTab.meta.id}
-          onOpenSearch={openSearchBox}
-          onTelemetryChange={(t: SheetTelemetry) => {
-            sheetTelemetry = t;
-          }}
-          onSearchMatchesChange={(info: { total: number; current: number }) => {
-            viewerMatches = info;
-          }}
-          onScrollChange={(scrollTop: number) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, scrollTop } : t,
-            );
-          }}
-          onSheetChange={(sheetName: string) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, activeSheet: sheetName } : t,
-            );
-          }}
-          onEnterEdit={() => void handleEnterEditForTab(activeTab.meta.id)}
-          onRequestExitEdit={() => void handleRequestExitEdit(activeTab.meta.id)}
-          onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(activeTab.meta.id)}
-          onKeepEditing={() => patchTabEdit(activeTab.meta.id, { dirtyConfirmOpen: false })}
-        />
-      {/if}
-    {:else if activeTab.meta.format === 'image'}
-      {#if ImageViewerComp}
-        <ImageViewerComp
-          tab={activeTab}
-          {strings}
-          {isRtl}
-          editState={activeTabEdit}
-          editBusy={editBusyDocId === activeTab.meta.id}
-          onTelemetryChange={(t: ImageTelemetry) => {
-            imageTelemetry = t;
-          }}
-          onEnterEdit={() => void handleEnterEditForTab(activeTab.meta.id)}
-          onRequestExitEdit={() => void handleRequestExitEdit(activeTab.meta.id)}
-          onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(activeTab.meta.id)}
-          onKeepEditing={() => patchTabEdit(activeTab.meta.id, { dirtyConfirmOpen: false })}
-        />
-      {/if}
     {:else}
-      {#if MarkdownViewerComp}
-        <MarkdownViewerComp
-          tab={activeTab}
-          {searchQuery}
-          searchStepRequest={viewerSearchStep}
-          defaultFontSize={settings.markdownFontSize}
-          {strings}
-          {isRtl}
-          isDark={resolvedDark}
-          editSaveMode={settings.editSaveMode}
-          editState={activeTabEdit}
-          editBusy={editBusyDocId === activeTab.meta.id}
-          onOpenSearch={openSearchBox}
-          onTelemetryChange={(t: MarkdownTelemetry) => {
-            markdownTelemetry = t;
-          }}
-          onSearchMatchesChange={(info: { total: number; current: number }) => {
-            viewerMatches = info;
-          }}
-          onScrollChange={(scrollTop: number) => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, scrollTop } : t,
-            );
-          }}
-          onViewModeChange={(markdownViewMode: 'rendered' | 'raw') => {
-            tabs = tabs.map((t) =>
-              t.meta.id === activeTab.meta.id ? { ...t, markdownViewMode } : t,
-            );
-          }}
-          onTabMetaUpdated={handleTabMetaUpdated}
-          onShowToast={(msg: string, tone: 'info' | 'error' = 'info') => {
-            if (tone === 'error') {
-              showErrorStatus(msg);
-            } else {
-              showInfoToast(msg);
-            }
-          }}
-          onEnterEdit={() => void handleEnterEditForTab(activeTab.meta.id)}
-          onRequestExitEdit={() => void handleRequestExitEdit(activeTab.meta.id)}
-          onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(activeTab.meta.id)}
-          onKeepEditing={() => patchTabEdit(activeTab.meta.id, { dirtyConfirmOpen: false })}
-        />
-      {/if}
+      {@render renderDocumentPane(activeTab, 'primary')}
     {/if}
   </section>
 

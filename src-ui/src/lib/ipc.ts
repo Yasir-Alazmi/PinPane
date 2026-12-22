@@ -8,9 +8,13 @@ import type {
   LineEnding,
   OverlayState,
   PackStatusInfo,
+  PdfAnnotation,
+  PdfPageOp,
   PinPaneSettings,
+  SaveAsPdfResult,
   SaveAsTextResult,
   SavedSessionState,
+  SavePdfResult,
   SaveTextResult,
   SheetWindow,
   TextEditPayload,
@@ -301,6 +305,36 @@ export async function reloadTextDocument(
 
 export async function checkEditFileStatus(docId: string): Promise<EditFileStatus> {
   return invoke<EditFileStatus>('check_edit_file_status', { docId });
+}
+
+export async function savePdfEdits(
+  docId: string,
+  pageOps: PdfPageOp[],
+  annotations: PdfAnnotation[],
+  forceOverwrite = false,
+): Promise<SavePdfResult> {
+  return invoke<SavePdfResult>('save_pdf_edits', {
+    docId,
+    pageOps,
+    annotations,
+    forceOverwrite,
+  });
+}
+
+export async function savePdfEditsAs(
+  docId: string,
+  targetPath: string,
+  pageOps: PdfPageOp[],
+  annotations: PdfAnnotation[],
+  rebindTab = true,
+): Promise<SaveAsPdfResult> {
+  return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
+    docId,
+    targetPath,
+    pageOps,
+    annotations,
+    rebindTab,
+  });
 }
 
 export async function takePendingOpenPaths(): Promise<string[]> {
