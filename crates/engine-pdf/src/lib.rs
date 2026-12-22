@@ -29,16 +29,28 @@ pub struct PdfTextBlock {
     /// Normalized top-left `[x, y, w, h]` in `0.0..=1.0`.
     pub rect: [f64; 4],
     pub font_size_pt: f64,
+    /// Subset-stripped original PDF font name (e.g. `NimbusRomNo9L-Medi`, `SegoeUI-Bold`).
+    pub orig_font_name: String,
     pub font_family: String,
     pub bold: bool,
     pub italic: bool,
     pub color: String,
     pub bg_color: String,
     pub is_rtl: bool,
-    /// Exact top-level PDFium object indices to remove cleanly on save.
+    /// Exact top-level PDFium object indices associated with this span.
     pub object_indices: Vec<usize>,
     /// True when save should paint a sampled background cover over `orig_rect`.
     pub needs_background_patch: bool,
+    /// Exact PDF user-space bounding box `[left, bottom, right, top]` in points.
+    pub pdf_rect: [f64; 4],
+    /// Exact PDF typographic baseline Y in points.
+    pub baseline_y_pt: f64,
+    /// Exact PDF left X in points.
+    pub origin_x_pt: f64,
+    /// Exact PDF right X in points (for RTL right-edge anchoring).
+    pub right_x_pt: f64,
+    /// Text baseline angle in degrees (`0.0` for normal horizontal text).
+    pub angle_deg: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1012,39 +1024,292 @@ fn pdf_rect_to_display_norm(
     [x, y, w, h]
 }
 
-fn map_pdf_font_family(raw_family: &str, raw_name: &str, is_rtl: bool) -> String {
-    let combined = format!("{raw_family} {raw_name}").to_ascii_lowercase();
-    if is_rtl {
-        if combined.contains("cairo") {
-            return "Cairo".to_owned();
-        }
-        if combined.contains("tajawal") {
-            return "Tajawal".to_owned();
-        }
-        return "IBM Plex Sans Arabic".to_owned();
-    }
-    if combined.contains("courier") || combined.contains("consolas") || combined.contains("mono") {
-        "Consolas".to_owned()
-    } else if combined.contains("times") || combined.contains("georgia") || combined.contains("serif") && !combined.contains("sans") {
-        "Times New Roman".to_owned()
-    } else if combined.contains("arial") || combined.contains("helvetica") {
-        "Arial".to_owned()
+fn is_rtl_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0590..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF
+    )
+}
+
+fn strip_subset_prefix(name: &str) -> &str {
+    let bytes = name.as_bytes();
+    if bytes.len() > 7 && bytes[6] == b'+' && bytes[..6].iter().all(|b| b.is_ascii_uppercase()) {
+        &name[7..]
     } else {
-        "Segoe UI".to_owned()
+        name
     }
 }
 
-struct RawTextRun {
+fn smart_font_family(
+    raw_name: &str,
+    raw_family: &str,
+    is_serif: bool,
+    is_mono: bool,
+    _is_rtl: bool,
+) -> String {
+    let clean = strip_subset_prefix(raw_name);
+    let combined = format!("{clean} {raw_family}").to_ascii_lowercase();
+    if combined.contains("consola")
+        || combined.contains("courier")
+        || combined.contains("mono")
+        || combined.contains("cmtt")
+        || combined.contains("sftt")
+        || combined.contains("lmtt")
+        || combined.contains("firacode")
+        || combined.contains("jetbrains")
+        || is_mono
+    {
+        return "Consolas".to_owned();
+    }
+    if combined.contains("georgia") {
+        return "Georgia".to_owned();
+    }
+    if combined.contains("cambria") || combined.contains("caladea") {
+        return "Cambria".to_owned();
+    }
+    if combined.contains("nimbusrom")
+        || combined.contains("times")
+        || combined.contains("garamond")
+        || combined.contains("palatino")
+        || combined.contains("libertine")
+        || combined.contains("ptserif")
+        || combined.contains("liberationserif")
+        || combined.contains("computer modern")
+        || clean.to_ascii_lowercase().starts_with("cmr")
+        || clean.to_ascii_lowercase().starts_with("cmbx")
+        || clean.to_ascii_lowercase().starts_with("cmti")
+        || clean.to_ascii_lowercase().starts_with("lmroman")
+        || (is_serif && !combined.contains("sans"))
+    {
+        return "Times New Roman".to_owned();
+    }
+    if combined.contains("calibri") || combined.contains("carlito") {
+        return "Calibri".to_owned();
+    }
+    if combined.contains("tahoma") {
+        return "Tahoma".to_owned();
+    }
+    if combined.contains("amiri") {
+        return "Amiri".to_owned();
+    }
+    if combined.contains("cairo") {
+        return "Cairo".to_owned();
+    }
+    if combined.contains("tajawal") {
+        return "Tajawal".to_owned();
+    }
+    if combined.contains("ibm plex") {
+        return "IBM Plex Sans Arabic".to_owned();
+    }
+    if combined.contains("segoe") {
+        return "Segoe UI".to_owned();
+    }
+    if combined.contains("arial")
+        || combined.contains("helvetica")
+        || combined.contains("nimbussan")
+        || combined.contains("liberationsans")
+    {
+        return "Arial".to_owned();
+    }
+    "Segoe UI".to_owned()
+}
+
+#[derive(Clone)]
+struct CharInfo {
+    ch: char,
     object_index: usize,
-    text: String,
-    norm: [f64; 4],
-    pdf_bounds: [f64; 4], // [left, bottom, right, top]
-    font_size_pt: f64,
+    ox: f64,
+    oy: f64,
+    left: f64,
+    bottom: f64,
+    right: f64,
+    top: f64,
+    fs: f64,
+    color: String,
+    font_name: String,
     font_family_raw: String,
-    font_name_raw: String,
+    mapped_family: String,
     bold: bool,
     italic: bool,
-    color: String,
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED
+    )
+}
+
+/// Reconstruct clean logical Unicode text from physically positioned characters on ONE baseline
+/// span, solving Chromium/Skia visual-order Arabic without PDFium `inside_rect` reversals.
+fn reconstruct_logical_line(chars: &[CharInfo]) -> String {
+    if chars.is_empty() {
+        return String::new();
+    }
+    let rtl_count = chars.iter().filter(|c| is_rtl_char(c.ch)).count();
+    let ltr_count = chars.iter().filter(|c| c.ch.is_ascii_alphabetic()).count();
+    let line_is_rtl = rtl_count > 0 && rtl_count * 2 >= ltr_count;
+
+    if !line_is_rtl {
+        let mut sorted = chars.to_vec();
+        sorted.sort_by(|a, b| a.ox.total_cmp(&b.ox));
+        let mut out = String::new();
+        let mut prev_right: Option<f64> = None;
+        for c in sorted {
+            if let Some(pr) = prev_right {
+                let gap = c.left - pr;
+                if !is_combining_mark(c.ch) && gap > c.fs * 0.18 && !out.ends_with(' ') && c.ch != ' ' {
+                    out.push(' ');
+                }
+            }
+            if c.ch == ' ' && out.ends_with(' ') {
+                continue;
+            }
+            out.push(c.ch);
+            if !is_combining_mark(c.ch) {
+                prev_right = Some(c.right.max(c.ox + c.fs * 0.22));
+            }
+        }
+        if rtl_count == 0 {
+            return out.trim().to_owned();
+        }
+        // Reverse any embedded physical RTL runs back into logical right-to-left order,
+        // keeping combining marks immediately after their base character.
+        let chars_vec: Vec<char> = out.trim().chars().collect();
+        let mut fixed = String::with_capacity(out.len());
+        let mut i = 0usize;
+        while i < chars_vec.len() {
+            if is_rtl_char(chars_vec[i]) {
+                let start = i;
+                let mut end = i + 1;
+                while end < chars_vec.len() {
+                    let c = chars_vec[end];
+                    let is_internal_space = c == ' '
+                        && chars_vec[end + 1..]
+                            .iter()
+                            .take_while(|x| **x == ' ' || is_rtl_char(**x))
+                            .any(|x| is_rtl_char(*x));
+                    if is_rtl_char(c) || is_combining_mark(c) || is_internal_space {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let mut seg: Vec<char> = chars_vec[start..end].iter().rev().copied().collect();
+                for k in 0..seg.len().saturating_sub(1) {
+                    if is_combining_mark(seg[k]) && !is_combining_mark(seg[k + 1]) {
+                        seg.swap(k, k + 1);
+                    }
+                }
+                for ch in seg {
+                    fixed.push(ch);
+                }
+                i = end;
+            } else {
+                fixed.push(chars_vec[i]);
+                i += 1;
+            }
+        }
+        return fixed;
+    }
+
+    // RTL span (may contain embedded LTR words/numbers like "PinPane 2026"):
+    // Walk physically right-to-left by glyph center X descending.
+    let mut sorted = chars.to_vec();
+    sorted.sort_by(|a, b| {
+        let ax = (a.left + a.right) * 0.5;
+        let bx = (b.left + b.right) * 0.5;
+        bx.total_cmp(&ax)
+    });
+    // Ensure combining marks (e.g. Arabic shadda) overlapping their base letter always follow
+    // the base letter in logical order (`base` then `mark`).
+    for k in 0..sorted.len().saturating_sub(1) {
+        if is_combining_mark(sorted[k].ch) && !is_combining_mark(sorted[k + 1].ch) {
+            let mark_cx = (sorted[k].left + sorted[k].right) * 0.5;
+            let base = &sorted[k + 1];
+            let tol = base.fs * 0.45;
+            if mark_cx >= base.left - tol && mark_cx <= base.right + tol {
+                sorted.swap(k, k + 1);
+            }
+        }
+    }
+
+    let mut tokens: Vec<(bool, String)> = Vec::new();
+    let mut prev_left: Option<f64> = None;
+    for c in sorted {
+        let is_mark = is_combining_mark(c.ch);
+        let need_space = !is_mark && prev_left.is_some_and(|pl| (pl - c.right) > c.fs * 0.18);
+        let is_ltr_char = c.ch.is_ascii_alphanumeric()
+            || matches!(c.ch, '.' | '/' | ':' | '_' | '@' | '-' | '+' | '%' | '(' | ')');
+        if need_space
+            && c.ch != ' '
+            && let Some(last) = tokens.last_mut()
+            && !last.1.ends_with(' ')
+        {
+            if last.0 && is_ltr_char {
+                tokens.push((false, " ".to_owned()));
+            } else {
+                last.1.push(' ');
+            }
+        }
+        if c.ch == ' ' {
+            if tokens.last().is_some_and(|t| !t.1.ends_with(' ')) {
+                tokens.push((false, " ".to_owned()));
+            }
+            prev_left = Some(c.left.min(c.ox));
+            continue;
+        }
+        if is_ltr_char {
+            if let Some(last) = tokens.last_mut()
+                && last.0
+            {
+                last.1.push(c.ch);
+            } else {
+                tokens.push((true, c.ch.to_string()));
+            }
+        } else if let Some(last) = tokens.last_mut()
+            && !last.0
+        {
+            last.1.push(c.ch);
+        } else {
+            tokens.push((false, c.ch.to_string()));
+        }
+        prev_left = Some(c.left.min(c.ox));
+    }
+
+    // Reverse embedded LTR tokens back into logical left-to-right order.
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i].0 {
+            let start = i;
+            let mut end = i + 1;
+            while end < tokens.len() {
+                if tokens[end].0
+                    || (tokens[end].1.trim().is_empty()
+                        && end + 1 < tokens.len()
+                        && tokens[end + 1].0)
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            for k in (start..end).rev() {
+                if tokens[k].0 {
+                    let rev: String = tokens[k].1.chars().rev().collect();
+                    out.push_str(&rev);
+                } else {
+                    out.push_str(&tokens[k].1);
+                }
+            }
+            i = end;
+        } else {
+            out.push_str(&tokens[i].1);
+            i += 1;
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn inspect_pdf_page_text_blocks(
@@ -1086,7 +1351,7 @@ fn inspect_pdf_page_text_blocks(
         detail: format!("PDF text page unavailable: {err}"),
     })?;
 
-    let mut runs: Vec<RawTextRun> = Vec::new();
+    let mut all_chars: Vec<CharInfo> = Vec::new();
     let mut image_area_ratio = 0.0f64;
 
     for (obj_idx, obj) in page.objects().iter().enumerate() {
@@ -1111,201 +1376,181 @@ fn inspect_pdf_page_text_blocks(
         if !text_obj.is_visible() {
             continue;
         }
-        let extracted = page_text.for_object(text_obj);
-        let text = if extracted.trim().is_empty() {
-            text_obj.text()
-        } else {
-            extracted
-        };
-        if text.trim().is_empty() {
-            continue;
-        }
 
-        let Ok(quad) = obj.bounds() else {
-            continue;
-        };
-        let left = f64::from(quad.left().value);
-        let bottom = f64::from(quad.bottom().value);
-        let right = f64::from(quad.right().value);
-        let top = f64::from(quad.top().value);
-        let norm = pdf_rect_to_display_norm(left, bottom, right, top, crop_box, rot_deg);
-
-        let font = text_obj.font();
-        let font_name_raw = font.name();
-        let font_family_raw = font.family();
-        let name_lower = font_name_raw.to_ascii_lowercase();
-        let weight_bold = matches!(
-            font.weight(),
-            Ok(PdfFontWeight::Weight600
-                | PdfFontWeight::Weight700Bold
-                | PdfFontWeight::Weight800
-                | PdfFontWeight::Weight900)
-        ) || matches!(font.weight(), Ok(PdfFontWeight::Custom(w)) if w >= 600);
-        let bold = weight_bold
-            || font.is_bold_reenforced()
-            || name_lower.contains("bold")
-            || name_lower.contains("black")
-            || name_lower.contains("heavy");
-        let italic = font.is_italic()
-            || name_lower.contains("italic")
-            || name_lower.contains("oblique");
-
-        let font_size_pt = f64::from(text_obj.scaled_font_size().value).clamp(6.0, 96.0);
-        let color = obj
+        let obj_font = text_obj.font();
+        let obj_font_family_raw = obj_font.family();
+        let obj_fill = obj
             .fill_color()
             .map(|c| format_hex_rgb(c.red(), c.green(), c.blue()))
             .unwrap_or_else(|_| "#111827".to_owned());
 
-        runs.push(RawTextRun {
-            object_index: obj_idx,
-            text,
-            norm,
-            pdf_bounds: [left.min(right), bottom.min(top), left.max(right), bottom.max(top)],
-            font_size_pt,
-            font_family_raw,
-            font_name_raw,
-            bold,
-            italic,
-            color,
-        });
-    }
-
-    // Sort runs top-to-bottom, then left-to-right for deterministic line grouping.
-    runs.sort_by(|a, b| {
-        let ay = (a.norm[1] * 200.0).round() as i64;
-        let by = (b.norm[1] * 200.0).round() as i64;
-        ay.cmp(&by).then_with(|| a.norm[0].total_cmp(&b.norm[0]))
-    });
-
-    let mut groups: Vec<Vec<RawTextRun>> = Vec::new();
-    for run in runs {
-        let mut merged_idx: Option<usize> = None;
-        for (gi, grp) in groups.iter().enumerate() {
-            // Compare against the union bounding box of the group.
-            let mut gx0 = f64::INFINITY;
-            let mut gy0 = f64::INFINITY;
-            let mut gx1 = f64::NEG_INFINITY;
-            let mut gy1 = f64::NEG_INFINITY;
-            let mut g_fs_sum = 0.0;
-            let mut g_chars = 0usize;
-            for r in grp {
-                gx0 = gx0.min(r.norm[0]);
-                gy0 = gy0.min(r.norm[1]);
-                gx1 = gx1.max(r.norm[0] + r.norm[2]);
-                gy1 = gy1.max(r.norm[1] + r.norm[3]);
-                g_fs_sum += r.font_size_pt;
-                g_chars += r.text.chars().count().max(1);
-            }
-            let gh = (gy1 - gy0).max(0.004);
-            let rh = run.norm[3].max(0.004);
-            let overlap_y = (gy1.min(run.norm[1] + run.norm[3]) - gy0.max(run.norm[1])).max(0.0);
-            if overlap_y / gh.min(rh) < 0.55 {
+        let Ok(obj_chars) = page_text.chars_for_object(text_obj) else {
+            continue;
+        };
+        for ch in obj_chars.iter() {
+            let Some(c) = ch.unicode_char() else {
                 continue;
-            }
-            let g_fs = g_fs_sum / (grp.len().max(1) as f64);
-            let fs_ratio = run.font_size_pt / g_fs.max(1.0);
-            if !(0.70..=1.35).contains(&fs_ratio) {
-                continue;
-            }
-            let gap_x = if run.norm[0] > gx1 {
-                run.norm[0] - gx1
-            } else if gx0 > (run.norm[0] + run.norm[2]) {
-                gx0 - (run.norm[0] + run.norm[2])
-            } else {
-                0.0
             };
-            let avg_char_w = ((gx1 - gx0) / (g_chars.max(1) as f64)).clamp(0.005, 0.04);
-            let max_gap = (avg_char_w * 2.2).max(0.032);
-            if gap_x <= max_gap {
-                merged_idx = Some(gi);
-                break;
+            // Skip whitespace & synthetic spaces during style clustering so bogus space colors
+            // never split colored lines; reconstruct_logical_line re-inserts exact word spaces.
+            if c.is_whitespace() || c.is_control() {
+                continue;
             }
-        }
-        if let Some(gi) = merged_idx {
-            groups[gi].push(run);
-        } else {
-            groups.push(vec![run]);
+            let angle = f64::from(ch.angle_degrees().unwrap_or(0.0));
+            if angle.abs() > 25.0 {
+                continue;
+            }
+            let (ox, oy) = ch.origin().unwrap_or((PdfPoints::ZERO, PdfPoints::ZERO));
+            let b = ch
+                .loose_bounds()
+                .or_else(|_| ch.tight_bounds())
+                .unwrap_or(PdfRect::zero());
+            let fs = f64::from(ch.scaled_font_size().value).clamp(5.0, 96.0);
+            let color = ch
+                .fill_color()
+                .map(|col| format_hex_rgb(col.red(), col.green(), col.blue()))
+                .unwrap_or_else(|_| obj_fill.clone());
+            let font_name = ch.font_name();
+            let nl = font_name.to_ascii_lowercase();
+            let weight_bold = matches!(
+                ch.font_weight(),
+                Some(
+                    PdfFontWeight::Weight600
+                        | PdfFontWeight::Weight700Bold
+                        | PdfFontWeight::Weight800
+                        | PdfFontWeight::Weight900
+                )
+            ) || matches!(ch.font_weight(), Some(PdfFontWeight::Custom(w)) if w >= 600);
+            let bold = weight_bold
+                || ch.font_is_bold_reenforced()
+                || nl.contains("bold")
+                || nl.contains("medi")
+                || nl.contains("semi")
+                || nl.contains("demi")
+                || nl.contains("black")
+                || nl.contains("heavy")
+                || nl.contains("bx");
+            let italic = ch.font_is_italic()
+                || nl.contains("ital")
+                || nl.contains("obli")
+                || nl.contains("slant")
+                || nl.contains("cmti");
+            let mapped_family = smart_font_family(
+                &font_name,
+                &obj_font_family_raw,
+                ch.font_is_serif(),
+                ch.font_is_fixed_pitch(),
+                is_rtl_char(c),
+            );
+
+            all_chars.push(CharInfo {
+                ch: c,
+                object_index: obj_idx,
+                ox: f64::from(ox.value),
+                oy: f64::from(oy.value),
+                left: f64::from(b.left().value),
+                bottom: f64::from(b.bottom().value),
+                right: f64::from(b.right().value),
+                top: f64::from(b.top().value),
+                fs,
+                color,
+                font_name,
+                font_family_raw: obj_font_family_raw.clone(),
+                mapped_family,
+                bold,
+                italic,
+            });
         }
     }
 
-    let mut blocks: Vec<PdfTextBlock> = Vec::with_capacity(groups.len());
+    // Group characters by typographic baseline Y (`origin_y`), top-to-bottom.
+    all_chars.sort_by(|a, b| b.oy.total_cmp(&a.oy).then_with(|| a.left.total_cmp(&b.left)));
+    let mut rows: Vec<Vec<CharInfo>> = Vec::new();
+    for c in all_chars {
+        let tol = (c.fs * 0.22).clamp(1.5, 4.0);
+        if let Some(row) = rows.iter_mut().find(|r| (r[0].oy - c.oy).abs() <= tol) {
+            row.push(c);
+        } else {
+            rows.push(vec![c]);
+        }
+    }
+
+    // Split each baseline row into homogeneous style & column spans.
+    let mut spans: Vec<Vec<CharInfo>> = Vec::new();
+    for mut row in rows {
+        row.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let mut cur: Vec<CharInfo> = Vec::new();
+        for c in row {
+            if let Some(last) = cur.last() {
+                let gap = c.left - last.right;
+                let max_gap = (last.fs.max(c.fs) * 1.15).max(10.0);
+                let same_obj = last.object_index == c.object_index;
+                let same_style = last.color == c.color
+                    && last.bold == c.bold
+                    && last.italic == c.italic
+                    && (last.fs - c.fs).abs() <= last.fs.max(c.fs) * 0.14
+                    && last.mapped_family == c.mapped_family;
+                if (gap <= max_gap && same_style) || (same_obj && gap <= max_gap * 1.5) {
+                    cur.push(c);
+                } else {
+                    if !cur.is_empty() {
+                        spans.push(cur);
+                    }
+                    cur = vec![c];
+                }
+            } else {
+                cur.push(c);
+            }
+        }
+        if !cur.is_empty() {
+            spans.push(cur);
+        }
+    }
+
+    let mut blocks: Vec<PdfTextBlock> = Vec::with_capacity(spans.len());
     let mut total_chars = 0usize;
 
-    for (idx, mut grp) in groups.into_iter().enumerate() {
-        let mut nx0 = f64::INFINITY;
-        let mut ny0 = f64::INFINITY;
-        let mut nx1 = f64::NEG_INFINITY;
-        let mut ny1 = f64::NEG_INFINITY;
-        let mut pl = f64::INFINITY;
-        let mut pb = f64::INFINITY;
-        let mut pr = f64::NEG_INFINITY;
-        let mut pt = f64::NEG_INFINITY;
-        let mut fs_sum = 0.0;
-        let mut bold_votes = 0usize;
-        let mut italic_votes = 0usize;
-        let mut object_indices = Vec::with_capacity(grp.len());
-
-        for r in &grp {
-            nx0 = nx0.min(r.norm[0]);
-            ny0 = ny0.min(r.norm[1]);
-            nx1 = nx1.max(r.norm[0] + r.norm[2]);
-            ny1 = ny1.max(r.norm[1] + r.norm[3]);
-            pl = pl.min(r.pdf_bounds[0]);
-            pb = pb.min(r.pdf_bounds[1]);
-            pr = pr.max(r.pdf_bounds[2]);
-            pt = pt.max(r.pdf_bounds[3]);
-            fs_sum += r.font_size_pt;
-            if r.bold {
-                bold_votes += 1;
-            }
-            if r.italic {
-                italic_votes += 1;
-            }
-            object_indices.push(r.object_index);
-        }
-
-        // Inset vertically slightly so inside_rect doesn't bleed into lines above/below.
-        let ph = (pt - pb).max(1.0);
-        let inset_y = (ph * 0.12).min(2.0);
-        let query_rect = PdfRect::new(
-            PdfPoints::new((pb + inset_y) as f32),
-            PdfPoints::new(pl as f32),
-            PdfPoints::new((pt - inset_y).max(pb + inset_y + 0.5) as f32),
-            PdfPoints::new(pr as f32),
-        );
-        let inside_text = page_text.inside_rect(query_rect).trim().to_owned();
-
-        let any_rtl = text_has_rtl(&inside_text) || grp.iter().any(|r| text_has_rtl(&r.text));
-        let final_text = if !inside_text.is_empty() {
-            inside_text
-        } else {
-            if any_rtl {
-                grp.sort_by(|a, b| b.norm[0].total_cmp(&a.norm[0]));
-            } else {
-                grp.sort_by(|a, b| a.norm[0].total_cmp(&b.norm[0]));
-            }
-            grp.iter()
-                .map(|r| r.text.trim())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-
+    for (idx, sp) in spans.into_iter().enumerate() {
+        let final_text = reconstruct_logical_line(&sp);
         if final_text.trim().is_empty() {
             continue;
         }
         total_chars += final_text.chars().filter(|c| !c.is_whitespace()).count();
 
-        let rect_norm = [
-            nx0.clamp(0.0, 0.995),
-            ny0.clamp(0.0, 0.995),
-            (nx1 - nx0).clamp(0.005, 1.0 - nx0.clamp(0.0, 0.995)),
-            (ny1 - ny0).clamp(0.005, 1.0 - ny0.clamp(0.0, 0.995)),
-        ];
-        let avg_fs = (fs_sum / (grp.len().max(1) as f64)).clamp(6.0, 96.0);
-        let first = &grp[0];
+        let mut pl = f64::INFINITY;
+        let mut pb = f64::INFINITY;
+        let mut pr = f64::NEG_INFINITY;
+        let mut pt = f64::NEG_INFINITY;
+        let mut fs_sum = 0.0;
+        let mut oy_list: Vec<f64> = Vec::with_capacity(sp.len());
+        let mut object_indices: Vec<usize> = Vec::new();
+
+        for c in &sp {
+            pl = pl.min(c.left);
+            pb = pb.min(c.bottom);
+            pr = pr.max(c.right);
+            pt = pt.max(c.top);
+            fs_sum += c.fs;
+            oy_list.push(c.oy);
+            object_indices.push(c.object_index);
+        }
+        object_indices.sort_unstable();
+        object_indices.dedup();
+        oy_list.sort_by(|a, b| a.total_cmp(b));
+        let baseline_y_pt = oy_list[oy_list.len() / 2];
+
+        let rect_norm = pdf_rect_to_display_norm(pl, pb, pr, pt, crop_box, rot_deg);
+        let avg_fs = (fs_sum / (sp.len().max(1) as f64)).clamp(5.0, 96.0);
+        let first = &sp[0];
         let is_rtl = text_has_rtl(&final_text);
-        let font_family = map_pdf_font_family(&first.font_family_raw, &first.font_name_raw, is_rtl);
+        let orig_font_name = strip_subset_prefix(&first.font_name).to_owned();
+        let font_family = smart_font_family(
+            &first.font_name,
+            &first.font_family_raw,
+            false,
+            false,
+            is_rtl,
+        );
         let bg_color = sample_perimeter_bg_hex(&rgba_buf, rgba_w, rgba_h, rect_norm);
 
         blocks.push(PdfTextBlock {
@@ -1315,14 +1560,20 @@ fn inspect_pdf_page_text_blocks(
             text: final_text,
             rect: rect_norm,
             font_size_pt: avg_fs,
+            orig_font_name,
             font_family,
-            bold: bold_votes * 2 >= grp.len(),
-            italic: italic_votes * 2 >= grp.len(),
+            bold: first.bold,
+            italic: first.italic,
             color: first.color.clone(),
             bg_color,
             is_rtl,
             object_indices,
             needs_background_patch: false,
+            pdf_rect: [pl, pb, pr, pt],
+            baseline_y_pt,
+            origin_x_pt: pl,
+            right_x_pt: pr,
+            angle_deg: 0.0,
         });
     }
 
@@ -1334,18 +1585,20 @@ fn inspect_pdf_page_text_blocks(
                 continue;
             }
             let r = seg.bounds();
-            let norm = pdf_rect_to_display_norm(
-                f64::from(r.left().value),
-                f64::from(r.bottom().value),
-                f64::from(r.right().value),
-                f64::from(r.top().value),
-                crop_box,
-                rot_deg,
-            );
+            let pl = f64::from(r.left().value);
+            let pb = f64::from(r.bottom().value);
+            let pr = f64::from(r.right().value);
+            let pt = f64::from(r.top().value);
+            let norm = pdf_rect_to_display_norm(pl, pb, pr, pt, crop_box, rot_deg);
             let is_rtl = text_has_rtl(&text);
             let bg_color = sample_perimeter_bg_hex(&rgba_buf, rgba_w, rgba_h, norm);
             let color = sample_foreground_fg_hex(&rgba_buf, rgba_w, rgba_h, norm, &bg_color);
             let font_size_pt = (norm[3] * page_height_pt * 0.78).clamp(7.0, 72.0);
+            let fam = if is_rtl {
+                "IBM Plex Sans Arabic".to_owned()
+            } else {
+                "Segoe UI".to_owned()
+            };
             total_chars += text.chars().filter(|c| !c.is_whitespace()).count();
             blocks.push(PdfTextBlock {
                 id: format!("seg-p{page_index}-{idx}"),
@@ -1354,11 +1607,8 @@ fn inspect_pdf_page_text_blocks(
                 text,
                 rect: norm,
                 font_size_pt,
-                font_family: if is_rtl {
-                    "IBM Plex Sans Arabic".to_owned()
-                } else {
-                    "Segoe UI".to_owned()
-                },
+                orig_font_name: fam.clone(),
+                font_family: fam,
                 bold: false,
                 italic: false,
                 color,
@@ -1366,12 +1616,17 @@ fn inspect_pdf_page_text_blocks(
                 is_rtl,
                 object_indices: Vec::new(),
                 needs_background_patch: true,
+                pdf_rect: [pl, pb, pr, pt],
+                baseline_y_pt: pb + (pt - pb) * 0.22,
+                origin_x_pt: pl,
+                right_x_pt: pr,
+                angle_deg: 0.0,
             });
         }
     }
 
-    let is_scanned_hint =
-        (total_chars < 15 && image_area_ratio >= 0.40) || (blocks.is_empty() && image_area_ratio >= 0.30);
+    let is_scanned_hint = (total_chars < 15 && image_area_ratio >= 0.40)
+        || (blocks.is_empty() && image_area_ratio >= 0.30);
 
     Ok(PdfPageTextInspection {
         page_index,

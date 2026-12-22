@@ -1156,23 +1156,32 @@
         {#each edits as te (te.id)}
           {@const selected = isSelectedItem('textEdit', te.id)}
           {@const inlineEditing = studioBridge.activeInlineEditId === te.id}
+          {@const modified = studioBridge.isTextEditModified(te)}
           {@const scaledFontPx = Math.max(8, te.style.fontSizePt * ptToPx)}
-          <!-- Opaque paper cover hiding original text in live preview -->
-          <div
-            class="absolute pointer-events-none"
-            style={`left: ${(te.origRect[0] * 100).toFixed(3)}%; top: ${(te.origRect[1] * 100).toFixed(3)}%; width: ${(te.origRect[2] * 100).toFixed(3)}%; height: ${(te.origRect[3] * 100).toFixed(3)}%; background-color: ${te.coverColor || '#ffffff'};`}
-          ></div>
+          {@const lineCount = Math.max(1, te.text.split(/\r?\n/).length)}
+          {@const longestLine = Math.max(1, ...te.text.split(/\r?\n/).map((l) => l.length))}
+          {@const autoWidthPct = Math.min(
+            100 - te.rect[0] * 100,
+            Math.max(te.rect[2] * 100, Math.min(92, (longestLine * scaledFontPx * 0.62) / Math.max(1, displayW) * 100 + 2)),
+          )}
+          <!-- Opaque paper cover hiding original text only when actively editing or modified -->
+          {#if inlineEditing || modified}
+            <div
+              class="absolute pointer-events-none"
+              style={`left: ${(te.origRect[0] * 100).toFixed(3)}%; top: ${(te.origRect[1] * 100).toFixed(3)}%; width: ${(te.origRect[2] * 100).toFixed(3)}%; height: ${(te.origRect[3] * 100).toFixed(3)}%; background-color: ${te.coverColor || '#ffffff'};`}
+            ></div>
+          {/if}
 
           {#if inlineEditing}
-            <!-- Live WYSIWYG in-place textarea -->
+            <!-- Live WYSIWYG in-place textarea with tight baseline & horizontal auto-expand -->
             <div
               data-pdf-ann-interactive
               class="absolute z-20"
-              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${Math.max(12, te.rect[2] * 100).toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%;`}
+              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${autoWidthPct.toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%;`}
             >
               <textarea
                 use:autofocusNode
-                rows="1"
+                rows={lineCount}
                 dir={te.style.direction}
                 value={te.text}
                 oninput={(e) =>
@@ -1186,11 +1195,11 @@
                     studioBridge?.onCommitInlineEdit();
                   }
                 }}
-                class="w-full h-full min-h-[1.4em] px-0.5 py-0 rounded-[2px] outline-2 outline-[var(--pin-accent)] resize-both overflow-hidden"
-                style={`font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || te.coverColor || '#ffffff'}; text-align: ${te.style.align}; line-height: ${te.style.lineHeight}; opacity: ${te.style.opacity};`}
+                class="w-full h-full min-h-[1.15em] p-0 m-0 rounded-[2px] outline-2 outline-[var(--pin-accent)] resize-both overflow-hidden"
+                style={`font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || te.coverColor || '#ffffff'}; text-align: ${te.style.align}; line-height: 1.12; opacity: ${te.style.opacity};`}
               ></textarea>
             </div>
-          {:else}
+          {:else if modified}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               data-pdf-ann-interactive

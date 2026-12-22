@@ -241,6 +241,17 @@ mod imp {
             let is_rtl = text_has_rtl(&text);
             let font_size_pt = (nh * frame.page_height_pt * 0.78).clamp(7.0, 72.0);
 
+            let pdf_x0 = nx * frame.page_width_pt;
+            let pdf_x1 = (nx + nw) * frame.page_width_pt;
+            let pdf_y1 = frame.page_height_pt * (1.0 - ny);
+            let pdf_y0 = frame.page_height_pt * (1.0 - (ny + nh));
+            let baseline_y_pt = pdf_y0 + (pdf_y1 - pdf_y0) * 0.22;
+            let fam = if is_rtl {
+                "IBM Plex Sans Arabic".to_owned()
+            } else {
+                "Segoe UI".to_owned()
+            };
+
             blocks.push(PdfTextBlock {
                 id: format!("ocr-p{page_index}-{idx}"),
                 page_index,
@@ -248,11 +259,8 @@ mod imp {
                 text,
                 rect: norm_rect,
                 font_size_pt,
-                font_family: if is_rtl {
-                    "IBM Plex Sans Arabic".to_owned()
-                } else {
-                    "Segoe UI".to_owned()
-                },
+                orig_font_name: fam.clone(),
+                font_family: fam,
                 bold: false,
                 italic: false,
                 color,
@@ -260,6 +268,11 @@ mod imp {
                 is_rtl,
                 object_indices: Vec::new(),
                 needs_background_patch: true,
+                pdf_rect: [pdf_x0, pdf_y0, pdf_x1, pdf_y1],
+                baseline_y_pt,
+                origin_x_pt: pdf_x0,
+                right_x_pt: pdf_x1,
+                angle_deg: 0.0,
             });
         }
 

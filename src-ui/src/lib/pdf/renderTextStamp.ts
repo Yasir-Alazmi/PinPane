@@ -56,9 +56,15 @@ export interface PdfActiveTextEdit {
   text: string;
   origRect: [number, number, number, number];
   rect: [number, number, number, number];
+  origPdfRect?: [number, number, number, number] | null;
+  baselineYPt?: number | null;
+  originXPt?: number | null;
+  rightXPt?: number | null;
+  origFontName?: string | null;
   removeObjectIndices: number[];
   paintCover: boolean;
   coverColor: string;
+  origStyle: PdfTextStyle;
   style: PdfTextStyle;
 }
 
@@ -107,6 +113,7 @@ export interface PdfStudioBridgeState {
   onCommitPendingText: () => void;
   onCancelPendingText: () => void;
   onEnsurePageInspected: (origPageIndex: number) => void;
+  isTextEditModified: (te: PdfActiveTextEdit) => boolean;
 }
 
 export interface RenderedTextStamp {
@@ -119,12 +126,47 @@ export const PDF_FONT_FAMILIES = [
   'IBM Plex Sans Arabic',
   'Cairo',
   'Tajawal',
+  'Amiri',
   'Segoe UI',
   'Arial',
+  'Calibri',
+  'Cambria',
+  'Tahoma',
   'Times New Roman',
   'Georgia',
   'Consolas',
 ] as const;
+
+export function isTextEditRectChanged(te: PdfActiveTextEdit): boolean {
+  return (
+    Math.abs(te.rect[0] - te.origRect[0]) >= 0.002 ||
+    Math.abs(te.rect[1] - te.origRect[1]) >= 0.002 ||
+    Math.abs(te.rect[2] - te.origRect[2]) >= 0.002 ||
+    Math.abs(te.rect[3] - te.origRect[3]) >= 0.002
+  );
+}
+
+export function isTextEditModified(te: PdfActiveTextEdit): boolean {
+  if (te.text !== te.origText) return true;
+  if (isTextEditRectChanged(te)) return true;
+  const a = te.style;
+  const b = te.origStyle;
+  if (!b) return true;
+  return (
+    a.fontFamily !== b.fontFamily ||
+    Math.abs(a.fontSizePt - b.fontSizePt) >= 0.25 ||
+    a.bold !== b.bold ||
+    a.italic !== b.italic ||
+    a.underline !== b.underline ||
+    a.strikethrough !== b.strikethrough ||
+    a.color.toLowerCase() !== b.color.toLowerCase() ||
+    (a.fillColor ?? '').toLowerCase() !== (b.fillColor ?? '').toLowerCase() ||
+    a.align !== b.align ||
+    a.direction !== b.direction ||
+    Math.abs(a.lineHeight - b.lineHeight) >= 0.02 ||
+    Math.abs(a.opacity - b.opacity) >= 0.02
+  );
+}
 
 const RTL_CHAR_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 

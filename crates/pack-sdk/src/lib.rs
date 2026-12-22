@@ -255,16 +255,16 @@ pub struct PdfTextReplacement {
     pub id: String,
     /// Final post-page-ops 0-based page index.
     pub page_index: usize,
-    /// Original pre-page-ops 0-based page index for PDFium object removal pre-pass.
+    /// Original pre-page-ops 0-based page index.
     pub orig_page_index: usize,
     /// Original normalized top-left bounding box `[x, y, w, h]`.
     pub orig_rect: [f64; 4],
     /// Target normalized top-left bounding box `[x, y, w, h]` (may be moved/resized).
     pub new_rect: [f64; 4],
-    /// Original PDFium top-level object indices stripped before sidecar burn-in.
+    /// Original PDFium top-level object indices (kept for protocol compatibility).
     #[serde(default)]
     pub remove_object_indices: Vec<usize>,
-    /// Paint an opaque cover over `orig_rect` (used for scanned OCR lines or Form XObject text).
+    /// Paint an opaque cover over `orig_rect` (used for scanned OCR lines or fallback).
     #[serde(default)]
     pub paint_cover: bool,
     /// Hex RGB color for `orig_rect` cover patch (sampled from page background).
@@ -272,12 +272,52 @@ pub struct PdfTextReplacement {
     pub cover_color: String,
     /// Replacement Unicode text (empty string means delete the original block).
     pub new_text: String,
-    /// 4x HiDPI shaped PNG of the replacement text (supports Arabic RTL & full typography).
+    /// Optional PNG fallback when vector system fonts are unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rendered_png_base64: Option<String>,
-    /// Nominal font size in PDF points for the invisible searchable `3 Tr` Unicode layer.
+    /// Nominal font size in PDF points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size_pt: Option<f64>,
+    /// Exact original PDF user-space bounding box `[left, bottom, right, top]` in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_pdf_rect: Option<[f64; 4]>,
+    /// Exact original PDF baseline Y coordinate in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_y_pt: Option<f64>,
+    /// Exact original PDF left X coordinate in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_x_pt: Option<f64>,
+    /// Exact original PDF right X coordinate in points (for exact RTL right-edge anchoring).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_x_pt: Option<f64>,
+    /// Subset-stripped original PDF font name (e.g. `NimbusRomNo9L-Medi`, `SegoeUI-Bold`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_font_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// False = anchor to exact original baseline `(origin_x_pt / right_x_pt, baseline_y_pt)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_or_resized: Option<bool>,
 }
 
 /// Invisible searchable Unicode text line burned into a scanned PDF page (`3 Tr`).
@@ -764,8 +804,25 @@ mod tests {
                 paint_cover: false,
                 cover_color: "#ffffff".to_owned(),
                 new_text: "نص محرر".to_owned(),
-                rendered_png_base64: Some("BBBB".to_owned()),
+                rendered_png_base64: None,
                 font_size_pt: Some(14.0),
+                orig_pdf_rect: Some([72.0, 700.0, 320.0, 720.0]),
+                baseline_y_pt: Some(704.0),
+                origin_x_pt: Some(72.0),
+                right_x_pt: Some(320.0),
+                orig_font_name: Some("SegoeUI-Bold".to_owned()),
+                font_family: Some("Segoe UI".to_owned()),
+                bold: Some(true),
+                italic: Some(false),
+                underline: Some(false),
+                strikethrough: Some(false),
+                color: Some("#111827".to_owned()),
+                fill_color: None,
+                align: Some("right".to_owned()),
+                direction: Some("rtl".to_owned()),
+                line_height: Some(1.25),
+                opacity: Some(1.0),
+                moved_or_resized: Some(false),
             }],
             ocr_text_layers: vec![PdfSearchableOcrLine {
                 page_index: 0,

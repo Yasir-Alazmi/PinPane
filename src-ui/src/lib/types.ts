@@ -400,6 +400,7 @@ export interface PdfTextBlock {
   rect: [number, number, number, number];
   fontSizePt: number;
   fontFamily: string;
+  origFontName?: string | null;
   bold: boolean;
   italic: boolean;
   color: string;
@@ -407,6 +408,11 @@ export interface PdfTextBlock {
   isRtl: boolean;
   objectIndices: number[];
   needsBackgroundPatch: boolean;
+  pdfRect?: [number, number, number, number] | null;
+  baselineYPt?: number | null;
+  originXPt?: number | null;
+  rightXPt?: number | null;
+  angleDeg?: number;
 }
 
 export interface PdfPageTextInspection {
@@ -442,6 +448,23 @@ export interface PdfTextReplacement {
   newText: string;
   renderedPngBase64?: string | null;
   fontSizePt?: number | null;
+  origPdfRect?: [number, number, number, number] | null;
+  baselineYPt?: number | null;
+  originXPt?: number | null;
+  rightXPt?: number | null;
+  origFontName?: string | null;
+  fontFamily?: string | null;
+  bold?: boolean | null;
+  italic?: boolean | null;
+  underline?: boolean | null;
+  strikethrough?: boolean | null;
+  color?: string | null;
+  fillColor?: string | null;
+  align?: 'left' | 'center' | 'right' | null;
+  direction?: 'auto' | 'rtl' | 'ltr' | null;
+  lineHeight?: number | null;
+  opacity?: number | null;
+  movedOrResized?: boolean;
 }
 
 export interface PdfSearchableOcrLine {

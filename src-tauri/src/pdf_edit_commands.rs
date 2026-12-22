@@ -1,12 +1,10 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use doc_core::{DocumentFormat, DocumentMeta, EditSessionMeta, EditSubFormat, FileFingerprint};
 use engine_pdf::PdfPageTextInspection;
 use pack_sdk::{
-    PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan, PdfPageOp, PdfSearchableOcrLine,
+    PdfAnnotation, PdfApplyStatus, PdfEditPlan, PdfPageOp, PdfSearchableOcrLine,
     PdfTextReplacement,
 };
 use serde::{Deserialize, Serialize};
@@ -38,8 +36,8 @@ pub struct SaveAsPdfResult {
     pub session: Option<EditSessionMeta>,
 }
 
-/// Inspect existing digital PDF text blocks (positions, fonts, colors, background, scanned hint)
-/// on a single page via Core's bundled PDFium actor.
+/// Inspect existing digital PDF text blocks (baseline, exact PDF rects, fonts, colors, background,
+/// scanned hint) on a single page via Core's bundled PDFium actor.
 #[tauri::command]
 pub async fn inspect_pdf_page_text(
     doc_id: String,
@@ -94,53 +92,8 @@ pub async fn ocr_pdf_page(
     .map_err(|e| format!("OCR execution task failed: {e}"))?
 }
 
-struct StripTargets {
-    removals_by_page: HashMap<usize, Vec<usize>>,
-    redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
-}
-
-fn collect_strip_targets(
-    text_replacements: &[PdfTextReplacement],
-    annotations: &[PdfAnnotation],
-) -> StripTargets {
-    let mut removals_by_page: HashMap<usize, Vec<usize>> = HashMap::new();
-    for rep in text_replacements {
-        if !rep.remove_object_indices.is_empty() {
-            removals_by_page
-                .entry(rep.orig_page_index)
-                .or_default()
-                .extend_from_slice(&rep.remove_object_indices);
-        }
-    }
-
-    let mut redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
-    for ann in annotations {
-        if ann.kind == PdfAnnotationKind::Redact
-            && let Some(rect) = ann.rect
-        {
-            let orig_idx = ann.orig_page_index.unwrap_or(ann.page_index);
-            redact_rects_by_page
-                .entry(orig_idx)
-                .or_default()
-                .push(rect);
-        }
-    }
-
-    StripTargets {
-        removals_by_page,
-        redact_rects_by_page,
-    }
-}
-
-fn make_temp_strip_path() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("pinpane-strip-{}-{nanos}.pdf", std::process::id()))
-}
-
-/// Apply PDF page ops, true text replacements, OCR searchable layers & annotations in-place via
-/// Core PDFium pre-strip + isolated `pinpane-pack-pdf` sidecar.
+/// Apply PDF page ops, surgical gradient-preserving vector text replacements, OCR searchable
+/// layers & annotations in-place via the isolated `pinpane-pack-pdf` sidecar.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn save_pdf_edits(
@@ -159,9 +112,6 @@ pub async fn save_pdf_edits(
     }
     state.packs.ensure_pdf_ready()?;
 
-    let text_replacements = text_replacements.unwrap_or_default();
-    let ocr_text_layers = ocr_text_layers.unwrap_or_default();
-
     let path = entry.original_path.clone();
     let baseline_opt = state
         .edit_sessions
@@ -170,42 +120,13 @@ pub async fn save_pdf_edits(
         .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.clone()));
     let settings = state.read_settings().map_err(|e| e.to_string())?;
 
-    // Step 1: If any digital text objects are being replaced/deleted/redacted, strip them
-    // cleanly via PDFium into a temporary staging file before releasing the file handle.
-    let StripTargets {
-        removals_by_page,
-        redact_rects_by_page,
-    } = collect_strip_targets(&text_replacements, &annotations);
-    let mut temp_strip_path: Option<PathBuf> = None;
-    let source_path = if !removals_by_page.is_empty() || !redact_rects_by_page.is_empty() {
-        let staging = make_temp_strip_path();
-        let pdf_actor = state.pdf_actor.clone();
-        let strip_doc_id = doc_id.clone();
-        let staging_clone = staging.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            pdf_actor.strip_text_objects_to_temp(
-                strip_doc_id,
-                removals_by_page,
-                redact_rects_by_page,
-                staging_clone,
-            )
-        })
-        .await
-        .map_err(|e| format!("PDF text-strip task failed: {e}"))?
-        .map_err(|e| e.to_string())?;
-        temp_strip_path = Some(staging.clone());
-        staging
-    } else {
-        path.clone()
-    };
-
     let plan = PdfEditPlan {
-        source_path,
+        source_path: path.clone(),
         target_path: path.clone(),
         page_ops,
         annotations,
-        text_replacements,
-        ocr_text_layers,
+        text_replacements: text_replacements.unwrap_or_default(),
+        ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         expected_baseline: baseline_opt,
         create_backup: settings.edit_create_backup,
         backup_policy: settings.edit_backup_policy,
@@ -221,13 +142,9 @@ pub async fn save_pdf_edits(
         packs.pdf_apply_edits(plan, Some(&app_clone))
     })
     .await
-    .map_err(|e| format!("PDF edit task failed: {e}"));
+    .map_err(|e| format!("PDF edit task failed: {e}"))?;
 
-    if let Some(ref tmp) = temp_strip_path {
-        let _ = std::fs::remove_file(tmp);
-    }
-
-    let applied = match apply_res? {
+    let applied = match apply_res {
         Ok(res) => res,
         Err(err) => {
             let _ = state.pdf_actor.reload_document(doc_id, path);
@@ -280,7 +197,7 @@ pub async fn save_pdf_edits(
     })
 }
 
-/// Apply PDF page ops, text replacements, OCR searchable layers & annotations to a new target path.
+/// Apply PDF page ops, vector text replacements, OCR searchable layers & annotations to a new path.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn save_pdf_edits_as(
@@ -300,9 +217,6 @@ pub async fn save_pdf_edits_as(
     }
     state.packs.ensure_pdf_ready()?;
 
-    let text_replacements = text_replacements.unwrap_or_default();
-    let ocr_text_layers = ocr_text_layers.unwrap_or_default();
-
     let target_buf = PathBuf::from(&target_path);
     if DocumentFormat::from_path(&target_buf) != Some(DocumentFormat::Pdf) {
         return Err(format!(
@@ -316,45 +230,18 @@ pub async fn save_pdf_edits_as(
         return Err("Target PDF is already open in another tab".to_owned());
     }
 
-    let StripTargets {
-        removals_by_page,
-        redact_rects_by_page,
-    } = collect_strip_targets(&text_replacements, &annotations);
-    let mut temp_strip_path: Option<PathBuf> = None;
-    let source_path = if !removals_by_page.is_empty() || !redact_rects_by_page.is_empty() {
-        let staging = make_temp_strip_path();
-        let pdf_actor = state.pdf_actor.clone();
-        let strip_doc_id = doc_id.clone();
-        let staging_clone = staging.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            pdf_actor.strip_text_objects_to_temp(
-                strip_doc_id,
-                removals_by_page,
-                redact_rects_by_page,
-                staging_clone,
-            )
-        })
-        .await
-        .map_err(|e| format!("PDF text-strip task failed: {e}"))?
-        .map_err(|e| e.to_string())?;
-        temp_strip_path = Some(staging.clone());
-        staging
-    } else {
-        entry.original_path.clone()
-    };
-
     let same_target = target_buf == entry.original_path;
     if same_target {
         state.pdf_actor.close_document(doc_id.clone());
     }
 
     let plan = PdfEditPlan {
-        source_path,
+        source_path: entry.original_path.clone(),
         target_path: target_buf.clone(),
         page_ops,
         annotations,
-        text_replacements,
-        ocr_text_layers,
+        text_replacements: text_replacements.unwrap_or_default(),
+        ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         expected_baseline: None,
         create_backup: false,
         backup_policy: "disabled".to_owned(),
@@ -363,17 +250,11 @@ pub async fn save_pdf_edits_as(
 
     let packs = Arc::clone(&state.packs);
     let app_clone = app.clone();
-    let apply_res = tauri::async_runtime::spawn_blocking(move || {
+    let applied = tauri::async_runtime::spawn_blocking(move || {
         packs.pdf_apply_edits(plan, Some(&app_clone))
     })
     .await
-    .map_err(|e| format!("PDF Save As task failed: {e}"));
-
-    if let Some(ref tmp) = temp_strip_path {
-        let _ = std::fs::remove_file(tmp);
-    }
-
-    let applied = apply_res??;
+    .map_err(|e| format!("PDF Save As task failed: {e}"))??;
 
     if applied.status != PdfApplyStatus::Saved {
         if same_target {

@@ -11,6 +11,8 @@
   } from '../../ipc';
   import type { UiStrings } from '../../i18n';
   import {
+    isTextEditModified,
+    isTextEditRectChanged,
     PDF_FONT_FAMILIES,
     renderRichTextStampPng,
     type PdfActiveTextEdit,
@@ -302,7 +304,9 @@
         ...te,
         origRect: [...te.origRect] as [number, number, number, number],
         rect: [...te.rect] as [number, number, number, number],
+        origPdfRect: te.origPdfRect ? ([...te.origPdfRect] as [number, number, number, number]) : null,
         removeObjectIndices: [...te.removeObjectIndices],
+        origStyle: { ...te.origStyle },
         style: { ...te.style },
       })),
       ocrSearchablePages: { ...ocrSearchablePages },
@@ -310,7 +314,7 @@
   }
 
   function hasPendingChanges(): boolean {
-    if (annotations.length > 0 || mergedFiles.length > 0 || textEdits.length > 0) return true;
+    if (annotations.length > 0 || mergedFiles.length > 0 || textEdits.some(isTextEditModified)) return true;
     if (Object.values(ocrSearchablePages).some(Boolean)) return true;
     if (pageSlots.length !== baselinePageCount) return true;
     for (let i = 0; i < pageSlots.length; i++) {
@@ -681,7 +685,7 @@
     const id = `edit-${Date.now()}-${nextSeq++}`;
     const style: PdfTextStyle = {
       fontFamily: block.fontFamily || (block.isRtl ? 'IBM Plex Sans Arabic' : 'Segoe UI'),
-      fontSizePt: Math.max(6, Math.min(96, Math.round(block.fontSizePt))),
+      fontSizePt: Math.max(6, Math.min(96, Math.round(block.fontSizePt * 10) / 10)),
       bold: block.bold,
       italic: block.italic,
       underline: false,
@@ -696,7 +700,6 @@
       opacity: 1,
     };
 
-    pushUndo();
     const entry: PdfActiveTextEdit = {
       id,
       blockId: block.id,
@@ -706,9 +709,15 @@
       text: block.text,
       origRect: [...block.rect] as [number, number, number, number],
       rect: [...block.rect] as [number, number, number, number],
+      origPdfRect: block.pdfRect ? ([...block.pdfRect] as [number, number, number, number]) : null,
+      baselineYPt: block.baselineYPt ?? null,
+      originXPt: block.originXPt ?? null,
+      rightXPt: block.rightXPt ?? null,
+      origFontName: block.origFontName ?? null,
       removeObjectIndices: [...block.objectIndices],
-      paintCover: block.needsBackgroundPatch || block.objectIndices.length === 0,
+      paintCover: block.needsBackgroundPatch || block.source === 'ocr',
       coverColor: block.bgColor || '#ffffff',
+      origStyle: { ...style },
       style,
     };
     textEdits = [...textEdits, entry];
@@ -719,6 +728,10 @@
   }
 
   function onUpdateTextEditText(editId: string, text: string) {
+    const existing = textEdits.find((te) => te.id === editId);
+    if (existing && !isTextEditModified(existing) && text !== existing.origText) {
+      pushUndo();
+    }
     textEdits = textEdits.map((te) => (te.id === editId ? { ...te, text } : te));
     syncDirtyState();
   }
@@ -729,14 +742,14 @@
     activeInlineEditId = null;
     const te = textEdits.find((t) => t.id === id);
     if (!te) return;
-    // If untouched (exact same text & position & no style divergence), keep only if user edited.
-    const sameRect =
-      Math.abs(te.rect[0] - te.origRect[0]) < 0.002 &&
-      Math.abs(te.rect[1] - te.origRect[1]) < 0.002 &&
-      Math.abs(te.rect[2] - te.origRect[2]) < 0.002 &&
-      Math.abs(te.rect[3] - te.origRect[3]) < 0.002;
-    if (te.text === te.origText && sameRect && !te.style.fillColor && !te.style.underline && !te.style.strikethrough) {
-      // Leave in list if user wants to style it; user can click Restore Original anytime.
+    // Zero-destruction dirty guard: if the user clicked a text block and left it
+    // untouched (same text, same position, same style), drop it so original PDF
+    // glyphs and backgrounds are never touched.
+    if (!isTextEditModified(te)) {
+      textEdits = textEdits.filter((t) => t.id !== id);
+      if (selectedItem?.kind === 'textEdit' && selectedItem.id === id) {
+        selectedItem = null;
+      }
     }
     syncDirtyState();
   }
@@ -1218,26 +1231,8 @@
       if (finalIdx < 0) continue;
       let stamp = ann.stampPngBase64 ?? null;
       if (ann.kind === 'freeText' && ann.text) {
-        const dims = getPageDimsPt(ann.origPageIndex);
-        const boxW = ann.rect ? ann.rect[2] * dims.widthPt : 220;
-        const boxH = ann.rect ? ann.rect[3] * dims.heightPt : undefined;
-        const style: PdfTextStyle = {
-          fontFamily: ann.fontFamily || fontFamily,
-          fontSizePt: ann.fontSize || fontSize,
-          bold: Boolean(ann.bold),
-          italic: Boolean(ann.italic),
-          underline: Boolean(ann.underline),
-          strikethrough: Boolean(ann.strikethrough),
-          color: ann.color,
-          fillColor: ann.fillColor ?? null,
-          borderColor: ann.borderColor ?? null,
-          borderWidth: ann.borderColor ? 1 : 0,
-          align: ann.align || 'left',
-          direction: ann.direction || 'auto',
-          lineHeight: ann.lineHeight || 1.35,
-          opacity: ann.opacity,
-        };
-        stamp = renderRichTextStampPng(ann.text, style, boxW, boxH)?.base64 ?? stamp;
+        // pack-pdf v0.5.1 renders FreeText as crisp vector TrueType outlines inside /AP Form XObjects.
+        stamp = null;
       }
       compiledAnnotations.push({
         id: ann.id,
@@ -1269,39 +1264,43 @@
     const compiledReplacements: PdfTextReplacement[] = [];
     const editedBlockKeys = new Set<string>();
     for (const te of textEdits) {
+      if (!isTextEditModified(te)) continue;
       const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === te.origPageIndex);
       if (finalIdx < 0) continue;
       editedBlockKeys.add(`${te.origPageIndex}:${te.blockId}`);
 
-      const dims = getPageDimsPt(te.origPageIndex);
-      const boxW = Math.max(20, te.rect[2] * dims.widthPt);
-      const boxH = Math.max(10, te.rect[3] * dims.heightPt);
       const trimmed = te.text.trim();
-      const rendered = trimmed
-        ? renderRichTextStampPng(trimmed, te.style, boxW, boxH)
-        : null;
-
-      // Expand newRect height slightly if rendered wrapped text grew taller than original box.
-      let newRect: [number, number, number, number] = [...te.rect];
-      if (rendered) {
-        const neededH = Math.min(1 - newRect[1], rendered.heightPt / dims.heightPt);
-        if (neededH > newRect[3]) {
-          newRect = [newRect[0], newRect[1], newRect[2], neededH];
-        }
-      }
+      const movedOrResized = isTextEditRectChanged(te);
 
       compiledReplacements.push({
         id: te.id,
         pageIndex: finalIdx,
         origPageIndex: te.origPageIndex,
         origRect: te.origRect,
-        newRect,
+        newRect: [...te.rect] as [number, number, number, number],
         removeObjectIndices: te.removeObjectIndices,
         paintCover: te.paintCover,
         coverColor: te.coverColor || '#ffffff',
         newText: trimmed,
-        renderedPngBase64: rendered?.base64 ?? null,
+        renderedPngBase64: null,
         fontSizePt: te.style.fontSizePt,
+        origPdfRect: te.origPdfRect ?? null,
+        baselineYPt: te.baselineYPt ?? null,
+        originXPt: te.originXPt ?? null,
+        rightXPt: te.rightXPt ?? null,
+        origFontName: te.origFontName ?? null,
+        fontFamily: te.style.fontFamily,
+        bold: te.style.bold,
+        italic: te.style.italic,
+        underline: te.style.underline,
+        strikethrough: te.style.strikethrough,
+        color: te.style.color,
+        fillColor: te.style.fillColor ?? null,
+        align: te.style.align,
+        direction: te.style.direction,
+        lineHeight: te.style.lineHeight,
+        opacity: te.style.opacity,
+        movedOrResized,
       });
     }
 
@@ -1552,6 +1551,7 @@
       onEnsurePageInspected: (idx) => {
         void ensurePageInspected(idx);
       },
+      isTextEditModified,
     });
   });
 
@@ -1754,6 +1754,9 @@
       class="h-[24px] px-1.5 rounded-md border text-[11px] outline-none cursor-pointer max-w-[140px]"
       style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle); color: var(--pin-text);"
     >
+      {#if fontFamily && !(PDF_FONT_FAMILIES as readonly string[]).includes(fontFamily)}
+        <option value={fontFamily}>{fontFamily}</option>
+      {/if}
       {#each PDF_FONT_FAMILIES as fam}
         <option value={fam}>{fam}</option>
       {/each}

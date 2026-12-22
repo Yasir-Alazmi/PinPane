@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod vector_text;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
@@ -222,6 +224,8 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
     overlay_pages.extend(redacts_by_page.keys().copied());
 
     let mut img_seq: usize = 0;
+    let mut font_seq: usize = 0;
+    let mut gs_seq: usize = 0;
     for page_idx in overlay_pages {
         let page_id = page_ids[page_idx];
         let reps = replacements_by_page
@@ -236,7 +240,16 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
             .get(&page_idx)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        apply_page_content_burnins(&mut doc, page_id, reps, ocr_lines, redacts, &mut img_seq)?;
+        apply_page_content_burnins(
+            &mut doc,
+            page_id,
+            reps,
+            ocr_lines,
+            redacts,
+            &mut img_seq,
+            &mut font_seq,
+            &mut gs_seq,
+        )?;
     }
 
     for ann in &plan.annotations {
@@ -910,6 +923,7 @@ fn format_invisible_unicode_text_op(
     ops
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_page_content_burnins(
     doc: &mut Document,
     page_id: ObjectId,
@@ -917,35 +931,64 @@ fn apply_page_content_burnins(
     ocr_lines: &[&PdfSearchableOcrLine],
     redacts: &[&PdfAnnotation],
     img_seq: &mut usize,
+    font_seq: &mut usize,
+    gs_seq: &mut usize,
 ) -> Result<(), String> {
     let page_box = resolve_page_box(doc, page_id);
     let rot_deg = page_rotate_deg(doc, page_id);
 
-    // Collect every UTF-16 code unit used across replacements + OCR layers on this page.
-    let mut used_units: BTreeSet<u16> = BTreeSet::new();
+    // Step 1: Gradient-preserving surgical removal of ONLY the targeted digital text operators
+    // (for both existing-text replacements AND permanent redactions).
+    let mut strip_regions: Vec<vector_text::TargetStripRegion> =
+        Vec::with_capacity(replacements.len() + redacts.len());
     for rep in replacements {
-        for u in rep.new_text.trim().encode_utf16() {
-            used_units.insert(u);
-        }
+        let pdf_rect = rep
+            .orig_pdf_rect
+            .unwrap_or_else(|| display_norm_rect_to_pdf(rep.orig_rect, page_box, rot_deg));
+        strip_regions.push(vector_text::TargetStripRegion {
+            pdf_rect,
+            baseline_y_pt: rep.baseline_y_pt,
+            font_size_pt: rep.font_size_pt,
+        });
     }
+    for ann in redacts {
+        let norm = ann.rect.unwrap_or([0.1, 0.1, 0.25, 0.06]);
+        let pdf_rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+        strip_regions.push(vector_text::TargetStripRegion {
+            pdf_rect,
+            baseline_y_pt: None,
+            font_size_pt: None,
+        });
+    }
+
+    let strip_hits = if !strip_regions.is_empty() {
+        vector_text::surgical_strip_page_text(doc, page_id, &strip_regions).unwrap_or_else(|_| {
+            vec![0usize; strip_regions.len()]
+        })
+    } else {
+        Vec::new()
+    };
+
+    // Collect UTF-16 code units for invisible 3 Tr searchable OCR layers (and PNG fallback).
+    let mut used_units: BTreeSet<u16> = BTreeSet::new();
     for line in ocr_lines {
         for u in line.text.trim().encode_utf16() {
             used_units.insert(u);
         }
     }
 
-    let font_name = "PinUniF0";
-    if !used_units.is_empty() {
-        let font_id = build_unicode_searchable_font(doc, &used_units);
-        insert_page_resource(doc, page_id, b"Font", font_name, font_id)?;
-    }
-
     let mut ops = String::new();
+    let mut fallback_reps_needing_3tr: Vec<(&PdfTextReplacement, [f64; 4])> = Vec::new();
 
-    // 1. Burn in existing-text replacements (cover patch + 4x HiDPI image + searchable 3 Tr layer).
-    for rep in replacements {
-        if rep.paint_cover {
-            let orig = display_norm_rect_to_pdf(rep.orig_rect, page_box, rot_deg);
+    // 1. Burn in existing-text replacements as 100% VECTOR TrueType CIDFontType2 text!
+    for (ri, rep) in replacements.iter().enumerate() {
+        let stripped_count = *strip_hits.get(ri).unwrap_or(&0);
+        // Only paint opaque background cover for scanned OCR blocks or if surgical strip matched 0 ops.
+        let need_cover = rep.paint_cover || stripped_count == 0;
+        if need_cover {
+            let orig = rep
+                .orig_pdf_rect
+                .unwrap_or_else(|| display_norm_rect_to_pdf(rep.orig_rect, page_box, rot_deg));
             let pad = 0.8;
             let x0 = (orig[0] - pad).max(page_box[0]);
             let y0 = (orig[1] - pad).max(page_box[1]);
@@ -966,30 +1009,97 @@ fn apply_page_content_burnins(
 
         if !rep.new_text.trim().is_empty() {
             let target = display_norm_rect_to_pdf(rep.new_rect, page_box, rot_deg);
-            let tw = (target[2] - target[0]).max(4.0);
             let th = (target[3] - target[1]).max(4.0);
-
-            if let Some(ref b64) = rep.rendered_png_base64
-                && !b64.trim().is_empty()
+            let fs = rep
+                .font_size_pt
+                .unwrap_or_else(|| (th * 0.75).clamp(6.0, 72.0));
+            let moved = rep.moved_or_resized.unwrap_or(false);
+            let exact_anchor = if !moved
+                && let (Some(ox), Some(rx), Some(by)) =
+                    (rep.origin_x_pt, rep.right_x_pt, rep.baseline_y_pt)
             {
-                let img_id = embed_rgba_png_xobject(doc, b64)?;
-                let img_name = format!("PinImg{}", *img_seq);
-                *img_seq += 1;
-                insert_page_resource(doc, page_id, b"XObject", &img_name, img_id)?;
-                ops.push_str(&format!(
-                    "q {tw:.3} 0 0 {th:.3} {:.3} {:.3} cm /{img_name} Do Q\n",
-                    target[0], target[1]
-                ));
-            }
+                Some((ox, rx, by))
+            } else {
+                None
+            };
+            let color_rgb = rep
+                .color
+                .as_deref()
+                .map(parse_hex_color)
+                .unwrap_or([0.07, 0.09, 0.15]);
+            let fill_rgb = rep
+                .fill_color
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && !s.eq_ignore_ascii_case("transparent")
+                        && !s.eq_ignore_ascii_case("none")
+                })
+                .map(parse_hex_color);
+            let spec = vector_text::VectorTextSpec {
+                text: &rep.new_text,
+                font_family: rep.font_family.as_deref().unwrap_or("Segoe UI"),
+                orig_font_name: rep.orig_font_name.as_deref(),
+                font_size_pt: fs,
+                bold: rep.bold.unwrap_or(false),
+                italic: rep.italic.unwrap_or(false),
+                underline: rep.underline.unwrap_or(false),
+                strikethrough: rep.strikethrough.unwrap_or(false),
+                color_rgb,
+                fill_rgb,
+                opacity: rep.opacity.unwrap_or(1.0).clamp(0.05, 1.0) as f32,
+                align: rep.align.as_deref().unwrap_or("left"),
+                direction: rep.direction.as_deref().unwrap_or("auto"),
+                line_height: rep.line_height.unwrap_or(1.25),
+                target_rect: target,
+                page_box,
+                exact_anchor,
+            };
 
-            let fs = rep.font_size_pt.unwrap_or_else(|| (th * 0.75).clamp(6.0, 72.0));
-            ops.push_str(&format_invisible_unicode_text_op(
-                font_name,
-                &rep.new_text,
-                target,
-                fs,
-            ));
+            if let Ok(vec_out) = vector_text::build_vector_text_ops(doc, &spec, font_seq, gs_seq) {
+                insert_page_resource(doc, page_id, b"Font", &vec_out.font_res_name, vec_out.font_id)?;
+                if let Some((gs_name, gs_obj)) = vec_out.gs_id {
+                    insert_page_resource(doc, page_id, b"ExtGState", &gs_name, gs_obj)?;
+                }
+                ops.push_str(&vec_out.ops);
+            } else {
+                // Emergency fallback when no system TTF fonts exist: PNG + 3 Tr layer
+                if let Some(ref b64) = rep.rendered_png_base64
+                    && !b64.trim().is_empty()
+                {
+                    let tw = (target[2] - target[0]).max(4.0);
+                    let img_id = embed_rgba_png_xobject(doc, b64)?;
+                    let img_name = format!("PinImg{}", *img_seq);
+                    *img_seq += 1;
+                    insert_page_resource(doc, page_id, b"XObject", &img_name, img_id)?;
+                    ops.push_str(&format!(
+                        "q {tw:.3} 0 0 {th:.3} {:.3} {:.3} cm /{img_name} Do Q\n",
+                        target[0], target[1]
+                    ));
+                }
+                for u in rep.new_text.trim().encode_utf16() {
+                    used_units.insert(u);
+                }
+                fallback_reps_needing_3tr.push((rep, target));
+            }
         }
+    }
+
+    let font_name = "PinUniF0";
+    if !used_units.is_empty() {
+        let font_id = build_unicode_searchable_font(doc, &used_units);
+        insert_page_resource(doc, page_id, b"Font", font_name, font_id)?;
+    }
+    for (rep, target) in fallback_reps_needing_3tr {
+        let th = (target[3] - target[1]).max(4.0);
+        let fs = rep.font_size_pt.unwrap_or_else(|| (th * 0.75).clamp(6.0, 72.0));
+        ops.push_str(&format_invisible_unicode_text_op(
+            font_name,
+            &rep.new_text,
+            target,
+            fs,
+        ));
     }
 
     // 2. Burn in invisible searchable OCR text layers (`3 Tr`).
@@ -1544,7 +1654,54 @@ fn apply_annotation(
                 annot.set("Contents", encode_pdf_utf16be(text));
             }
 
-            let ap_id = if let Some(ref b64) = ann.stamp_png_base64
+            let ap_id = if let Some(ref text) = ann.text
+                && !text.trim().is_empty()
+            {
+                let mut f_seq = 0usize;
+                let mut g_seq = 0usize;
+                let spec = vector_text::VectorTextSpec {
+                    text,
+                    font_family: ann.font_family.as_deref().unwrap_or("Segoe UI"),
+                    orig_font_name: None,
+                    font_size_pt: font_size,
+                    bold: ann.bold.unwrap_or(false),
+                    italic: ann.italic.unwrap_or(false),
+                    underline: ann.underline.unwrap_or(false),
+                    strikethrough: ann.strikethrough.unwrap_or(false),
+                    color_rgb: rgb,
+                    fill_rgb,
+                    opacity,
+                    align: ann.align.as_deref().unwrap_or("left"),
+                    direction: ann.direction.as_deref().unwrap_or("auto"),
+                    line_height: ann.line_height.unwrap_or(1.35),
+                    target_rect: [0.0, 0.0, w, h],
+                    page_box: [0.0, 0.0, w, h],
+                    exact_anchor: None,
+                };
+                if let Ok(vec_out) =
+                    vector_text::build_vector_text_ops(doc, &spec, &mut f_seq, &mut g_seq)
+                {
+                    let mut font_map = Dictionary::new();
+                    font_map.set(
+                        vec_out.font_res_name.as_bytes().to_vec(),
+                        Object::Reference(vec_out.font_id),
+                    );
+                    let mut resources = Dictionary::new();
+                    resources.set("Font", Object::Dictionary(font_map));
+                    if let Some((gs_name, gs_obj)) = vec_out.gs_id {
+                        let mut gs_map = Dictionary::new();
+                        gs_map.set(gs_name.as_bytes().to_vec(), Object::Reference(gs_obj));
+                        resources.set("ExtGState", Object::Dictionary(gs_map));
+                    }
+                    add_form_xobject(doc, [0.0, 0.0, w, h], resources, vec_out.ops.into_bytes())
+                } else if let Some(ref b64) = ann.stamp_png_base64
+                    && !b64.trim().is_empty()
+                {
+                    build_png_stamp_ap(doc, b64, w, h, opacity)?
+                } else {
+                    build_helvetica_freetext_ap(doc, text, w, h, font_size, rgb, opacity)
+                }
+            } else if let Some(ref b64) = ann.stamp_png_base64
                 && !b64.trim().is_empty()
             {
                 build_png_stamp_ap(doc, b64, w, h, opacity)?
@@ -2096,6 +2253,23 @@ mod tests {
                 new_text: "النص الجديد Edited".to_owned(),
                 rendered_png_base64: Some(stamp_b64),
                 font_size_pt: Some(14.0),
+                orig_pdf_rect: None,
+                baseline_y_pt: None,
+                origin_x_pt: None,
+                right_x_pt: None,
+                orig_font_name: None,
+                font_family: Some("Segoe UI".to_owned()),
+                bold: Some(true),
+                italic: Some(false),
+                underline: Some(false),
+                strikethrough: Some(false),
+                color: Some("#111827".to_owned()),
+                fill_color: None,
+                align: Some("right".to_owned()),
+                direction: Some("rtl".to_owned()),
+                line_height: Some(1.25),
+                opacity: Some(1.0),
+                moved_or_resized: Some(false),
             }],
             ocr_text_layers: vec![PdfSearchableOcrLine {
                 page_index: 0,
@@ -2145,12 +2319,21 @@ mod tests {
             ]
         );
 
-        // Verify /Resources has PinUniF0 font and PinImg0 XObject for burned-in text replacement.
+        // Verify /Resources has PinUniF0 (OCR searchable font) and either PinVecF0 (vector font)
+        // or PinImg0 (emergency PNG fallback on headless hosts without system fonts).
         let resources = page_dict.get(b"Resources")?.as_dict()?;
         let fonts = resources.get(b"Font")?.as_dict()?;
         assert!(fonts.has(b"PinUniF0"), "must register PinUniF0 searchable Unicode font");
-        let xobjs = resources.get(b"XObject")?.as_dict()?;
-        assert!(xobjs.has(b"PinImg0"), "must register PinImg0 burned-in replacement image");
+        let has_vector = fonts.has(b"PinVecF0");
+        let has_png_fallback = resources
+            .get(b"XObject")
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .is_some_and(|x| x.has(b"PinImg0"));
+        assert!(
+            has_vector || has_png_fallback,
+            "must embed either PinVecF0 true vector font or PinImg0 fallback"
+        );
 
         fs::remove_dir_all(&dir)?;
         Ok(())
