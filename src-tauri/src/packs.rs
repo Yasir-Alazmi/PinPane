@@ -159,7 +159,19 @@ impl PackRegistryFile {
     }
 }
 
+fn validate_sidecar_handshake(pack: SidecarPack, handshake: &PackHandshake) -> Result<(), String> {
+    let expected_id = pack.pack_id();
+    if handshake.pack_id != expected_id || handshake.protocol_version != PROTOCOL_VERSION {
+        return Err(format!(
+            "Incompatible {expected_id} sidecar handshake (id={}, protocol={})",
+            handshake.pack_id, handshake.protocol_version
+        ));
+    }
+    Ok(())
+}
+
 struct SidecarRuntime {
+    pack_id: &'static str,
     child: Child,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
@@ -169,7 +181,8 @@ struct SidecarRuntime {
 }
 
 impl SidecarRuntime {
-    fn spawn(bin_path: &Path) -> Result<Self, String> {
+    fn spawn(pack: SidecarPack, bin_path: &Path) -> Result<Self, String> {
+        let pack_id = pack.pack_id();
         let mut cmd = Command::new(bin_path);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -178,7 +191,7 @@ impl SidecarRuntime {
 
         let mut child = cmd.spawn().map_err(|err| {
             format!(
-                "Failed spawning Office sidecar at {}: {err}",
+                "Failed spawning {pack_id} sidecar at {}: {err}",
                 bin_path.display()
             )
         })?;
@@ -186,13 +199,14 @@ impl SidecarRuntime {
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| "Office sidecar stdin pipe unavailable".to_owned())?;
+            .ok_or_else(|| format!("{pack_id} sidecar stdin pipe unavailable"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "Office sidecar stdout pipe unavailable".to_owned())?;
+            .ok_or_else(|| format!("{pack_id} sidecar stdout pipe unavailable"))?;
 
         let mut runtime = Self {
+            pack_id,
             child,
             stdin: BufWriter::new(stdin),
             stdout: BufReader::new(stdout),
@@ -202,12 +216,9 @@ impl SidecarRuntime {
         };
 
         let handshake: PackHandshake = runtime.call(PackMethod::Handshake)?;
-        if handshake.pack_id != OFFICE_PACK_ID || handshake.protocol_version != PROTOCOL_VERSION {
+        if let Err(err) = validate_sidecar_handshake(pack, &handshake) {
             runtime.shutdown_best_effort();
-            return Err(format!(
-                "Incompatible Office sidecar handshake (id={}, protocol={})",
-                handshake.pack_id, handshake.protocol_version
-            ));
+            return Err(err);
         }
 
         runtime.last_used_at = Instant::now();
@@ -215,29 +226,30 @@ impl SidecarRuntime {
     }
 
     fn call<T: serde::de::DeserializeOwned>(&mut self, method: PackMethod) -> Result<T, String> {
+        let pack_id = self.pack_id;
         self.last_used_at = Instant::now();
         let req_id = self.next_req_id;
         self.next_req_id = self.next_req_id.saturating_add(1);
 
         let request = PackRequest { id: req_id, method };
         serde_json::to_writer(&mut self.stdin, &request)
-            .map_err(|e| format!("Failed serializing sidecar RPC request: {e}"))?;
+            .map_err(|e| format!("Failed serializing {pack_id} sidecar RPC request: {e}"))?;
         self.stdin
             .write_all(b"\n")
             .and_then(|()| self.stdin.flush())
-            .map_err(|e| format!("Failed writing to Office sidecar stdin: {e}"))?;
+            .map_err(|e| format!("Failed writing to {pack_id} sidecar stdin: {e}"))?;
 
         let mut line = String::new();
         let read = self
             .stdout
             .read_line(&mut line)
-            .map_err(|e| format!("Failed reading from Office sidecar stdout: {e}"))?;
+            .map_err(|e| format!("Failed reading from {pack_id} sidecar stdout: {e}"))?;
         if read == 0 {
-            return Err("Office sidecar exited before sending RPC response".to_owned());
+            return Err(format!("{pack_id} sidecar exited before sending RPC response"));
         }
 
         let resp: PackResponse = serde_json::from_str(line.trim())
-            .map_err(|e| format!("Invalid JSON-RPC response from Office sidecar: {e}"))?;
+            .map_err(|e| format!("Invalid JSON-RPC response from {pack_id} sidecar: {e}"))?;
         if resp.id != req_id {
             return Err(format!(
                 "Sidecar RPC ID mismatch: expected {req_id}, got {}",
@@ -1088,7 +1100,7 @@ impl PackManager {
                 None => true,
             };
             if needs_spawn {
-                *guard = Some(SidecarRuntime::spawn(bin_path)?);
+                *guard = Some(SidecarRuntime::spawn(pack, bin_path)?);
                 spawned_now = true;
             }
 
@@ -1810,5 +1822,34 @@ mod tests {
         assert_eq!(mgr.clear_office_cache()?, 0);
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn sidecar_handshake_validates_requested_pack_id() {
+        let pdf_hs = PackHandshake {
+            pack_id: PDF_STUDIO_PACK_ID.to_owned(),
+            pack_version: "0.4.1".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: vec!["annotate".to_owned()],
+            supported_extensions: vec!["pdf".to_owned()],
+        };
+        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &pdf_hs).is_ok());
+        assert!(validate_sidecar_handshake(SidecarPack::Office, &pdf_hs).is_err());
+
+        let office_hs = PackHandshake {
+            pack_id: OFFICE_PACK_ID.to_owned(),
+            pack_version: "0.4.1".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            capabilities: vec!["convertToPdf".to_owned()],
+            supported_extensions: vec!["docx".to_owned()],
+        };
+        assert!(validate_sidecar_handshake(SidecarPack::Office, &office_hs).is_ok());
+        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &office_hs).is_err());
+
+        let bad_proto = PackHandshake {
+            protocol_version: PROTOCOL_VERSION + 1,
+            ..pdf_hs
+        };
+        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &bad_proto).is_err());
     }
 }

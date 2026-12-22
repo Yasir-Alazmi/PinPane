@@ -795,6 +795,8 @@
       }
       return ok;
     } catch (err) {
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
       onShowToast?.(String(err), 'error');
       return false;
     } finally {
@@ -862,6 +864,8 @@
       }
       return true;
     } catch (err) {
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
       onShowToast?.(String(err), 'error');
       return false;
     } finally {

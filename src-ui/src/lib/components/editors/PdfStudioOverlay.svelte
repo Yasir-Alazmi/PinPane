@@ -569,9 +569,13 @@
         saveDecisionOpen = true;
         return false;
       }
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
       onShowToast?.(strings.pdfSaveErrorToast(res.detail || 'unknown error'), 'error');
       return false;
     } catch (err) {
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
       onShowToast?.(strings.pdfSaveErrorToast(String(err)), 'error');
       return false;
     } finally {
@@ -614,6 +618,8 @@
       }
       return true;
     } catch (err) {
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
       onShowToast?.(strings.pdfSaveErrorToast(String(err)), 'error');
       return false;
     } finally {
