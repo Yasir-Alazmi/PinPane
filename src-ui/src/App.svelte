@@ -121,6 +121,7 @@
   let matchedPages = $state<number[]>([]);
   let matchCursor = $state(0);
   let jumpTarget = $state<{ page: number; seq: number } | null>(null);
+  let secondaryJumpTarget = $state<{ page: number; seq: number } | null>(null);
   let jumpSeq = 0;
 
   let viewerMatches = $state<{ total: number; current: number }>({ total: 0, current: 0 });
@@ -2089,7 +2090,9 @@
             defaultShowThumbnails={settings.pdfShowThumbnails}
             matchedPages={paneTab.meta.id === activeTabId ? matchedPages : []}
             activeMatchPage={paneTab.meta.id === activeTabId ? activeMatchPage : null}
-            jumpTarget={paneTab.meta.id === activeTabId ? jumpTarget : null}
+            jumpTarget={paneKind === 'secondary'
+              ? (pdfDiffEnabled ? secondaryJumpTarget : null)
+              : (paneTab.meta.id === activeTabId ? jumpTarget : null)}
             editState={paneEdit}
             editBusy={editBusyDocId === paneTab.meta.id}
             editSaveMode={settings.editSaveMode}
@@ -2103,6 +2106,15 @@
               tabs = tabs.map((t) =>
                 t.meta.id === paneTab.meta.id ? { ...t, currentPage: page } : t,
               );
+              if (
+                pdfDiffEnabled &&
+                paneKind === 'primary' &&
+                secondaryTab &&
+                secondaryTab.currentPage !== page
+              ) {
+                jumpSeq += 1;
+                secondaryJumpTarget = { page, seq: jumpSeq };
+              }
             }}
             onViewStateChange={(patch: {
               viewMode?: OpenTab['viewMode'];
@@ -2266,7 +2278,9 @@
             ? { ...t, currentPage: pageIndex }
             : t,
         );
-        jumpToMatchedPage(pageIndex);
+        jumpSeq += 1;
+        jumpTarget = { page: pageIndex, seq: jumpSeq };
+        secondaryJumpTarget = { page: pageIndex, seq: jumpSeq };
       }}
       onDiffOverlayChange={(next: PdfDiffOverlayState | null) => {
         pdfDiffOverlay = next;
@@ -2492,7 +2506,16 @@
                   type="button"
                   onclick={() => {
                     pdfDiffEnabled = !pdfDiffEnabled;
-                    if (!pdfDiffEnabled) pdfDiffOverlay = null;
+                    if (!pdfDiffEnabled) {
+                      pdfDiffOverlay = null;
+                    } else if (
+                      activeTab &&
+                      secondaryTab &&
+                      secondaryTab.currentPage !== activeTab.currentPage
+                    ) {
+                      jumpSeq += 1;
+                      secondaryJumpTarget = { page: activeTab.currentPage, seq: jumpSeq };
+                    }
                   }}
                   title={strings.pdfDiffToggleBtn}
                   class="h-5 px-1.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
