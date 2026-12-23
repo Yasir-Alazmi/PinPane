@@ -12,8 +12,8 @@ use doc_core::{AtomicFileWriter, BackupPolicy, DocError, EditSessionMeta};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use pack_sdk::{
     PDF_STUDIO_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackMethod, PackRequest, PackResponse,
-    PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfEditPlan, PdfPageOp,
-    PdfSearchableOcrLine, PdfTextReplacement,
+    PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfEditPlan,
+    PdfFormFieldUpdate, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
 };
 
 fn build_handshake() -> PackHandshake {
@@ -286,6 +286,15 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
             )
         })?;
         apply_annotation(&mut doc, page_id, ann)?;
+    }
+
+    if !plan.form_field_updates.is_empty() || plan.flatten_forms {
+        apply_form_field_updates(
+            &mut doc,
+            &page_ids,
+            &plan.form_field_updates,
+            plan.flatten_forms,
+        )?;
     }
 
     doc.prune_objects();
@@ -2003,6 +2012,583 @@ fn apply_annotation(
     append_page_annot(doc, page_id, annot_id)
 }
 
+fn resolve_form_attr<'a>(
+    doc: &'a Document,
+    dict: &'a Dictionary,
+    key: &[u8],
+) -> Option<&'a Object> {
+    let mut cur = dict;
+    for _ in 0..8 {
+        if let Ok(obj) = cur.get(key) {
+            return Some(obj);
+        }
+        let parent_ref = cur.get(b"Parent").ok()?.as_reference().ok()?;
+        cur = doc.get_dictionary(parent_ref).ok()?;
+    }
+    None
+}
+
+fn detect_form_widget_on_state(doc: &Document, dict: &Dictionary) -> String {
+    let ap_dict = match dict.get(b"AP").ok() {
+        Some(Object::Dictionary(d)) => Some(d),
+        Some(Object::Reference(r)) => doc.get_dictionary(*r).ok(),
+        _ => None,
+    };
+    if let Some(ap) = ap_dict {
+        let n_dict = match ap.get(b"N").ok() {
+            Some(Object::Dictionary(d)) => Some(d),
+            Some(Object::Reference(r)) => doc.get_dictionary(*r).ok(),
+            _ => None,
+        };
+        if let Some(nd) = n_dict {
+            for (k, _) in nd {
+                let name = String::from_utf8_lossy(k);
+                if name != "Off" {
+                    return name.into_owned();
+                }
+            }
+        }
+    }
+    "Yes".to_owned()
+}
+
+fn parse_form_da_font_size(da: &str) -> f64 {
+    let tokens: Vec<&str> = da.split_whitespace().collect();
+    for win in tokens.windows(2) {
+        if win[1] == "Tf"
+            && let Ok(sz) = win[0].parse::<f64>()
+            && sz > 1.0
+        {
+            return sz.clamp(6.0, 48.0);
+        }
+    }
+    11.0
+}
+
+fn build_checkbox_ap_xobject(
+    doc: &mut Document,
+    disp_w: f64,
+    disp_h: f64,
+    rot_deg: i64,
+    checked: bool,
+) -> ObjectId {
+    let lw = (disp_w.min(disp_h) * 0.08).clamp(0.8, 2.2);
+    let mut stream = format!(
+        "q 1 1 1 rg 0 0 {disp_w:.3} {disp_h:.3} re f 0.25 0.30 0.38 RG {lw:.3} w {:.3} {:.3} {:.3} {:.3} re S ",
+        lw * 0.5,
+        lw * 0.5,
+        (disp_w - lw).max(1.0),
+        (disp_h - lw).max(1.0)
+    );
+    if checked {
+        let cw = (disp_w.min(disp_h) * 0.14).clamp(1.2, 3.2);
+        stream.push_str(&format!(
+            "0.07 0.32 0.72 RG {cw:.3} w 1 J 1 j {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l S ",
+            disp_w * 0.20,
+            disp_h * 0.48,
+            disp_w * 0.42,
+            disp_h * 0.24,
+            disp_w * 0.80,
+            disp_h * 0.76
+        ));
+    }
+    stream.push_str("Q\n");
+    add_rotated_form_xobject(doc, disp_w, disp_h, rot_deg, Dictionary::new(), stream.into_bytes())
+}
+
+fn build_radio_ap_xobject(
+    doc: &mut Document,
+    disp_w: f64,
+    disp_h: f64,
+    rot_deg: i64,
+    selected: bool,
+) -> ObjectId {
+    let cx = disp_w * 0.5;
+    let cy = disp_h * 0.5;
+    let r = (disp_w.min(disp_h) * 0.44).max(2.0);
+    let k = 0.552_284_75;
+    let lw = (r * 0.16).clamp(0.8, 2.0);
+    let mut stream = format!(
+        "q 1 1 1 rg 0.25 0.30 0.38 RG {lw:.3} w \
+         {:.3} {:.3} m \
+         {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+         {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+         {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+         {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c B ",
+        cx + r,
+        cy,
+        cx + r,
+        cy + r * k,
+        cx + r * k,
+        cy + r,
+        cx,
+        cy + r,
+        cx - r * k,
+        cy + r,
+        cx - r,
+        cy + r * k,
+        cx - r,
+        cy,
+        cx - r,
+        cy - r * k,
+        cx - r * k,
+        cy - r,
+        cx,
+        cy - r,
+        cx + r * k,
+        cy - r,
+        cx + r,
+        cy - r * k,
+        cx + r,
+        cy,
+    );
+    if selected {
+        let ir = r * 0.52;
+        stream.push_str(&format!(
+            "0.07 0.32 0.72 rg \
+             {:.3} {:.3} m \
+             {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+             {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+             {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c \
+             {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c f ",
+            cx + ir,
+            cy,
+            cx + ir,
+            cy + ir * k,
+            cx + ir * k,
+            cy + ir,
+            cx,
+            cy + ir,
+            cx - ir * k,
+            cy + ir,
+            cx - ir,
+            cy + ir * k,
+            cx - ir,
+            cy,
+            cx - ir,
+            cy - ir * k,
+            cx - ir * k,
+            cy - ir,
+            cx,
+            cy - ir,
+            cx + ir * k,
+            cy - ir,
+            cx + ir,
+            cy - ir * k,
+            cx + ir,
+            cy,
+        ));
+    }
+    stream.push_str("Q\n");
+    add_rotated_form_xobject(doc, disp_w, disp_h, rot_deg, Dictionary::new(), stream.into_bytes())
+}
+
+fn apply_form_field_updates(
+    doc: &mut Document,
+    page_ids: &[ObjectId],
+    updates: &[PdfFormFieldUpdate],
+    flatten_forms: bool,
+) -> Result<(), String> {
+    let mut f_seq: usize = 0;
+    let mut g_seq: usize = 0;
+
+    for u in updates {
+        let Some(&page_id) = page_ids.get(u.page_index) else {
+            continue;
+        };
+        let rot_deg = page_rotate_deg(doc, page_id);
+        let annot_refs: Vec<ObjectId> = match doc
+            .get_dictionary(page_id)
+            .ok()
+            .and_then(|d| d.get(b"Annots").ok())
+        {
+            Some(Object::Array(arr)) => arr.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            Some(Object::Reference(r)) => doc
+                .get_object(*r)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .map(|arr| arr.iter().filter_map(|o| o.as_reference().ok()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let Some(&widget_id) = annot_refs.get(u.annot_index) else {
+            continue;
+        };
+        let Ok(widget_dict_cloned) = doc.get_dictionary(widget_id).cloned() else {
+            continue;
+        };
+        if !widget_dict_cloned.has(b"F")
+            && let Ok(wd) = doc.get_dictionary_mut(widget_id)
+        {
+            wd.set("F", Object::Integer(4));
+        }
+        let Some(ft_name) = resolve_form_attr(doc, &widget_dict_cloned, b"FT")
+            .and_then(|o| o.as_name().ok())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+        else {
+            continue;
+        };
+        let ff = resolve_form_attr(doc, &widget_dict_cloned, b"Ff")
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0);
+        let parent_id = widget_dict_cloned
+            .get(b"Parent")
+            .ok()
+            .and_then(|o| o.as_reference().ok());
+        let rect = widget_dict_cloned
+            .get(b"Rect")
+            .ok()
+            .and_then(|o| o.as_array().ok())
+            .filter(|a| a.len() == 4)
+            .and_then(|a| Some([obj_as_f64(&a[0])?, obj_as_f64(&a[1])?, obj_as_f64(&a[2])?, obj_as_f64(&a[3])?]))
+            .unwrap_or([0.0, 0.0, 120.0, 20.0]);
+        let (disp_w, disp_h) = display_size_for_pdf_rect(rect, rot_deg);
+
+        match ft_name.as_str() {
+            "Tx" | "Ch" => {
+                let multiline = ft_name == "Tx" && (ff & (1 << 12)) != 0;
+                let da_fs = resolve_form_attr(doc, &widget_dict_cloned, b"DA")
+                    .and_then(|o| match o {
+                        Object::String(b, _) => Some(String::from_utf8_lossy(b).into_owned()),
+                        _ => None,
+                    })
+                    .as_deref()
+                    .map_or(11.0, parse_form_da_font_size);
+                let align = match resolve_form_attr(doc, &widget_dict_cloned, b"Q")
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0)
+                {
+                    1 => "center",
+                    2 => "right",
+                    _ => "left",
+                };
+                let font_size = if multiline {
+                    da_fs.clamp(7.0, 24.0)
+                } else {
+                    da_fs.min((disp_h * 0.72).max(6.0)).clamp(6.0, 24.0)
+                };
+
+                let encoded_v = encode_pdf_utf16be(&u.value);
+                if let Ok(wd) = doc.get_dictionary_mut(widget_id) {
+                    wd.set("V", encoded_v.clone());
+                }
+                if let Some(pid) = parent_id
+                    && let Ok(pd) = doc.get_dictionary_mut(pid)
+                {
+                    pd.set("V", encoded_v);
+                }
+
+                let ap_id = if !u.value.trim().is_empty() {
+                    let spec = vector_text::VectorTextSpec {
+                        text: &u.value,
+                        font_family: "Segoe UI",
+                        orig_font_name: None,
+                        font_size_pt: font_size,
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        strikethrough: false,
+                        color_rgb: [0.07, 0.09, 0.15],
+                        fill_rgb: None,
+                        border_rgb: None,
+                        border_width_pt: 0.0,
+                        opacity: 1.0,
+                        align,
+                        direction: "auto",
+                        line_height: 1.25,
+                        target_rect: [2.0, 1.0, (disp_w - 2.0).max(4.0), (disp_h - 1.0).max(4.0)],
+                        page_box: [0.0, 0.0, disp_w, disp_h],
+                        exact_anchor: None,
+                    };
+                    if let Ok(vec_out) =
+                        vector_text::build_vector_text_ops(doc, &spec, &mut f_seq, &mut g_seq)
+                    {
+                        let mut font_map = Dictionary::new();
+                        font_map.set(
+                            vec_out.font_res_name.as_bytes().to_vec(),
+                            Object::Reference(vec_out.font_id),
+                        );
+                        let mut resources = Dictionary::new();
+                        resources.set("Font", Object::Dictionary(font_map));
+                        if let Some((gs_name, gs_obj)) = vec_out.gs_id {
+                            let mut gs_map = Dictionary::new();
+                            gs_map.set(gs_name.as_bytes().to_vec(), Object::Reference(gs_obj));
+                            resources.set("ExtGState", Object::Dictionary(gs_map));
+                        }
+                        add_rotated_form_xobject(
+                            doc,
+                            disp_w,
+                            disp_h,
+                            rot_deg,
+                            resources,
+                            vec_out.ops.into_bytes(),
+                        )
+                    } else {
+                        build_helvetica_freetext_ap(
+                            doc,
+                            &u.value,
+                            disp_w,
+                            disp_h,
+                            rot_deg,
+                            font_size,
+                            [0.07, 0.09, 0.15],
+                            1.0,
+                        )
+                    }
+                } else {
+                    add_rotated_form_xobject(
+                        doc,
+                        disp_w,
+                        disp_h,
+                        rot_deg,
+                        Dictionary::new(),
+                        b"q Q\n".to_vec(),
+                    )
+                };
+                if let Ok(wd) = doc.get_dictionary_mut(widget_id) {
+                    wd.set("AP", build_ap_dict(ap_id));
+                }
+            }
+            "Btn" => {
+                let is_radio = (ff & (1 << 15)) != 0;
+                let on_state = detect_form_widget_on_state(doc, &widget_dict_cloned);
+                if is_radio {
+                    let selected_name = u.value.trim();
+                    let is_this_selected =
+                        !selected_name.is_empty() && selected_name == on_state;
+                    let v_name = if selected_name.is_empty() {
+                        b"Off".to_vec()
+                    } else {
+                        selected_name.as_bytes().to_vec()
+                    };
+                    if let Some(pid) = parent_id
+                        && let Ok(pd) = doc.get_dictionary_mut(pid)
+                    {
+                        pd.set("V", Object::Name(v_name.clone()));
+                    } else if let Ok(wd) = doc.get_dictionary_mut(widget_id) {
+                        wd.set("V", Object::Name(v_name));
+                    }
+                    let on_ap = build_radio_ap_xobject(doc, disp_w, disp_h, rot_deg, true);
+                    let off_ap = build_radio_ap_xobject(doc, disp_w, disp_h, rot_deg, false);
+                    let mut n_dict = Dictionary::new();
+                    n_dict.set(on_state.as_bytes().to_vec(), Object::Reference(on_ap));
+                    n_dict.set("Off", Object::Reference(off_ap));
+                    let mut ap_dict = Dictionary::new();
+                    ap_dict.set("N", Object::Dictionary(n_dict));
+                    if let Ok(wd) = doc.get_dictionary_mut(widget_id) {
+                        wd.set(
+                            "AS",
+                            Object::Name(if is_this_selected {
+                                on_state.as_bytes().to_vec()
+                            } else {
+                                b"Off".to_vec()
+                            }),
+                        );
+                        wd.set("AP", Object::Dictionary(ap_dict));
+                    }
+                } else {
+                    let is_checked = matches!(u.value.as_str(), "true" | "1")
+                        || (!u.value.is_empty() && u.value == on_state);
+                    let state_bytes = if is_checked {
+                        on_state.as_bytes().to_vec()
+                    } else {
+                        b"Off".to_vec()
+                    };
+                    let on_ap = build_checkbox_ap_xobject(doc, disp_w, disp_h, rot_deg, true);
+                    let off_ap = build_checkbox_ap_xobject(doc, disp_w, disp_h, rot_deg, false);
+                    let mut n_dict = Dictionary::new();
+                    n_dict.set(on_state.as_bytes().to_vec(), Object::Reference(on_ap));
+                    n_dict.set("Off", Object::Reference(off_ap));
+                    let mut ap_dict = Dictionary::new();
+                    ap_dict.set("N", Object::Dictionary(n_dict));
+                    if let Ok(wd) = doc.get_dictionary_mut(widget_id) {
+                        wd.set("V", Object::Name(state_bytes.clone()));
+                        wd.set("AS", Object::Name(state_bytes));
+                        wd.set("AP", Object::Dictionary(ap_dict));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Clear /NeedAppearances so viewers render our crisp vector /AP /N streams directly.
+    if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
+        let acro_ref = doc
+            .get_dictionary(cat_id)
+            .ok()
+            .and_then(|c| c.get(b"AcroForm").ok())
+            .and_then(|o| o.as_reference().ok());
+        if let Some(af_id) = acro_ref {
+            if let Ok(af) = doc.get_dictionary_mut(af_id) {
+                af.set("NeedAppearances", Object::Boolean(false));
+            }
+        } else if let Ok(cat) = doc.get_dictionary_mut(cat_id)
+            && let Ok(Object::Dictionary(af)) = cat.get_mut(b"AcroForm")
+        {
+            af.set("NeedAppearances", Object::Boolean(false));
+        }
+    }
+
+    if flatten_forms {
+        let mut flat_seq: usize = 0;
+        for &page_id in page_ids {
+            let annot_items: Vec<Object> = match doc
+                .get_dictionary(page_id)
+                .ok()
+                .and_then(|d| d.get(b"Annots").ok())
+            {
+                Some(Object::Array(arr)) => arr.clone(),
+                Some(Object::Reference(r)) => doc
+                    .get_object(*r)
+                    .ok()
+                    .and_then(|o| o.as_array().ok().cloned())
+                    .unwrap_or_default(),
+                _ => continue,
+            };
+            let mut widget_indices: Vec<usize> = Vec::new();
+            let mut overlay = String::new();
+
+            for (idx, item) in annot_items.iter().enumerate() {
+                let dict = match item {
+                    Object::Reference(r) => match doc.get_dictionary(*r) {
+                        Ok(d) => d.clone(),
+                        Err(_) => continue,
+                    },
+                    Object::Dictionary(d) => d.clone(),
+                    _ => continue,
+                };
+                let is_widget = dict
+                    .get(b"Subtype")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|n| n == b"Widget");
+                if !is_widget {
+                    continue;
+                }
+                widget_indices.push(idx);
+
+                let Some(rect) = dict
+                    .get(b"Rect")
+                    .ok()
+                    .and_then(|o| o.as_array().ok())
+                    .filter(|a| a.len() == 4)
+                    .and_then(|a| {
+                        Some([obj_as_f64(&a[0])?, obj_as_f64(&a[1])?, obj_as_f64(&a[2])?, obj_as_f64(&a[3])?])
+                    })
+                else {
+                    continue;
+                };
+
+                // Resolve active /AP /N stream ObjectId (either direct stream or subdict[AS]).
+                let ap_stream_id: Option<ObjectId> = (|| {
+                    let ap_dict = match dict.get(b"AP").ok()? {
+                        Object::Dictionary(d) => d.clone(),
+                        Object::Reference(r) => doc.get_dictionary(*r).ok()?.clone(),
+                        _ => return None,
+                    };
+                    match ap_dict.get(b"N").ok()? {
+                        Object::Reference(r) => match doc.get_object(*r).ok()? {
+                            Object::Stream(_) => Some(*r),
+                            Object::Dictionary(nd) => {
+                                let state = dict
+                                    .get(b"AS")
+                                    .ok()
+                                    .and_then(|o| o.as_name().ok())
+                                    .unwrap_or(b"Off");
+                                nd.get(state).ok()?.as_reference().ok()
+                            }
+                            _ => None,
+                        },
+                        Object::Dictionary(nd) => {
+                            let state = dict
+                                .get(b"AS")
+                                .ok()
+                                .and_then(|o| o.as_name().ok())
+                                .unwrap_or(b"Off");
+                            nd.get(state).ok()?.as_reference().ok()
+                        }
+                        _ => None,
+                    }
+                })();
+
+                if let Some(xobj_id) = ap_stream_id {
+                    let bbox = doc
+                        .get_object(xobj_id)
+                        .ok()
+                        .and_then(|o| match o {
+                            Object::Stream(s) => s.dict.get(b"BBox").ok(),
+                            _ => None,
+                        })
+                        .and_then(|o| o.as_array().ok())
+                        .filter(|a| a.len() == 4)
+                        .and_then(|a| {
+                            Some([
+                                obj_as_f64(&a[0])?,
+                                obj_as_f64(&a[1])?,
+                                obj_as_f64(&a[2])?,
+                                obj_as_f64(&a[3])?,
+                            ])
+                        })
+                        .unwrap_or([0.0, 0.0, (rect[2] - rect[0]).max(1.0), (rect[3] - rect[1]).max(1.0)]);
+
+                    let bw = (bbox[2] - bbox[0]).abs().max(1.0);
+                    let bh = (bbox[3] - bbox[1]).abs().max(1.0);
+                    let rw = (rect[2] - rect[0]).abs().max(1.0);
+                    let rh = (rect[3] - rect[1]).abs().max(1.0);
+                    // Account for /Matrix if rotated, otherwise map bbox directly to widget rect.
+                    let has_matrix = doc
+                        .get_object(xobj_id)
+                        .ok()
+                        .is_some_and(|o| matches!(o, Object::Stream(s) if s.dict.has(b"Matrix")));
+                    let (sx, sy) = if has_matrix {
+                        (1.0, 1.0)
+                    } else {
+                        (rw / bw, rh / bh)
+                    };
+                    let tx = rect[0] - bbox[0] * sx;
+                    let ty = rect[1] - bbox[1] * sy;
+
+                    flat_seq += 1;
+                    let xname = format!("PinFlatF{flat_seq}");
+                    insert_page_resource(doc, page_id, b"XObject", &xname, xobj_id)?;
+                    overlay.push_str(&format!(
+                        "q {sx:.5} 0 0 {sy:.5} {tx:.3} {ty:.3} cm /{xname} Do Q\n"
+                    ));
+                }
+            }
+
+            if !overlay.is_empty() {
+                append_page_content_overlay(doc, page_id, overlay.into_bytes())?;
+            }
+            if !widget_indices.is_empty() {
+                widget_indices.reverse();
+                remove_page_annots_by_indices(doc, page_id, &widget_indices);
+            }
+        }
+
+        // Clear /AcroForm /Fields array in Catalog.
+        if let Ok(cat_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
+            let acro_ref = doc
+                .get_dictionary(cat_id)
+                .ok()
+                .and_then(|c| c.get(b"AcroForm").ok())
+                .and_then(|o| o.as_reference().ok());
+            if let Some(af_id) = acro_ref {
+                if let Ok(af) = doc.get_dictionary_mut(af_id) {
+                    af.set("Fields", Object::Array(Vec::new()));
+                }
+            } else if let Ok(cat) = doc.get_dictionary_mut(cat_id)
+                && let Ok(Object::Dictionary(af)) = cat.get_mut(b"AcroForm")
+            {
+                af.set("Fields", Object::Array(Vec::new()));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn embed_rgba_png_xobject(doc: &mut Document, b64: &str) -> Result<ObjectId, String> {
     let png_bytes = decode_base64_str(b64)?;
     let img = image::load_from_memory(&png_bytes)
@@ -2312,6 +2898,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2348,6 +2936,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2385,6 +2975,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2544,6 +3136,8 @@ mod tests {
                 text: "سطر OCR searchable".to_owned(),
                 font_size_pt: 12.0,
             }],
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2626,6 +3220,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: Some(baseline.clone()),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -2648,6 +3244,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: Some(baseline),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -2707,6 +3305,8 @@ mod tests {
             remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2767,6 +3367,8 @@ mod tests {
             }],
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2777,6 +3379,128 @@ mod tests {
         let p0_2 = ordered_page_ids(&doc2)[0];
         let annots2 = doc2.get_dictionary(p0_2)?.get(b"Annots")?.as_array()?;
         assert_eq!(annots2.len(), 2);
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v060_acroform_fill_arabic_english_and_flatten() -> Result<(), Box<dyn std::error::Error>> {
+        use lopdf::dictionary;
+        let dir = std::env::temp_dir().join(format!("pinpane-pack-pdf-v060-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let src = dir.join("form_src.pdf");
+        let dst_filled = dir.join("form_filled.pdf");
+        let dst_flat = dir.join("form_flat.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let tx_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "FT" => "Tx",
+            "T" => Object::String(b"fullName".to_vec(), StringFormat::Literal),
+            "DA" => Object::String(b"/Helv 12 Tf 0 g".to_vec(), StringFormat::Literal),
+            "Rect" => vec![72.into(), 660.into(), 320.into(), 686.into()],
+        });
+        let cb_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "FT" => "Btn",
+            "T" => Object::String(b"agree".to_vec(), StringFormat::Literal),
+            "V" => "Off",
+            "AS" => "Off",
+            "AP" => dictionary! { "N" => dictionary! { "Yes" => 0, "Off" => 0 } },
+            "Rect" => vec![72.into(), 620.into(), 92.into(), 640.into()],
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Annots" => vec![Object::Reference(tx_id), Object::Reference(cb_id)],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![Object::Reference(page_id)],
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "AcroForm" => dictionary! {
+                "Fields" => vec![Object::Reference(tx_id), Object::Reference(cb_id)],
+            },
+        });
+        doc.trailer.set("Root", cat_id);
+        doc.save(&src)?;
+
+        // 1. Fill editable form (Arabic + English text + checked checkbox)
+        let plan_fill = PdfEditPlan {
+            source_path: src.clone(),
+            target_path: dst_filled.clone(),
+            page_ops: Vec::new(),
+            annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
+            form_field_updates: vec![
+                PdfFormFieldUpdate {
+                    page_index: 0,
+                    annot_index: 0,
+                    field_name: "fullName".to_owned(),
+                    value: "ياسر العازمي — Yasir".to_owned(),
+                },
+                PdfFormFieldUpdate {
+                    page_index: 0,
+                    annot_index: 1,
+                    field_name: "agree".to_owned(),
+                    value: "true".to_owned(),
+                },
+            ],
+            flatten_forms: false,
+            expected_baseline: None,
+            create_backup: false,
+            backup_policy: "disabled".to_owned(),
+            force_overwrite: true,
+        };
+        assert_eq!(apply_pdf_edits(&plan_fill)?.status, PdfApplyStatus::Saved);
+        let d1 = Document::load(&dst_filled)?;
+        let p0_1 = ordered_page_ids(&d1)[0];
+        let a1 = d1.get_dictionary(p0_1)?.get(b"Annots")?.as_array()?;
+        assert_eq!(a1.len(), 2);
+        let cb_d = d1.get_dictionary(a1[1].as_reference()?)?;
+        assert_eq!(cb_d.get(b"AS")?.as_name()?, b"Yes");
+
+        // 2. Flatten form into page contents & strip all widgets
+        let plan_flat = PdfEditPlan {
+            source_path: dst_filled,
+            target_path: dst_flat.clone(),
+            page_ops: Vec::new(),
+            annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: true,
+            expected_baseline: None,
+            create_backup: false,
+            backup_policy: "disabled".to_owned(),
+            force_overwrite: true,
+        };
+        assert_eq!(apply_pdf_edits(&plan_flat)?.status, PdfApplyStatus::Saved);
+        let d2 = Document::load(&dst_flat)?;
+        let p0_2 = ordered_page_ids(&d2)[0];
+        let a2 = d2.get_dictionary(p0_2)?.get(b"Annots")?.as_array()?;
+        assert!(a2.is_empty(), "Flattening must strip all Widget annotations");
+        let raw_content = d2.get_page_content(p0_2);
+        let page_content = String::from_utf8_lossy(&raw_content).into_owned();
+        assert!(
+            page_content.contains("/PinFlatF1 Do") && page_content.contains("/PinFlatF2 Do"),
+            "Flattening must paint both widget /AP /N streams onto page: {page_content}"
+        );
 
         fs::remove_dir_all(&dir)?;
         Ok(())

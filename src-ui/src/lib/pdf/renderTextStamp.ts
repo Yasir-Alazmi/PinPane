@@ -1,4 +1,4 @@
-import type { PdfAnnotation, PdfTextBlock } from '../types';
+import type { PdfAnnotation, PdfFormFieldInfo, PdfTextBlock } from '../types';
 
 export type PdfStudioTool =
   | 'select'
@@ -96,6 +96,9 @@ export interface PdfStudioBridgeState {
   selectedItem: PdfSelectedItem | null;
   activeInlineEditId: string | null;
   pendingTextInput: PdfPendingTextInput | null;
+  formFields: PdfFormFieldInfo[];
+  formValues: Record<string, string>;
+  onUpdateFormField: (field: PdfFormFieldInfo, value: string) => void;
   onPagePointerDown: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;
   onPagePointerMove: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;
   onPagePointerUp: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;

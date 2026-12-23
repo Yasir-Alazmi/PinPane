@@ -11,10 +11,13 @@ import type {
   PackStatusInfo,
   PdfAnnotation,
   PdfAnnotRemoval,
+  PdfFormFieldInfo,
+  PdfFormFieldUpdate,
   PdfPageAnnotationInspection,
   PdfPageOp,
   PdfPageTextInspection,
   PdfSearchableOcrLine,
+  PdfTextMatchHit,
   PdfTextReplacement,
   PinPaneSettings,
   SaveAsPdfResult,
@@ -351,6 +354,24 @@ export async function ocrPdfPage(
   });
 }
 
+export async function inspectPdfForms(docId: string): Promise<PdfFormFieldInfo[]> {
+  return invoke<PdfFormFieldInfo[]>('inspect_pdf_forms', { docId });
+}
+
+export async function findPdfTextOccurrences(
+  docId: string,
+  query: string,
+  caseSensitive = false,
+  wholeWord = false,
+): Promise<PdfTextMatchHit[]> {
+  return invoke<PdfTextMatchHit[]>('find_pdf_text_occurrences', {
+    docId,
+    query,
+    caseSensitive,
+    wholeWord,
+  });
+}
+
 export async function savePdfEdits(
   docId: string,
   pageOps: PdfPageOp[],
@@ -359,6 +380,8 @@ export async function savePdfEdits(
   textReplacements: PdfTextReplacement[] = [],
   ocrTextLayers: PdfSearchableOcrLine[] = [],
   removeAnnotIndices: PdfAnnotRemoval[] = [],
+  formFieldUpdates: PdfFormFieldUpdate[] = [],
+  flattenForms = false,
 ): Promise<SavePdfResult> {
   return invoke<SavePdfResult>('save_pdf_edits', {
     docId,
@@ -367,6 +390,8 @@ export async function savePdfEdits(
     removeAnnotIndices,
     textReplacements,
     ocrTextLayers,
+    formFieldUpdates,
+    flattenForms,
     forceOverwrite,
   });
 }
@@ -380,6 +405,8 @@ export async function savePdfEditsAs(
   textReplacements: PdfTextReplacement[] = [],
   ocrTextLayers: PdfSearchableOcrLine[] = [],
   removeAnnotIndices: PdfAnnotRemoval[] = [],
+  formFieldUpdates: PdfFormFieldUpdate[] = [],
+  flattenForms = false,
 ): Promise<SaveAsPdfResult> {
   return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
     docId,
@@ -389,6 +416,8 @@ export async function savePdfEditsAs(
     removeAnnotIndices,
     textReplacements,
     ocrTextLayers,
+    formFieldUpdates,
+    flattenForms,
     rebindTab,
   });
 }

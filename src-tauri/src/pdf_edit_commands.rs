@@ -3,10 +3,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use doc_core::{DocumentFormat, DocumentMeta, EditSessionMeta, EditSubFormat, FileFingerprint};
-use engine_pdf::{PdfPageAnnotationInspection, PdfPageTextInspection, PdfRedactionEdit};
+use engine_pdf::{
+    PdfFormFieldInfo, PdfPageAnnotationInspection, PdfPageTextInspection, PdfRedactionEdit,
+    PdfTextMatchHit,
+};
 use pack_sdk::{
-    PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan, PdfPageOp,
-    PdfSearchableOcrLine, PdfTextReplacement,
+    PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan,
+    PdfFormFieldUpdate, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -114,6 +117,45 @@ pub async fn inspect_pdf_page_annotations(
     .map_err(|e| e.to_string())
 }
 
+/// Inspect interactive AcroForm fields across all pages of a PDF document.
+#[tauri::command]
+pub async fn inspect_pdf_forms(
+    doc_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PdfFormFieldInfo>, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("inspect_pdf_forms only supports native PDF documents".to_owned());
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || pdf_actor.inspect_document_forms(doc_id))
+        .await
+        .map_err(|e| format!("PDF form inspection task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// Find all exact text occurrences across all PDF pages with normalized rects (Search & Redact All).
+#[tauri::command]
+pub async fn find_pdf_text_occurrences(
+    doc_id: String,
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<PdfTextMatchHit>, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("find_pdf_text_occurrences only supports native PDF documents".to_owned());
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_actor.find_text_occurrences(doc_id, query, case_sensitive, whole_word)
+    })
+    .await
+    .map_err(|e| format!("PDF text occurrence search task failed: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
 fn redaction_edit_to_replacement(ed: PdfRedactionEdit, final_page_index: usize) -> PdfTextReplacement {
     PdfTextReplacement {
         id: ed.id,
@@ -191,6 +233,8 @@ pub async fn save_pdf_edits(
     remove_annot_indices: Option<Vec<PdfAnnotRemoval>>,
     text_replacements: Option<Vec<PdfTextReplacement>>,
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
+    form_field_updates: Option<Vec<PdfFormFieldUpdate>>,
+    flatten_forms: Option<bool>,
     force_overwrite: bool,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -226,6 +270,8 @@ pub async fn save_pdf_edits(
         remove_annot_indices: remove_annot_indices.unwrap_or_default(),
         text_replacements: compiled_replacements,
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
+        form_field_updates: form_field_updates.unwrap_or_default(),
+        flatten_forms: flatten_forms.unwrap_or(false),
         expected_baseline: baseline_opt,
         create_backup: settings.edit_create_backup,
         backup_policy: settings.edit_backup_policy,
@@ -307,6 +353,8 @@ pub async fn save_pdf_edits_as(
     remove_annot_indices: Option<Vec<PdfAnnotRemoval>>,
     text_replacements: Option<Vec<PdfTextReplacement>>,
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
+    form_field_updates: Option<Vec<PdfFormFieldUpdate>>,
+    flatten_forms: Option<bool>,
     rebind_tab: bool,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -352,6 +400,8 @@ pub async fn save_pdf_edits_as(
         remove_annot_indices: remove_annot_indices.unwrap_or_default(),
         text_replacements: compiled_replacements,
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
+        form_field_updates: form_field_updates.unwrap_or_default(),
+        flatten_forms: flatten_forms.unwrap_or(false),
         expected_baseline: None,
         create_backup: false,
         backup_policy: "disabled".to_owned(),

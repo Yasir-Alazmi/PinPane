@@ -1,6 +1,11 @@
 <script lang="ts">
   import { tick, untrack, type Component } from 'svelte';
-  import { buildFrameUrl, inspectPdfPageAnnotations } from '../ipc';
+  import {
+    buildFrameUrl,
+    inspectPdfForms,
+    inspectPdfPageAnnotations,
+    inspectPdfPageText,
+  } from '../ipc';
   import type { UiStrings } from '../i18n';
   import type {
     PdfActiveTextEdit,
@@ -18,6 +23,8 @@
     OpenTab,
     PaperCareMode,
     PdfAnnotation,
+    PdfFormFieldInfo,
+    PdfTextBlock,
     PdfViewMode,
     PdfZoomMode,
   } from '../types';
@@ -263,10 +270,35 @@
     return d;
   }
 
-  // Read-Mode Sticky Note Reader Popover state (zero Edit-Mode JS loaded)
+  // Read-Mode Sticky Note Reader Popover + Direct Text Selection + AcroForm Banner state (0 B Edit-Mode JS loaded)
   let readModeNotes = $state<Record<string, PdfAnnotation[]>>({});
   let openReadNote = $state<{ key: string; note: PdfAnnotation } | null>(null);
   let fetchingReadNotes = new Set<string>();
+
+  let readModeBlocks = $state<Record<string, PdfTextBlock[]>>({});
+  let fetchingReadBlocks = new Set<string>();
+  let readSelectionText = $state('');
+
+  let readModeFormCount = $state(0);
+  let lastFormProbeKey = '';
+
+  let measureCtx: CanvasRenderingContext2D | null = null;
+  function measureTextWidthPx(
+    text: string,
+    fontFamily: string,
+    fontSizePx: number,
+    bold: boolean,
+    italic: boolean,
+  ): number {
+    if (typeof document === 'undefined' || !text) return 1;
+    if (!measureCtx) {
+      const c = document.createElement('canvas');
+      measureCtx = c.getContext('2d');
+    }
+    if (!measureCtx) return Math.max(1, text.length * fontSizePx * 0.55);
+    measureCtx.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : '400 '}${fontSizePx.toFixed(2)}px "${fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif`;
+    return Math.max(1, measureCtx.measureText(text).width);
+  }
 
   function readNoteCacheKey(pageIdx: number): string {
     return `${tab.meta.id}:${tab.generation}:${pageIdx}`;
@@ -288,6 +320,21 @@
     }
   }
 
+  async function ensureReadBlocksForPage(pageIdx: number) {
+    if (!isPdfFormat || isEditingPdf) return;
+    const key = readNoteCacheKey(pageIdx);
+    if (readModeBlocks[key] || fetchingReadBlocks.has(key)) return;
+    fetchingReadBlocks.add(key);
+    try {
+      const res = await inspectPdfPageText(tab.meta.id, pageIdx);
+      readModeBlocks = { ...readModeBlocks, [key]: res.blocks ?? [] };
+    } catch {
+      // ignore transient inspection error
+    } finally {
+      fetchingReadBlocks.delete(key);
+    }
+  }
+
   $effect(() => {
     const _gen = tab.generation;
     const cur = tab.currentPage;
@@ -296,13 +343,38 @@
       .filter((n) => Number.isFinite(n) && mountedMainPages[n]);
     if (!isPdfFormat || isEditingPdf) {
       openReadNote = null;
+      readSelectionText = '';
       return;
     }
     const pagesToCheck = new Set<number>([cur, ...visibleMounted]);
     for (const p of pagesToCheck) {
       void ensureReadNotesForPage(p);
+      void ensureReadBlocksForPage(p);
+    }
+    const formKey = `${tab.meta.id}:${_gen}`;
+    if (formKey !== lastFormProbeKey) {
+      lastFormProbeKey = formKey;
+      void inspectPdfForms(tab.meta.id)
+        .then((fields) => {
+          if (lastFormProbeKey === formKey) {
+            readModeFormCount = fields.length;
+          }
+        })
+        .catch(() => {
+          if (lastFormProbeKey === formKey) readModeFormCount = 0;
+        });
     }
   });
+
+  function refreshReadSelection() {
+    if (isEditingPdf || typeof window === 'undefined') {
+      readSelectionText = '';
+      return;
+    }
+    const sel = window.getSelection();
+    const txt = sel?.toString().trim() ?? '';
+    readSelectionText = txt;
+  }
 
   $effect(() => {
     const tabId = tab.meta.id;
@@ -1688,6 +1760,83 @@
           {/if}
         {/each}
 
+        <!-- Layer 6: Interactive AcroForm Fields in Edit Mode -->
+        {#each (studioBridge.formFields ?? []).filter((f) => f.pageIndex === origPageIndex) as field (field.id)}
+          {@const fVal = studioBridge.formValues[field.id] ?? ''}
+          {@const fFontPx = Math.max(9, Math.min(28, field.fontSizePt * ptToPx))}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            data-pdf-ann-interactive
+            onpointerdown={(e) => e.stopPropagation()}
+            class="absolute z-20 flex items-center"
+            style={`left: ${(field.rect[0] * 100).toFixed(3)}%; top: ${(field.rect[1] * 100).toFixed(3)}%; width: ${(field.rect[2] * 100).toFixed(3)}%; height: ${(field.rect[3] * 100).toFixed(3)}%;`}
+          >
+            {#if field.kind === 'text'}
+              {#if field.multiline}
+                <textarea
+                  dir="auto"
+                  readonly={field.readOnly}
+                  maxlength={field.maxLen ?? undefined}
+                  value={fVal}
+                  oninput={(e) =>
+                    studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLTextAreaElement).value)}
+                  class="w-full h-full px-1 py-0.5 rounded-[2px] border outline-none resize-none focus:ring-2 focus:ring-[var(--pin-accent)]"
+                  style={`font-size: ${fFontPx.toFixed(1)}px; text-align: ${field.align}; background-color: rgba(219, 234, 254, 0.55); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
+                ></textarea>
+              {:else}
+                <input
+                  type="text"
+                  dir="auto"
+                  readonly={field.readOnly}
+                  maxlength={field.maxLen ?? undefined}
+                  value={fVal}
+                  oninput={(e) =>
+                    studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLInputElement).value)}
+                  class="w-full h-full px-1 rounded-[2px] border outline-none focus:ring-2 focus:ring-[var(--pin-accent)]"
+                  style={`font-size: ${fFontPx.toFixed(1)}px; text-align: ${field.align}; background-color: rgba(219, 234, 254, 0.55); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
+                />
+              {/if}
+            {:else if field.kind === 'checkbox'}
+              <input
+                type="checkbox"
+                disabled={field.readOnly}
+                checked={fVal === 'true' || fVal === field.onState}
+                onchange={(e) =>
+                  studioBridge?.onUpdateFormField(
+                    field,
+                    (e.currentTarget as HTMLInputElement).checked ? 'true' : 'false',
+                  )}
+                class="w-full h-full m-0 accent-[var(--pin-accent)] cursor-pointer"
+              />
+            {:else if field.kind === 'radio'}
+              <input
+                type="radio"
+                name={`pin-form-radio-${field.fieldName}`}
+                disabled={field.readOnly}
+                checked={fVal !== '' && fVal === field.onState}
+                onchange={() => studioBridge?.onUpdateFormField(field, field.onState)}
+                class="w-full h-full m-0 accent-[var(--pin-accent)] cursor-pointer"
+              />
+            {:else if field.kind === 'choice'}
+              <select
+                disabled={field.readOnly}
+                value={fVal}
+                onchange={(e) =>
+                  studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLSelectElement).value)}
+                class="w-full h-full px-1 rounded-[2px] border outline-none cursor-pointer focus:ring-2 focus:ring-[var(--pin-accent)]"
+                style={`font-size: ${fFontPx.toFixed(1)}px; background-color: rgba(219, 234, 254, 0.75); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
+              >
+                {#if fVal && !field.options.includes(fVal)}
+                  <option value={fVal}>{fVal}</option>
+                {/if}
+                {#each field.options as opt}
+                  <option value={opt}>{opt}</option>
+                {/each}
+              </select>
+            {/if}
+          </div>
+        {/each}
+
         <!-- Inline FreeText / Sticky Note Input Popover -->
         {#if pendingText}
           <div
@@ -1741,11 +1890,32 @@
         {/if}
       </div>
     {:else if isPdfFormat}
-      <!-- Read-Mode Sticky Note Reader Popover Layer (0 B Edit-Mode JS overhead) -->
+      <!-- Read-Mode Direct Text Selection Layer + Sticky Note Reader Popover (0 B Edit-Mode JS overhead) -->
       {@const rKey = readNoteCacheKey(origPageIndex)}
       {@const rNotes = readModeNotes[rKey] ?? []}
+      {@const rBlocks = readModeBlocks[rKey] ?? []}
+      {@const rPtToPx = displayW / Math.max(1, dims.widthPt)}
+      {#if rBlocks.length > 0 && !panReady}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          onmouseup={refreshReadSelection}
+          onkeyup={refreshReadSelection}
+          class="pin-pdf-text-layer absolute inset-0 z-[5] select-text cursor-text overflow-hidden"
+        >
+          {#each rBlocks as blk (blk.id)}
+            {@const fPx = Math.max(6, blk.fontSizePt * rPtToPx)}
+            {@const targetPx = Math.max(2, blk.rect[2] * displayW)}
+            {@const measuredPx = measureTextWidthPx(blk.text, blk.fontFamily || 'Segoe UI', fPx, blk.bold, blk.italic)}
+            {@const sx = Math.max(0.45, Math.min(2.2, targetPx / measuredPx))}
+            <span
+              dir={blk.isRtl ? 'rtl' : 'ltr'}
+              style={`position: absolute; left: ${(blk.rect[0] * 100).toFixed(3)}%; top: ${(blk.rect[1] * 100).toFixed(3)}%; height: ${(blk.rect[3] * 100).toFixed(3)}%; font-size: ${fPx.toFixed(2)}px; font-family: "${blk.fontFamily || 'Segoe UI'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-weight: ${blk.bold ? 700 : 400}; font-style: ${blk.italic ? 'italic' : 'normal'}; line-height: 1; white-space: pre; color: transparent; transform: scaleX(${sx.toFixed(4)}); transform-origin: ${blk.isRtl ? 'right top' : 'left top'};`}
+            >{blk.text}</span>
+          {/each}
+        </div>
+      {/if}
       {#if rNotes.length > 0}
-        <div class="absolute inset-0 z-10 pointer-events-none">
+        <div class="absolute inset-0 z-20 pointer-events-none">
           {#each rNotes as note (note.id)}
             {#if note.rect}
               {@const isOpen = openReadNote?.key === rKey && openReadNote.note.id === note.id}
@@ -1810,6 +1980,42 @@
   {/snippet}
 
   <!-- Body: Collapsible Thumbnail Sidebar + Document Canvas -->
+  {#if isPdfFormat && !isEditingPdf && (readModeFormCount > 0 || readSelectionText.length > 0)}
+    <div
+      dir={isRtl ? 'rtl' : 'ltr'}
+      class="shrink-0 px-3 py-1 border-b text-[11px] flex items-center justify-between gap-2"
+      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        {#if readModeFormCount > 0}
+          <span class="font-medium truncate">{strings.pdfFormBannerText(readModeFormCount)}</span>
+          <button
+            type="button"
+            onclick={() => onEnterEdit?.()}
+            class="h-6 px-2.5 rounded-md font-semibold cursor-pointer shrink-0"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            {strings.pdfFormFillBtn}
+          </button>
+        {/if}
+      </div>
+      {#if readSelectionText.length > 0}
+        <button
+          type="button"
+          onclick={() => {
+            if (typeof navigator !== 'undefined' && navigator.clipboard) {
+              void navigator.clipboard.writeText(readSelectionText);
+              onShowToast?.(strings.copyCode, 'info');
+            }
+          }}
+          class="h-6 px-2.5 rounded-md font-semibold cursor-pointer shrink-0"
+          style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+        >
+          {strings.pdfCopySelectionBtn}
+        </button>
+      {/if}
+    </div>
+  {/if}
   <div class="flex-1 min-h-0 flex relative overflow-hidden">
     {#if thumbnailsOpen}
       {#if isNarrowViewport}
@@ -2238,3 +2444,10 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .pin-pdf-text-layer :global(::selection) {
+    background-color: rgba(59, 130, 246, 0.32);
+    color: transparent;
+  }
+</style>

@@ -140,6 +140,8 @@ pub fn run() {
             text_edit_commands::check_edit_file_status,
             pdf_edit_commands::inspect_pdf_page_text,
             pdf_edit_commands::inspect_pdf_page_annotations,
+            pdf_edit_commands::inspect_pdf_forms,
+            pdf_edit_commands::find_pdf_text_occurrences,
             pdf_edit_commands::get_ocr_capabilities,
             pdf_edit_commands::ocr_pdf_page,
             pdf_edit_commands::save_pdf_edits,

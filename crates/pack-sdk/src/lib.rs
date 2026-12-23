@@ -357,6 +357,17 @@ pub struct PdfAnnotRemoval {
     pub annot_index: usize,
 }
 
+/// Interactive AcroForm field update applied by `pinpane-pack-pdf`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfFormFieldUpdate {
+    pub page_index: usize,
+    pub annot_index: usize,
+    pub field_name: String,
+    /// Text/choice string, `"true"`/`"false"` for checkbox, or on-state name / `""` for radio.
+    pub value: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfEditPlan {
@@ -372,6 +383,10 @@ pub struct PdfEditPlan {
     pub text_replacements: Vec<PdfTextReplacement>,
     #[serde(default)]
     pub ocr_text_layers: Vec<PdfSearchableOcrLine>,
+    #[serde(default)]
+    pub form_field_updates: Vec<PdfFormFieldUpdate>,
+    #[serde(default)]
+    pub flatten_forms: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_baseline: Option<FileFingerprint>,
     #[serde(default)]
@@ -843,6 +858,13 @@ mod tests {
                 text: "سطر OCR قابل للبحث".to_owned(),
                 font_size_pt: 12.0,
             }],
+            form_field_updates: vec![PdfFormFieldUpdate {
+                page_index: 0,
+                annot_index: 0,
+                field_name: "fullName".to_owned(),
+                value: "ياسر".to_owned(),
+            }],
+            flatten_forms: true,
             expected_baseline: None,
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -865,6 +887,8 @@ mod tests {
         assert!(json.contains("\"textReplacements\":["));
         assert!(json.contains("\"removeAnnotIndices\":["));
         assert!(json.contains("\"ocrTextLayers\":["));
+        assert!(json.contains("\"formFieldUpdates\":["));
+        assert!(json.contains("\"flattenForms\":true"));
 
         let decoded: PackRequest = serde_json::from_str(&json)?;
         assert_eq!(decoded, req);

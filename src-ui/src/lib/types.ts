@@ -427,6 +427,38 @@ export interface PdfPageAnnotationInspection {
   annotations: PdfAnnotation[];
 }
 
+export interface PdfFormFieldInfo {
+  id: string;
+  pageIndex: number;
+  annotIndex: number;
+  fieldName: string;
+  kind: 'text' | 'checkbox' | 'radio' | 'choice' | string;
+  rect: [number, number, number, number];
+  value: string;
+  checked: boolean;
+  onState: string;
+  options: string[];
+  multiline: boolean;
+  readOnly: boolean;
+  maxLen?: number | null;
+  fontSizePt: number;
+  align: 'left' | 'center' | 'right' | string;
+}
+
+export interface PdfFormFieldUpdate {
+  pageIndex: number;
+  annotIndex: number;
+  fieldName: string;
+  value: string;
+}
+
+export interface PdfTextMatchHit {
+  pageIndex: number;
+  rect: [number, number, number, number];
+  matchedText: string;
+  snippet: string;
+}
+
 export interface PdfPageTextInspection {
   pageIndex: number;
   pageWidthPt: number;

@@ -439,6 +439,20 @@ export interface UiStrings {
   pdfNotePlaceholder: string;
   pdfApplyTextBtn: string;
   pdfCommitHint: string;
+  pdfFormBannerText: (count: number) => string;
+  pdfFormFillBtn: string;
+  pdfFormFlattenLabel: string;
+  pdfOcrAllBtn: string;
+  pdfOcrAllProgress: (cur: number, total: number) => string;
+  pdfOcrAllDoneToast: (pages: number, lines: number) => string;
+  pdfSearchRedactBtn: string;
+  pdfSearchRedactPlaceholder: string;
+  pdfSearchRedactCaseLabel: string;
+  pdfSearchRedactWordLabel: string;
+  pdfSearchRedactFindBtn: string;
+  pdfSearchRedactApplyBtn: (count: number) => string;
+  pdfSearchRedactEmpty: string;
+  pdfCopySelectionBtn: string;
   pdfDeleteAnnBtn: string;
   pdfSavedToast: string;
   pdfSaveErrorToast: (detail: string) => string;
@@ -1009,6 +1023,20 @@ const AR: UiStrings = {
   pdfNotePlaceholder: 'اكتب ملاحظة...',
   pdfApplyTextBtn: 'إدراج',
   pdfCommitHint: 'Ctrl+Enter للحفظ',
+  pdfFormBannerText: (count) => `يحتوي هذا المستند على نموذج تفاعلي (${count} حقل)`,
+  pdfFormFillBtn: 'تعبئة النموذج',
+  pdfFormFlattenLabel: 'تثبيت الحقول (Flatten)',
+  pdfOcrAllBtn: 'OCR الكل',
+  pdfOcrAllProgress: (cur, total) => `OCR ${cur}/${total}`,
+  pdfOcrAllDoneToast: (pages, lines) => `اكتمل OCR لـ ${pages} صفحة (${lines} سطر نصي قابل للبحث).`,
+  pdfSearchRedactBtn: 'بحث وطمس',
+  pdfSearchRedactPlaceholder: 'ابحث عن كلمة أو رقم لطمسه...',
+  pdfSearchRedactCaseLabel: 'حساس للأحرف',
+  pdfSearchRedactWordLabel: 'كلمة كاملة',
+  pdfSearchRedactFindBtn: 'بحث',
+  pdfSearchRedactApplyBtn: (count) => `طمس المحدد (${count})`,
+  pdfSearchRedactEmpty: 'لا توجد نتائج مطابقة.',
+  pdfCopySelectionBtn: 'نسخ المحدد',
   pdfDeleteAnnBtn: 'حذف العنصر',
   pdfSavedToast: 'تم حفظ تعديلات PDF بنجاح.',
   pdfSaveErrorToast: (detail) => `تعذّر حفظ تعديلات PDF: ${detail}`,
@@ -1578,6 +1606,20 @@ const EN: UiStrings = {
   pdfNotePlaceholder: 'Type sticky note...',
   pdfApplyTextBtn: 'Insert',
   pdfCommitHint: 'Ctrl+Enter to apply',
+  pdfFormBannerText: (count) => `Interactive PDF form detected (${count} fields)`,
+  pdfFormFillBtn: 'Fill Form',
+  pdfFormFlattenLabel: 'Flatten Form',
+  pdfOcrAllBtn: 'OCR All',
+  pdfOcrAllProgress: (cur, total) => `OCR ${cur}/${total}`,
+  pdfOcrAllDoneToast: (pages, lines) => `OCR completed across ${pages} pages (${lines} searchable lines).`,
+  pdfSearchRedactBtn: 'Search & Redact',
+  pdfSearchRedactPlaceholder: 'Find word or ID to redact...',
+  pdfSearchRedactCaseLabel: 'Match case',
+  pdfSearchRedactWordLabel: 'Whole word',
+  pdfSearchRedactFindBtn: 'Find',
+  pdfSearchRedactApplyBtn: (count) => `Redact Selected (${count})`,
+  pdfSearchRedactEmpty: 'No matching occurrences found.',
+  pdfCopySelectionBtn: 'Copy Selection',
   pdfDeleteAnnBtn: 'Delete Item',
   pdfSavedToast: 'PDF edits saved.',
   pdfSaveErrorToast: (detail) => `Failed to save PDF edits: ${detail}`,

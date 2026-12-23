@@ -2,7 +2,9 @@
   import { onDestroy, onMount } from 'svelte';
   import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
   import {
+    findPdfTextOccurrences,
     getOcrCapabilities,
+    inspectPdfForms,
     inspectPdfPageAnnotations,
     inspectPdfPageText,
     ocrPdfPage,
@@ -41,11 +43,14 @@
     OpenTab,
     PdfAnnotation,
     PdfAnnotRemoval,
+    PdfFormFieldInfo,
+    PdfFormFieldUpdate,
     PdfPageOp,
     PdfPageTextInspection,
     PdfPoint,
     PdfSearchableOcrLine,
     PdfTextBlock,
+    PdfTextMatchHit,
     PdfTextReplacement,
   } from '../../types';
   import Icon, { type IconName } from '../Icon.svelte';
@@ -94,6 +99,8 @@
     removedExistingAnnots: Array<{ origPageIndex: number; annotIndex: number }>;
     textEdits: PdfActiveTextEdit[];
     ocrSearchablePages: Record<number, boolean>;
+    formValues: Record<string, string>;
+    flattenForms: boolean;
   }
 
   const QUICK_SWATCHES = ['#111827', '#ef4444', '#f59e0b', '#10b981', '#2563eb', '#7c3aed'];
@@ -167,8 +174,26 @@
   let ocrCaps = $state<OcrCapabilities | null>(null);
   let selectedOcrLang = $state<string>('auto');
   let ocrBusy = $state(false);
+  let ocrBatchProgress = $state<{ current: number; total: number } | null>(null);
+  let ocrCancelRequested = false;
   let ocrSearchablePages = $state<Record<number, boolean>>({});
   let ocrCompletedPages = $state<Record<number, boolean>>({});
+
+  // Interactive AcroForm state
+  let formFields = $state<PdfFormFieldInfo[]>([]);
+  let formValues = $state<Record<string, string>>({});
+  let origFormValues = $state<Record<string, string>>({});
+  let flattenForms = $state(false);
+
+  // Search & Redact All popover state
+  let searchRedactOpen = $state(false);
+  let searchRedactQuery = $state('');
+  let searchRedactCase = $state(false);
+  let searchRedactWholeWord = $state(false);
+  let searchRedactBusy = $state(false);
+  let searchRedactSearched = $state(false);
+  let searchRedactHits = $state<PdfTextMatchHit[]>([]);
+  let searchRedactChecked = $state<Record<number, boolean>>({});
 
   // Modals & image picker
   let signatureModalOpen = $state(false);
@@ -319,7 +344,17 @@
         style: { ...te.style },
       })),
       ocrSearchablePages: { ...ocrSearchablePages },
+      formValues: { ...formValues },
+      flattenForms,
     };
+  }
+
+  function hasFormChanges(): boolean {
+    if (flattenForms && formFields.length > 0) return true;
+    for (const f of formFields) {
+      if ((formValues[f.id] ?? '') !== (origFormValues[f.id] ?? '')) return true;
+    }
+    return false;
   }
 
   function hasPendingChanges(): boolean {
@@ -327,7 +362,8 @@
       annotations.some((a) => a.existingAnnotIndex == null || a.modified) ||
       removedExistingAnnots.length > 0 ||
       mergedFiles.length > 0 ||
-      textEdits.some(isTextEditModified)
+      textEdits.some(isTextEditModified) ||
+      hasFormChanges()
     ) {
       return true;
     }
@@ -368,6 +404,8 @@
     removedExistingAnnots = snap.removedExistingAnnots;
     textEdits = snap.textEdits;
     ocrSearchablePages = snap.ocrSearchablePages;
+    formValues = snap.formValues;
+    flattenForms = snap.flattenForms;
     selectedItem = null;
     activeInlineEditId = null;
     pendingTextInput = null;
@@ -476,6 +514,153 @@
       onShowToast?.(String(err), 'error');
     } finally {
       ocrBusy = false;
+    }
+  }
+
+  async function runOcrAllPages() {
+    if (ocrBusy) return;
+    if (ocrCaps && !ocrCaps.available) {
+      onShowToast?.(strings.pdfOcrUnavailableToast, 'error');
+      return;
+    }
+    const docId = mountedDocId || tab.meta.id;
+    const total = pageSlots.length;
+    if (total === 0) return;
+
+    ocrBusy = true;
+    ocrCancelRequested = false;
+    ocrBatchProgress = { current: 0, total };
+    let pagesWithText = 0;
+    let totalLines = 0;
+    let pushedUndo = false;
+
+    try {
+      for (let i = 0; i < total; i++) {
+        if (ocrCancelRequested || !isTabActivelyEditing(docId)) break;
+        const origIdx = pageSlots[i].origPageIndex;
+        ocrBatchProgress = { current: i + 1, total };
+        const res = await ocrPdfPage(
+          docId,
+          origIdx,
+          selectedOcrLang === 'auto' ? null : selectedOcrLang,
+        );
+        if (!isTabActivelyEditing(docId)) break;
+        inspectedPages = { ...inspectedPages, [origIdx]: res };
+        if (res.blocks.length > 0) {
+          if (!pushedUndo) {
+            pushUndo();
+            pushedUndo = true;
+          }
+          ocrCompletedPages = { ...ocrCompletedPages, [origIdx]: true };
+          ocrSearchablePages = { ...ocrSearchablePages, [origIdx]: true };
+          pagesWithText += 1;
+          totalLines += res.blocks.length;
+        }
+      }
+      if (isTabActivelyEditing(docId)) {
+        if (pagesWithText > 0) {
+          activeTool = 'editText';
+          syncDirtyState();
+          onShowToast?.(strings.pdfOcrAllDoneToast(pagesWithText, totalLines), 'info');
+        } else {
+          onShowToast?.(strings.pdfOcrEmptyToast, 'info');
+        }
+      }
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      ocrBusy = false;
+      ocrBatchProgress = null;
+      ocrCancelRequested = false;
+    }
+  }
+
+  function onUpdateFormField(field: PdfFormFieldInfo, value: string) {
+    if (field.readOnly) return;
+    pushUndo();
+    const next = { ...formValues };
+    if (field.kind === 'radio') {
+      for (const f of formFields) {
+        if (f.kind === 'radio' && f.fieldName === field.fieldName) {
+          next[f.id] = f.id === field.id ? value : '';
+        }
+      }
+    } else {
+      next[field.id] = value;
+    }
+    formValues = next;
+    syncDirtyState();
+  }
+
+  async function runSearchRedactFind() {
+    const q = searchRedactQuery.trim();
+    if (!q || searchRedactBusy) return;
+    const docId = mountedDocId || tab.meta.id;
+    searchRedactBusy = true;
+    searchRedactSearched = false;
+    try {
+      const hits = await findPdfTextOccurrences(
+        docId,
+        q,
+        searchRedactCase,
+        searchRedactWholeWord,
+      );
+      if (!isTabActivelyEditing(docId)) return;
+      searchRedactHits = hits;
+      const checked: Record<number, boolean> = {};
+      for (let i = 0; i < hits.length; i++) checked[i] = true;
+      searchRedactChecked = checked;
+      searchRedactSearched = true;
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      searchRedactBusy = false;
+    }
+  }
+
+  function applySelectedRedactions() {
+    const selected = searchRedactHits.filter((_, idx) => searchRedactChecked[idx]);
+    if (selected.length === 0) return;
+    pushUndo();
+    const added: PdfStudioAnnotation[] = selected.map((hit) => ({
+      id: `ann-${Date.now()}-${nextSeq++}`,
+      pageIndex: hit.pageIndex,
+      origPageIndex: hit.pageIndex,
+      kind: 'redact',
+      color: '#000000',
+      opacity: 1,
+      strokeWidth: 1,
+      rect: [...hit.rect] as [number, number, number, number],
+    }));
+    annotations = [...annotations, ...added];
+    searchRedactOpen = false;
+    activeTool = 'redact';
+    syncDirtyState();
+  }
+
+  async function loadDocumentForms() {
+    const docId = mountedDocId || tab.meta.id;
+    if (!docId) return;
+    try {
+      const fields = await inspectPdfForms(docId);
+      if (!isTabActivelyEditing(docId)) return;
+      formFields = fields;
+      const initVals: Record<string, string> = {};
+      for (const f of fields) {
+        if (f.kind === 'checkbox') {
+          initVals[f.id] = f.checked ? 'true' : 'false';
+        } else if (f.kind === 'radio') {
+          initVals[f.id] = f.checked ? f.onState : '';
+        } else {
+          initVals[f.id] = f.value ?? '';
+        }
+      }
+      formValues = { ...initVals };
+      origFormValues = { ...initVals };
+    } catch {
+      formFields = [];
+      formValues = {};
+      origFormValues = {};
     }
   }
 
@@ -1381,6 +1566,8 @@
     removeAnnotIndices: PdfAnnotRemoval[];
     compiledReplacements: PdfTextReplacement[];
     compiledOcrLayers: PdfSearchableOcrLine[];
+    compiledFormUpdates: PdfFormFieldUpdate[];
+    flattenFormsFlag: boolean;
   } {
     if (activeInlineEditId) {
       onCommitInlineEdit();
@@ -1529,12 +1716,30 @@
       }
     }
 
+    const compiledFormUpdates: PdfFormFieldUpdate[] = [];
+    for (const f of formFields) {
+      const curVal = formValues[f.id] ?? '';
+      const origVal = origFormValues[f.id] ?? '';
+      if (curVal !== origVal || flattenForms) {
+        const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === f.pageIndex);
+        if (finalIdx < 0) continue;
+        compiledFormUpdates.push({
+          pageIndex: finalIdx,
+          annotIndex: f.annotIndex,
+          fieldName: f.fieldName,
+          value: curVal,
+        });
+      }
+    }
+
     return {
       pageOps,
       compiledAnnotations,
       removeAnnotIndices,
       compiledReplacements,
       compiledOcrLayers,
+      compiledFormUpdates,
+      flattenFormsFlag: flattenForms,
     };
   }
 
@@ -1551,6 +1756,7 @@
     inspectingPages.clear();
     ocrSearchablePages = {};
     ocrCompletedPages = {};
+    flattenForms = false;
     undoStack = [];
     redoStack = [];
     selectedItem = null;
@@ -1560,6 +1766,7 @@
     externalConflictOpen = false;
     syncDirtyState();
     void ensurePageInspected(0);
+    void loadDocumentForms();
   }
 
   function suggestSaveAsPath(): string {
@@ -1579,6 +1786,8 @@
       removeAnnotIndices,
       compiledReplacements,
       compiledOcrLayers,
+      compiledFormUpdates,
+      flattenFormsFlag,
     } = compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
@@ -1591,6 +1800,8 @@
         compiledReplacements,
         compiledOcrLayers,
         removeAnnotIndices,
+        compiledFormUpdates,
+        flattenFormsFlag,
       );
       if (!isTabActivelyEditing(docId)) return false;
 
@@ -1653,6 +1864,8 @@
       removeAnnotIndices,
       compiledReplacements,
       compiledOcrLayers,
+      compiledFormUpdates,
+      flattenFormsFlag,
     } = compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
@@ -1666,6 +1879,8 @@
         compiledReplacements,
         compiledOcrLayers,
         removeAnnotIndices,
+        compiledFormUpdates,
+        flattenFormsFlag,
       );
       if (!isTabActivelyEditing(docId)) return false;
 
@@ -1760,6 +1975,9 @@
       selectedItem,
       activeInlineEditId,
       pendingTextInput,
+      formFields,
+      formValues,
+      onUpdateFormField,
       onPagePointerDown,
       onPagePointerMove,
       onPagePointerUp,
@@ -1789,6 +2007,7 @@
     registerTabEditorController(mountedDocId, editorController);
     syncDirtyState();
     void ensurePageInspected(currentOrigPageIndex());
+    void loadDocumentForms();
     void getOcrCapabilities()
       .then((caps) => {
         ocrCaps = caps;
@@ -1858,8 +2077,66 @@
           : ''}
       >
         <Icon name="scanText" size={12} />
-        <span>{ocrBusy ? strings.pdfOcrRunning : strings.pdfOcrBtn}</span>
+        <span>{ocrBusy ? (ocrBatchProgress ? strings.pdfOcrAllProgress(ocrBatchProgress.current, ocrBatchProgress.total) : strings.pdfOcrRunning) : strings.pdfOcrBtn}</span>
       </button>
+
+      {#if pageSlots.length > 1 && !ocrBatchProgress}
+        <button
+          type="button"
+          disabled={ocrBusy}
+          onclick={() => void runOcrAllPages()}
+          title={strings.pdfOcrAllBtn}
+          class="h-[26px] px-2 gap-1 text-[10px] font-medium pin-btn-ghost disabled:opacity-50"
+        >
+          <span>{strings.pdfOcrAllBtn}</span>
+        </button>
+      {:else if ocrBatchProgress}
+        <button
+          type="button"
+          onclick={() => {
+            ocrCancelRequested = true;
+          }}
+          title={strings.cancel}
+          class="h-[26px] px-1.5 text-[10px] font-medium rounded-md cursor-pointer"
+          style="background-color: var(--pin-danger-soft); color: var(--pin-danger);"
+        >
+          {strings.cancel}
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        aria-pressed={searchRedactOpen}
+        onclick={() => {
+          searchRedactOpen = !searchRedactOpen;
+        }}
+        title={strings.pdfSearchRedactBtn}
+        class={`h-[26px] px-2 gap-1 text-[10px] font-medium ${
+          searchRedactOpen ? 'pin-btn-active' : 'pin-btn-ghost'
+        }`}
+      >
+        <Icon name="redact" size={11} />
+        <span class="hidden lg:inline">{strings.pdfSearchRedactBtn}</span>
+      </button>
+
+      {#if formFields.length > 0}
+        <label
+          class="h-[26px] px-2 rounded-md border inline-flex items-center gap-1.5 text-[10px] font-medium cursor-pointer"
+          style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
+        >
+          <input
+            type="checkbox"
+            checked={flattenForms}
+            onchange={(e) => {
+              pushUndo();
+              flattenForms = (e.currentTarget as HTMLInputElement).checked;
+              syncDirtyState();
+            }}
+            class="accent-[var(--pin-accent)] cursor-pointer"
+          />
+          <span>{strings.pdfFormFlattenLabel}</span>
+        </label>
+      {/if}
 
       {#if ocrCaps?.available && ocrCaps.languages.length > 0}
         <select
@@ -2349,6 +2626,109 @@
     {/if}
   </div>
 </div>
+
+<!-- Search & Redact All Panel -->
+{#if searchRedactOpen}
+  {@const checkedCount = searchRedactHits.filter((_, idx) => searchRedactChecked[idx]).length}
+  <div
+    dir={isRtl ? 'rtl' : 'ltr'}
+    class="shrink-0 px-3 py-2 border-b flex flex-col gap-2 text-[11px]"
+    style="background-color: var(--pin-surface); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+  >
+    <div class="flex flex-wrap items-center gap-2">
+      <input
+        type="text"
+        bind:value={searchRedactQuery}
+        placeholder={strings.pdfSearchRedactPlaceholder}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void runSearchRedactFind();
+          } else if (e.key === 'Escape') {
+            searchRedactOpen = false;
+          }
+        }}
+        class="h-7 px-2.5 rounded-md border text-xs outline-none w-56"
+        style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
+      />
+      <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+        <input type="checkbox" bind:checked={searchRedactCase} class="accent-[var(--pin-accent)]" />
+        <span>{strings.pdfSearchRedactCaseLabel}</span>
+      </label>
+      <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+        <input type="checkbox" bind:checked={searchRedactWholeWord} class="accent-[var(--pin-accent)]" />
+        <span>{strings.pdfSearchRedactWordLabel}</span>
+      </label>
+      <button
+        type="button"
+        disabled={searchRedactBusy || !searchRedactQuery.trim()}
+        onclick={() => void runSearchRedactFind()}
+        class="h-7 px-3 rounded-md font-semibold cursor-pointer disabled:opacity-50"
+        style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+      >
+        {searchRedactBusy ? '...' : strings.pdfSearchRedactFindBtn}
+      </button>
+      {#if searchRedactHits.length > 0}
+        <button
+          type="button"
+          disabled={checkedCount === 0}
+          onclick={applySelectedRedactions}
+          class="h-7 px-3 rounded-md font-semibold cursor-pointer disabled:opacity-50"
+          style="background-color: var(--pin-danger); color: #ffffff;"
+        >
+          {strings.pdfSearchRedactApplyBtn(checkedCount)}
+        </button>
+      {/if}
+      <button
+        type="button"
+        aria-label={strings.close}
+        onclick={() => {
+          searchRedactOpen = false;
+        }}
+        class="ms-auto w-6 h-6 pin-btn-ghost"
+      >
+        <Icon name="close" size={11} />
+      </button>
+    </div>
+
+    {#if searchRedactSearched}
+      {#if searchRedactHits.length === 0}
+        <div class="text-[11px] opacity-70">{strings.pdfSearchRedactEmpty}</div>
+      {:else}
+        <div class="max-h-36 overflow-y-auto flex flex-col gap-1 pe-1">
+          {#each searchRedactHits as hit, i}
+            <div class="flex items-center gap-2 px-2 py-1 rounded border" style="background-color: var(--pin-canvas); border-color: var(--pin-border-subtle);">
+              <input
+                type="checkbox"
+                checked={Boolean(searchRedactChecked[i])}
+                onchange={(e) => {
+                  searchRedactChecked = {
+                    ...searchRedactChecked,
+                    [i]: (e.currentTarget as HTMLInputElement).checked,
+                  };
+                }}
+                class="accent-[var(--pin-danger)] cursor-pointer"
+              />
+              <button
+                type="button"
+                onclick={() => {
+                  const slotIdx = pageSlots.findIndex((s) => s.origPageIndex === hit.pageIndex);
+                  if (slotIdx >= 0) onCurrentSlotChange?.(slotIdx);
+                }}
+                class="flex-1 text-start truncate cursor-pointer hover:underline"
+              >
+                <span class="mono-data font-semibold me-1.5" style="color: var(--pin-accent-text);">
+                  P{hit.pageIndex + 1}
+                </span>
+                <span class="opacity-85">{hit.snippet}</span>
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+  </div>
+{/if}
 
 <!-- Scanned Page Subtle Action Banner -->
 {#if currentPageInspection?.isScannedHint && !currentPageHasOcr}
