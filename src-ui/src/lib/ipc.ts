@@ -11,14 +11,18 @@ import type {
   PackStatusInfo,
   PdfAnnotation,
   PdfAnnotRemoval,
+  PdfExtractResult,
   PdfFormFieldInfo,
   PdfFormFieldUpdate,
+  PdfHeaderFooterSpec,
   PdfPageAnnotationInspection,
   PdfPageOp,
   PdfPageTextInspection,
   PdfSearchableOcrLine,
+  PdfSplitResult,
   PdfTextMatchHit,
   PdfTextReplacement,
+  PdfWatermarkSpec,
   PinPaneSettings,
   SaveAsPdfResult,
   SaveAsTextResult,
@@ -382,6 +386,8 @@ export async function savePdfEdits(
   removeAnnotIndices: PdfAnnotRemoval[] = [],
   formFieldUpdates: PdfFormFieldUpdate[] = [],
   flattenForms = false,
+  watermark: PdfWatermarkSpec | null = null,
+  headerFooter: PdfHeaderFooterSpec | null = null,
 ): Promise<SavePdfResult> {
   return invoke<SavePdfResult>('save_pdf_edits', {
     docId,
@@ -392,6 +398,8 @@ export async function savePdfEdits(
     ocrTextLayers,
     formFieldUpdates,
     flattenForms,
+    watermark,
+    headerFooter,
     forceOverwrite,
   });
 }
@@ -407,6 +415,8 @@ export async function savePdfEditsAs(
   removeAnnotIndices: PdfAnnotRemoval[] = [],
   formFieldUpdates: PdfFormFieldUpdate[] = [],
   flattenForms = false,
+  watermark: PdfWatermarkSpec | null = null,
+  headerFooter: PdfHeaderFooterSpec | null = null,
 ): Promise<SaveAsPdfResult> {
   return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
     docId,
@@ -418,7 +428,35 @@ export async function savePdfEditsAs(
     ocrTextLayers,
     formFieldUpdates,
     flattenForms,
+    watermark,
+    headerFooter,
     rebindTab,
+  });
+}
+
+export async function extractPdfPages(
+  docId: string,
+  targetPath: string,
+  pageIndices: number[],
+): Promise<PdfExtractResult> {
+  return invoke<PdfExtractResult>('extract_pdf_pages', {
+    docId,
+    targetPath,
+    pageIndices,
+  });
+}
+
+export async function splitPdfPages(
+  docId: string,
+  outputDir: string,
+  baseName: string,
+  ranges: number[][],
+): Promise<PdfSplitResult> {
+  return invoke<PdfSplitResult>('split_pdf_pages', {
+    docId,
+    outputDir,
+    baseName,
+    ranges,
   });
 }
 

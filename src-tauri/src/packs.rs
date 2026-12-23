@@ -926,7 +926,34 @@ impl PackManager {
         self.call_sidecar_rpc(
             SidecarPack::Pdf,
             &sidecar_bin,
-            PackMethod::PdfApplyEdits { plan },
+            PackMethod::PdfApplyEdits {
+                plan: Box::new(plan),
+            },
+            app,
+        )
+    }
+
+    /// Extract selected 0-based pages into a standalone PDF via `pinpane-pack-pdf`.
+    pub fn pdf_extract_pages(
+        &self,
+        source_path: PathBuf,
+        target_path: PathBuf,
+        page_indices: Vec<usize>,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfApplyResult, String> {
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
+        };
+        self.call_sidecar_rpc(
+            SidecarPack::Pdf,
+            &sidecar_bin,
+            PackMethod::PdfExtractPages {
+                source_path,
+                target_path,
+                page_indices,
+            },
             app,
         )
     }

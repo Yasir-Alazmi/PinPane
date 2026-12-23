@@ -9,7 +9,8 @@ use engine_pdf::{
 };
 use pack_sdk::{
     PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan,
-    PdfFormFieldUpdate, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
+    PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
+    PdfWatermarkSpec,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -38,6 +39,21 @@ pub struct SaveAsPdfResult {
     pub rebound: bool,
     pub meta: Option<DocumentMeta>,
     pub session: Option<EditSessionMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExtractResult {
+    pub saved_path: String,
+    pub file_size_bytes: u64,
+    pub page_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSplitResult {
+    pub created_paths: Vec<String>,
+    pub part_count: usize,
 }
 
 /// Inspect existing digital PDF text blocks (baseline, exact PDF rects, fonts, colors, background,
@@ -235,6 +251,8 @@ pub async fn save_pdf_edits(
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
     form_field_updates: Option<Vec<PdfFormFieldUpdate>>,
     flatten_forms: Option<bool>,
+    watermark: Option<PdfWatermarkSpec>,
+    header_footer: Option<PdfHeaderFooterSpec>,
     force_overwrite: bool,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -272,6 +290,8 @@ pub async fn save_pdf_edits(
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         form_field_updates: form_field_updates.unwrap_or_default(),
         flatten_forms: flatten_forms.unwrap_or(false),
+        watermark,
+        header_footer,
         expected_baseline: baseline_opt,
         create_backup: settings.edit_create_backup,
         backup_policy: settings.edit_backup_policy,
@@ -355,6 +375,8 @@ pub async fn save_pdf_edits_as(
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
     form_field_updates: Option<Vec<PdfFormFieldUpdate>>,
     flatten_forms: Option<bool>,
+    watermark: Option<PdfWatermarkSpec>,
+    header_footer: Option<PdfHeaderFooterSpec>,
     rebind_tab: bool,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -402,6 +424,8 @@ pub async fn save_pdf_edits_as(
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         form_field_updates: form_field_updates.unwrap_or_default(),
         flatten_forms: flatten_forms.unwrap_or(false),
+        watermark,
+        header_footer,
         expected_baseline: None,
         create_backup: false,
         backup_policy: "disabled".to_owned(),
@@ -480,4 +504,132 @@ pub async fn save_pdf_edits_as(
             session: None,
         })
     }
+}
+
+/// Extract selected 0-based pages from an open PDF into a new standalone PDF file.
+#[tauri::command]
+pub async fn extract_pdf_pages(
+    doc_id: String,
+    target_path: String,
+    page_indices: Vec<usize>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PdfExtractResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("extract_pdf_pages only supports native PDF documents".to_owned());
+    }
+    if page_indices.is_empty() {
+        return Err("Select at least one page to extract".to_owned());
+    }
+    let target_buf = PathBuf::from(&target_path);
+    if DocumentFormat::from_path(&target_buf) != Some(DocumentFormat::Pdf) {
+        return Err(format!(
+            "Extracted file must have a .pdf extension: {target_path}"
+        ));
+    }
+    if target_buf == entry.original_path {
+        return Err("Choose a new output file path different from the open PDF".to_owned());
+    }
+    state.packs.ensure_pdf_ready()?;
+
+    let source_path = entry.original_path.clone();
+    let packs = Arc::clone(&state.packs);
+    let app_clone = app.clone();
+    let target_for_rpc = target_buf.clone();
+    let applied = tauri::async_runtime::spawn_blocking(move || {
+        packs.pdf_extract_pages(source_path, target_for_rpc, page_indices, Some(&app_clone))
+    })
+    .await
+    .map_err(|e| format!("PDF extract task failed: {e}"))??;
+
+    if applied.status != PdfApplyStatus::Saved {
+        return Err(applied
+            .detail
+            .unwrap_or_else(|| "Failed extracting PDF pages".to_owned()));
+    }
+
+    Ok(PdfExtractResult {
+        saved_path: target_buf.to_string_lossy().into_owned(),
+        file_size_bytes: applied.file_size_bytes.unwrap_or(0),
+        page_count: applied.page_count.unwrap_or(0),
+    })
+}
+
+fn sanitize_split_base_name(raw: &str) -> String {
+    let stripped = raw.trim().strip_suffix(".pdf").or_else(|| raw.trim().strip_suffix(".PDF")).unwrap_or(raw.trim());
+    let cleaned: String = stripped
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "document".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Split an open PDF into multiple standalone PDF files inside `output_dir`.
+#[tauri::command]
+pub async fn split_pdf_pages(
+    doc_id: String,
+    output_dir: String,
+    base_name: String,
+    ranges: Vec<Vec<usize>>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PdfSplitResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("split_pdf_pages only supports native PDF documents".to_owned());
+    }
+    if ranges.is_empty() || ranges.iter().any(Vec::is_empty) {
+        return Err("Provide at least one non-empty page range to split".to_owned());
+    }
+    state.packs.ensure_pdf_ready()?;
+
+    let out_dir_buf = PathBuf::from(&output_dir);
+    std::fs::create_dir_all(&out_dir_buf)
+        .map_err(|e| format!("Failed creating output folder '{}': {e}", out_dir_buf.display()))?;
+
+    let safe_base = sanitize_split_base_name(&base_name);
+    let source_path = entry.original_path.clone();
+    let mut planned_targets: Vec<(PathBuf, Vec<usize>)> = Vec::with_capacity(ranges.len());
+    for (idx, pages) in ranges.into_iter().enumerate() {
+        let part_path = out_dir_buf.join(format!("{safe_base}_part{:02}.pdf", idx + 1));
+        if part_path == source_path {
+            return Err("Split output path conflicts with the currently open source PDF".to_owned());
+        }
+        planned_targets.push((part_path, pages));
+    }
+
+    let packs = Arc::clone(&state.packs);
+    let app_clone = app.clone();
+    let created_paths = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let mut created = Vec::with_capacity(planned_targets.len());
+        for (target_path, page_indices) in planned_targets {
+            let applied = packs.pdf_extract_pages(
+                source_path.clone(),
+                target_path.clone(),
+                page_indices,
+                Some(&app_clone),
+            )?;
+            if applied.status != PdfApplyStatus::Saved {
+                return Err(applied
+                    .detail
+                    .unwrap_or_else(|| "Failed writing split PDF part".to_owned()));
+            }
+            created.push(target_path.to_string_lossy().into_owned());
+        }
+        Ok(created)
+    })
+    .await
+    .map_err(|e| format!("PDF split task failed: {e}"))??;
+
+    let part_count = created_paths.len();
+    Ok(PdfSplitResult {
+        created_paths,
+        part_count,
+    })
 }

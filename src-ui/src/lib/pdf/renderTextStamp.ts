@@ -1,4 +1,10 @@
-import type { PdfAnnotation, PdfFormFieldInfo, PdfTextBlock } from '../types';
+import type {
+  PdfAnnotation,
+  PdfFormFieldInfo,
+  PdfHeaderFooterSpec,
+  PdfTextBlock,
+  PdfWatermarkSpec,
+} from '../types';
 
 export type PdfStudioTool =
   | 'select'
@@ -24,10 +30,12 @@ export interface PdfPageSlot {
   key: string;
   origPageIndex: number;
   extraRotDeg: number;
+  blankSizePt?: { widthPt: number; heightPt: number } | null;
 }
 
 export interface PdfStudioAnnotation extends PdfAnnotation {
   origPageIndex: number;
+  slotKey?: string | null;
   existingAnnotIndex?: number | null;
   modified?: boolean;
 }
@@ -72,6 +80,7 @@ export interface PdfActiveTextEdit {
 
 export interface PdfPendingTextInput {
   origPageIndex: number;
+  slotKey?: string | null;
   kind: 'freeText' | 'note';
   x: number;
   y: number;
@@ -98,19 +107,46 @@ export interface PdfStudioBridgeState {
   pendingTextInput: PdfPendingTextInput | null;
   formFields: PdfFormFieldInfo[];
   formValues: Record<string, string>;
+  watermark: PdfWatermarkSpec | null;
+  headerFooter: PdfHeaderFooterSpec | null;
   onUpdateFormField: (field: PdfFormFieldInfo, value: string) => void;
-  onPagePointerDown: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;
-  onPagePointerMove: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;
-  onPagePointerUp: (origPageIndex: number, nx: number, ny: number, e: PointerEvent) => void;
+  onPagePointerDown: (
+    slotKey: string,
+    origPageIndex: number,
+    nx: number,
+    ny: number,
+    e: PointerEvent,
+  ) => void;
+  onPagePointerMove: (
+    slotKey: string,
+    origPageIndex: number,
+    nx: number,
+    ny: number,
+    e: PointerEvent,
+  ) => void;
+  onPagePointerUp: (
+    slotKey: string,
+    origPageIndex: number,
+    nx: number,
+    ny: number,
+    e: PointerEvent,
+  ) => void;
   onSelectItem: (item: PdfSelectedItem | null) => void;
   onDeleteItem: (item: PdfSelectedItem) => void;
   onClickExistingBlock: (block: PdfTextBlock) => void;
   onUpdateTextEditText: (editId: string, text: string) => void;
   onCommitInlineEdit: () => void;
   onDoubleClickItem: (item: PdfSelectedItem) => void;
-  onStartMoveItem: (item: PdfSelectedItem, origPageIndex: number, nx: number, ny: number) => void;
+  onStartMoveItem: (
+    item: PdfSelectedItem,
+    slotKey: string,
+    origPageIndex: number,
+    nx: number,
+    ny: number,
+  ) => void;
   onStartResizeItem: (
     item: PdfSelectedItem,
+    slotKey: string,
     origPageIndex: number,
     handle: PdfResizeHandle,
     nx: number,

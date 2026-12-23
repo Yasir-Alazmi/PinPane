@@ -330,7 +330,7 @@ pub struct PdfSearchableOcrLine {
     pub font_size_pt: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PdfPageOp {
     Rotate {
@@ -348,6 +348,60 @@ pub enum PdfPageOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         insert_at: Option<usize>,
     },
+    Duplicate {
+        page_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        insert_at: Option<usize>,
+    },
+    InsertBlank {
+        insert_at: usize,
+        width_pt: f64,
+        height_pt: f64,
+    },
+}
+
+/// Document-wide vector TrueType watermark burned into target page content streams.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfWatermarkSpec {
+    pub text: String,
+    pub font_size_pt: f64,
+    pub color: String,
+    pub opacity: f64,
+    /// Visual clockwise angle in degrees (`-45` = `/` diagonal, `0` = horizontal, `45` = `\`).
+    pub angle_deg: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Empty = apply to all pages; otherwise 0-based final page indices.
+    #[serde(default)]
+    pub page_indices: Vec<usize>,
+}
+
+/// Document-wide vector TrueType header/footer & page numbering spec (`{page}`, `{total}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfHeaderFooterSpec {
+    #[serde(default)]
+    pub header_left: String,
+    #[serde(default)]
+    pub header_center: String,
+    #[serde(default)]
+    pub header_right: String,
+    #[serde(default)]
+    pub footer_left: String,
+    #[serde(default)]
+    pub footer_center: String,
+    #[serde(default)]
+    pub footer_right: String,
+    pub font_size_pt: f64,
+    pub color: String,
+    pub margin_pt: f64,
+    pub start_page_number: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Empty = apply to all pages; otherwise 0-based final page indices.
+    #[serde(default)]
+    pub page_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +441,10 @@ pub struct PdfEditPlan {
     pub form_field_updates: Vec<PdfFormFieldUpdate>,
     #[serde(default)]
     pub flatten_forms: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<PdfWatermarkSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_footer: Option<PdfHeaderFooterSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_baseline: Option<FileFingerprint>,
     #[serde(default)]
@@ -441,7 +499,15 @@ pub enum PackMethod {
         path: PathBuf,
     },
     PdfApplyEdits {
-        plan: PdfEditPlan,
+        plan: Box<PdfEditPlan>,
+    },
+    PdfExtractPages {
+        #[serde(rename = "sourcePath")]
+        source_path: PathBuf,
+        #[serde(rename = "targetPath")]
+        target_path: PathBuf,
+        #[serde(rename = "pageIndices")]
+        page_indices: Vec<usize>,
     },
     Shutdown,
 }
@@ -740,6 +806,15 @@ mod tests {
                     source_path: PathBuf::from("extra.pdf"),
                     insert_at: Some(1),
                 },
+                PdfPageOp::Duplicate {
+                    page_index: 0,
+                    insert_at: Some(2),
+                },
+                PdfPageOp::InsertBlank {
+                    insert_at: 1,
+                    width_pt: 595.28,
+                    height_pt: 841.89,
+                },
             ],
             annotations: vec![
                 PdfAnnotation {
@@ -865,6 +940,29 @@ mod tests {
                 value: "ياسر".to_owned(),
             }],
             flatten_forms: true,
+            watermark: Some(PdfWatermarkSpec {
+                text: "سري — CONFIDENTIAL".to_owned(),
+                font_size_pt: 56.0,
+                color: "#dc2626".to_owned(),
+                opacity: 0.25,
+                angle_deg: -45.0,
+                font_family: Some("Segoe UI".to_owned()),
+                page_indices: vec![],
+            }),
+            header_footer: Some(PdfHeaderFooterSpec {
+                header_left: String::new(),
+                header_center: "PinPane Report".to_owned(),
+                header_right: String::new(),
+                footer_left: String::new(),
+                footer_center: "صفحة {page} من {total}".to_owned(),
+                footer_right: String::new(),
+                font_size_pt: 10.0,
+                color: "#475569".to_owned(),
+                margin_pt: 24.0,
+                start_page_number: 1,
+                font_family: None,
+                page_indices: vec![],
+            }),
             expected_baseline: None,
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -873,7 +971,9 @@ mod tests {
 
         let req = PackRequest {
             id: 42,
-            method: PackMethod::PdfApplyEdits { plan: plan.clone() },
+            method: PackMethod::PdfApplyEdits {
+                plan: Box::new(plan.clone()),
+            },
         };
         let json = serde_json::to_string(&req)?;
         assert!(json.contains("\"method\":\"pdfApplyEdits\""));
@@ -889,9 +989,28 @@ mod tests {
         assert!(json.contains("\"ocrTextLayers\":["));
         assert!(json.contains("\"formFieldUpdates\":["));
         assert!(json.contains("\"flattenForms\":true"));
+        assert!(json.contains("\"op\":\"duplicate\""));
+        assert!(json.contains("\"op\":\"insertBlank\""));
+        assert!(json.contains("\"watermark\":{"));
+        assert!(json.contains("\"headerFooter\":{"));
 
         let decoded: PackRequest = serde_json::from_str(&json)?;
         assert_eq!(decoded, req);
+
+        let extract_req = PackRequest {
+            id: 43,
+            method: PackMethod::PdfExtractPages {
+                source_path: PathBuf::from("in.pdf"),
+                target_path: PathBuf::from("part.pdf"),
+                page_indices: vec![0, 2],
+            },
+        };
+        let extract_json = serde_json::to_string(&extract_req)?;
+        assert!(extract_json.contains("\"method\":\"pdfExtractPages\""));
+        assert!(extract_json.contains("\"sourcePath\":\"in.pdf\""));
+        assert!(extract_json.contains("\"pageIndices\":[0,2]"));
+        let extract_dec: PackRequest = serde_json::from_str(&extract_json)?;
+        assert_eq!(extract_dec, extract_req);
 
         // Verify backwards-compatible deserialization of minimal v0.4.0 PdfEditPlan JSON.
         let legacy_json = r##"{

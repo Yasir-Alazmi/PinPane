@@ -522,7 +522,45 @@ export type PdfPageOp =
   | { op: 'rotate'; pageIndex: number; deltaDeg: number }
   | { op: 'delete'; pageIndex: number }
   | { op: 'reorder'; order: number[] }
-  | { op: 'mergeFile'; sourcePath: string; insertAt?: number | null };
+  | { op: 'mergeFile'; sourcePath: string; insertAt?: number | null }
+  | { op: 'duplicate'; pageIndex: number; insertAt?: number | null }
+  | { op: 'insertBlank'; insertAt: number; widthPt: number; heightPt: number };
+
+export interface PdfWatermarkSpec {
+  text: string;
+  fontSizePt: number;
+  color: string;
+  opacity: number;
+  angleDeg: number;
+  fontFamily?: string | null;
+  pageIndices: number[];
+}
+
+export interface PdfHeaderFooterSpec {
+  headerLeft: string;
+  headerCenter: string;
+  headerRight: string;
+  footerLeft: string;
+  footerCenter: string;
+  footerRight: string;
+  fontSizePt: number;
+  color: string;
+  marginPt: number;
+  startPageNumber: number;
+  fontFamily?: string | null;
+  pageIndices: number[];
+}
+
+export interface PdfExtractResult {
+  savedPath: string;
+  fileSizeBytes: number;
+  pageCount: number;
+}
+
+export interface PdfSplitResult {
+  createdPaths: string[];
+  partCount: number;
+}
 
 export type SavePdfStatus = 'saved' | 'externalConflict' | 'readOnly' | 'error';
 

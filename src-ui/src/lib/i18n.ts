@@ -457,6 +457,66 @@ export interface UiStrings {
   pdfSavedToast: string;
   pdfSaveErrorToast: (detail: string) => string;
 
+  // PDF Studio v0.6.1: Page Organizer, Preset Stamps, Watermark, Header/Footer
+  pdfOrganizerBtn: string;
+  pdfOrganizerTitle: string;
+  pdfOrganizerHint: string;
+  pdfOrganizerSelectAll: string;
+  pdfOrganizerClearSel: string;
+  pdfOrganizerSelectedCount: (count: number) => string;
+  pdfOrganizerRotateSel: string;
+  pdfOrganizerDuplicateSel: string;
+  pdfOrganizerInsertBlankBtn: string;
+  pdfOrganizerBlankA4: string;
+  pdfOrganizerBlankLetter: string;
+  pdfOrganizerBlankMatch: string;
+  pdfOrganizerDeleteSel: string;
+  pdfOrganizerExtractBtn: string;
+  pdfOrganizerExtractToast: (count: number, path: string) => string;
+  pdfOrganizerSplitBtn: string;
+  pdfOrganizerSplitEveryN: string;
+  pdfOrganizerSplitCustomRanges: string;
+  pdfOrganizerSplitEveryNLabel: string;
+  pdfOrganizerSplitRangesPlaceholder: string;
+  pdfOrganizerSplitPreview: (parts: number) => string;
+  pdfOrganizerSplitRunBtn: string;
+  pdfOrganizerSplitToast: (parts: number) => string;
+  pdfOrganizerDiskNote: string;
+  pdfOrganizerBlankBadge: string;
+  pdfOrganizerCopyBadge: string;
+  pdfOrganizerDoneBtn: string;
+  pdfStampsBtn: string;
+  pdfStampsLangAr: string;
+  pdfStampsLangEn: string;
+  pdfStampsLangBoth: string;
+  pdfStampsIncludeDate: string;
+  pdfWatermarkBtn: string;
+  pdfWatermarkTextPlaceholder: string;
+  pdfWatermarkSizeLabel: string;
+  pdfWatermarkOpacityLabel: string;
+  pdfWatermarkAngleLabel: string;
+  pdfWatermarkRangeLabel: string;
+  pdfRangeAll: string;
+  pdfRangeCurrent: string;
+  pdfRangeCustom: string;
+  pdfRangeCustomPlaceholder: string;
+  pdfWatermarkApplyBtn: string;
+  pdfWatermarkClearBtn: string;
+  pdfHeaderFooterBtn: string;
+  pdfHfHeaderLeft: string;
+  pdfHfHeaderCenter: string;
+  pdfHfHeaderRight: string;
+  pdfHfFooterLeft: string;
+  pdfHfFooterCenter: string;
+  pdfHfFooterRight: string;
+  pdfHfStartNumLabel: string;
+  pdfHfMarginLabel: string;
+  pdfHfPresetAr: string;
+  pdfHfPresetEn: string;
+  pdfHfPresetNum: string;
+  pdfHfApplyBtn: string;
+  pdfHfClearBtn: string;
+
   // Split-Screen Dual-Document View (v0.4.0)
   splitViewToggle: string;
   splitViewTooltip: string;
@@ -1041,6 +1101,65 @@ const AR: UiStrings = {
   pdfSavedToast: 'تم حفظ تعديلات PDF بنجاح.',
   pdfSaveErrorToast: (detail) => `تعذّر حفظ تعديلات PDF: ${detail}`,
 
+  pdfOrganizerBtn: 'تنظيم الصفحات',
+  pdfOrganizerTitle: 'منظّم صفحات PDF',
+  pdfOrganizerHint: 'اسحب الصفحات لإعادة الترتيب · Ctrl/Shift للتحديد المتعدد',
+  pdfOrganizerSelectAll: 'تحديد الكل',
+  pdfOrganizerClearSel: 'إلغاء التحديد',
+  pdfOrganizerSelectedCount: (count) => `${count} محدد`,
+  pdfOrganizerRotateSel: 'تدوير +90°',
+  pdfOrganizerDuplicateSel: 'تكرار',
+  pdfOrganizerInsertBlankBtn: 'صفحة فارغة',
+  pdfOrganizerBlankA4: 'A4 عمودي',
+  pdfOrganizerBlankLetter: 'Letter',
+  pdfOrganizerBlankMatch: 'مطابق للحالية',
+  pdfOrganizerDeleteSel: 'حذف',
+  pdfOrganizerExtractBtn: 'استخراج...',
+  pdfOrganizerExtractToast: (count, path) => `تم استخراج ${count} صفحة إلى: ${path}`,
+  pdfOrganizerSplitBtn: 'تقسيم PDF',
+  pdfOrganizerSplitEveryN: 'كل N صفحات',
+  pdfOrganizerSplitCustomRanges: 'نطاقات مخصصة',
+  pdfOrganizerSplitEveryNLabel: 'صفحات/ملف',
+  pdfOrganizerSplitRangesPlaceholder: 'مثال: 1-3, 4-6, 7',
+  pdfOrganizerSplitPreview: (parts) => `${parts} ملفات ناتجة`,
+  pdfOrganizerSplitRunBtn: 'اختيار مجلد وتقسيم...',
+  pdfOrganizerSplitToast: (parts) => `تم تقسيم المستند بنجاح إلى ${parts} ملفات PDF.`,
+  pdfOrganizerDiskNote: 'الاستخراج والتقسيم يقرآن من الملف المحفوظ على القرص (احفظ أولاً لتضمين الصفحات المضافة).',
+  pdfOrganizerBlankBadge: 'فارغة',
+  pdfOrganizerCopyBadge: 'نسخة',
+  pdfOrganizerDoneBtn: 'تم',
+  pdfStampsBtn: 'أختام',
+  pdfStampsLangAr: 'عربي',
+  pdfStampsLangEn: 'EN',
+  pdfStampsLangBoth: 'مزدوج',
+  pdfStampsIncludeDate: 'تضمين التاريخ',
+  pdfWatermarkBtn: 'علامة مائية',
+  pdfWatermarkTextPlaceholder: 'نص العلامة المائية (مثل: سري — CONFIDENTIAL)',
+  pdfWatermarkSizeLabel: 'الحجم',
+  pdfWatermarkOpacityLabel: 'الشفافية',
+  pdfWatermarkAngleLabel: 'الزاوية',
+  pdfWatermarkRangeLabel: 'الصفحات',
+  pdfRangeAll: 'الكل',
+  pdfRangeCurrent: 'الحالية',
+  pdfRangeCustom: 'مخصص',
+  pdfRangeCustomPlaceholder: '1-3, 5',
+  pdfWatermarkApplyBtn: 'تطبيق',
+  pdfWatermarkClearBtn: 'إزالة',
+  pdfHeaderFooterBtn: 'ترقيم/رأس',
+  pdfHfHeaderLeft: 'رأس يسار',
+  pdfHfHeaderCenter: 'رأس وسط',
+  pdfHfHeaderRight: 'رأس يمين',
+  pdfHfFooterLeft: 'تذييل يسار',
+  pdfHfFooterCenter: 'تذييل وسط (مثل: صفحة {page} من {total})',
+  pdfHfFooterRight: 'تذييل يمين',
+  pdfHfStartNumLabel: 'يبدأ من',
+  pdfHfMarginLabel: 'الهامش',
+  pdfHfPresetAr: 'صفحة {page} من {total}',
+  pdfHfPresetEn: 'Page {page} of {total}',
+  pdfHfPresetNum: '{page}',
+  pdfHfApplyBtn: 'تطبيق',
+  pdfHfClearBtn: 'إزالة',
+
   splitViewToggle: 'تقسيم الشاشة',
   splitViewTooltip: 'تفعيل أو إغلاق عرض مستندين جنباً إلى جنب (Ctrl+\\)',
   openInSplitView: 'فتح في اللوحة الجانبية',
@@ -1623,6 +1742,65 @@ const EN: UiStrings = {
   pdfDeleteAnnBtn: 'Delete Item',
   pdfSavedToast: 'PDF edits saved.',
   pdfSaveErrorToast: (detail) => `Failed to save PDF edits: ${detail}`,
+
+  pdfOrganizerBtn: 'Organize',
+  pdfOrganizerTitle: 'PDF Page Organizer',
+  pdfOrganizerHint: 'Drag pages to reorder · Ctrl/Shift for multi-select',
+  pdfOrganizerSelectAll: 'Select All',
+  pdfOrganizerClearSel: 'Clear',
+  pdfOrganizerSelectedCount: (count) => `${count} selected`,
+  pdfOrganizerRotateSel: 'Rotate +90°',
+  pdfOrganizerDuplicateSel: 'Duplicate',
+  pdfOrganizerInsertBlankBtn: 'Blank Page',
+  pdfOrganizerBlankA4: 'A4 Portrait',
+  pdfOrganizerBlankLetter: 'US Letter',
+  pdfOrganizerBlankMatch: 'Match Current',
+  pdfOrganizerDeleteSel: 'Delete',
+  pdfOrganizerExtractBtn: 'Extract...',
+  pdfOrganizerExtractToast: (count, path) => `Extracted ${count} page(s) to: ${path}`,
+  pdfOrganizerSplitBtn: 'Split PDF',
+  pdfOrganizerSplitEveryN: 'Every N pages',
+  pdfOrganizerSplitCustomRanges: 'Custom ranges',
+  pdfOrganizerSplitEveryNLabel: 'Pages/file',
+  pdfOrganizerSplitRangesPlaceholder: 'e.g. 1-3, 4-6, 7',
+  pdfOrganizerSplitPreview: (parts) => `${parts} output file(s)`,
+  pdfOrganizerSplitRunBtn: 'Choose Folder & Split...',
+  pdfOrganizerSplitToast: (parts) => `Split PDF into ${parts} files successfully.`,
+  pdfOrganizerDiskNote: 'Extract & Split read from the saved PDF on disk (save first to include new blank pages or edits).',
+  pdfOrganizerBlankBadge: 'Blank',
+  pdfOrganizerCopyBadge: 'Copy',
+  pdfOrganizerDoneBtn: 'Done',
+  pdfStampsBtn: 'Stamps',
+  pdfStampsLangAr: 'AR',
+  pdfStampsLangEn: 'EN',
+  pdfStampsLangBoth: 'Both',
+  pdfStampsIncludeDate: 'Include date',
+  pdfWatermarkBtn: 'Watermark',
+  pdfWatermarkTextPlaceholder: 'Watermark text (e.g. CONFIDENTIAL)',
+  pdfWatermarkSizeLabel: 'Size',
+  pdfWatermarkOpacityLabel: 'Opacity',
+  pdfWatermarkAngleLabel: 'Angle',
+  pdfWatermarkRangeLabel: 'Pages',
+  pdfRangeAll: 'All',
+  pdfRangeCurrent: 'Current',
+  pdfRangeCustom: 'Custom',
+  pdfRangeCustomPlaceholder: '1-3, 5',
+  pdfWatermarkApplyBtn: 'Apply',
+  pdfWatermarkClearBtn: 'Remove',
+  pdfHeaderFooterBtn: 'Header/Footer',
+  pdfHfHeaderLeft: 'Header Left',
+  pdfHfHeaderCenter: 'Header Center',
+  pdfHfHeaderRight: 'Header Right',
+  pdfHfFooterLeft: 'Footer Left',
+  pdfHfFooterCenter: 'Footer Center (e.g. Page {page} of {total})',
+  pdfHfFooterRight: 'Footer Right',
+  pdfHfStartNumLabel: 'Start #',
+  pdfHfMarginLabel: 'Margin',
+  pdfHfPresetAr: 'صفحة {page} من {total}',
+  pdfHfPresetEn: 'Page {page} of {total}',
+  pdfHfPresetNum: '{page}',
+  pdfHfApplyBtn: 'Apply',
+  pdfHfClearBtn: 'Remove',
 
   splitViewToggle: 'Split View',
   splitViewTooltip: 'Toggle side-by-side dual document view (Ctrl+\\)',

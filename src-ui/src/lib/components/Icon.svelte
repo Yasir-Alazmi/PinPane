@@ -105,7 +105,12 @@
     | 'redact'
     | 'duplicate'
     | 'reset'
-    | 'textCursor';
+    | 'textCursor'
+    | 'stamp'
+    | 'droplet'
+    | 'hash'
+    | 'filePlus'
+    | 'scissors';
 
   interface Props {
     name: IconName;
@@ -467,5 +472,26 @@
     <path d="M7 22h1a4 4 0 0 0 4-4v-1" />
     <path d="M7 2h1a4 4 0 0 1 4 4v1" />
     <path d="M5 12h14" />
+  {:else if name === 'stamp'}
+    <path d="M5 20h14" />
+    <path d="M4 17h16v-2a3 3 0 0 0-3-3h-2.2a1 1 0 0 1-.95-1.32l.65-2.18a3 3 0 1 0-5 0l.65 2.18A1 1 0 0 1 9.2 12H7a3 3 0 0 0-3 3v2Z" />
+  {:else if name === 'droplet'}
+    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+  {:else if name === 'hash'}
+    <line x1="4" y1="9" x2="20" y2="9" />
+    <line x1="4" y1="15" x2="20" y2="15" />
+    <line x1="10" y1="3" x2="8" y2="21" />
+    <line x1="16" y1="3" x2="14" y2="21" />
+  {:else if name === 'filePlus'}
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <line x1="12" y1="18" x2="12" y2="12" />
+    <line x1="9" y1="15" x2="15" y2="15" />
+  {:else if name === 'scissors'}
+    <circle cx="6" cy="6" r="3" />
+    <circle cx="6" cy="18" r="3" />
+    <line x1="20" y1="4" x2="8.12" y2="15.88" />
+    <line x1="14.47" y1="14.48" x2="20" y2="20" />
+    <line x1="8.12" y1="8.12" x2="12" y2="12" />
   {/if}
 </svg>

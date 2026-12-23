@@ -5,6 +5,7 @@ mod vector_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use doc_core::atomic::backup_path_for;
@@ -13,7 +14,8 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use pack_sdk::{
     PDF_STUDIO_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackMethod, PackRequest, PackResponse,
     PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfEditPlan,
-    PdfFormFieldUpdate, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
+    PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
+    PdfWatermarkSpec,
 };
 
 fn build_handshake() -> PackHandshake {
@@ -30,6 +32,10 @@ fn build_handshake() -> PackHandshake {
             "redact".to_owned(),
             "pageOps".to_owned(),
             "merge".to_owned(),
+            "extract".to_owned(),
+            "split".to_owned(),
+            "watermark".to_owned(),
+            "headerFooter".to_owned(),
             "save".to_owned(),
         ],
         supported_extensions: vec!["pdf".to_owned()],
@@ -60,6 +66,20 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
                 ),
             },
             Err(err) => (PackResponse::err(req.id, "pdf_edit_error", err), false),
+        },
+        PackMethod::PdfExtractPages {
+            source_path,
+            target_path,
+            page_indices,
+        } => match extract_pdf_pages(&source_path, &target_path, &page_indices) {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(val) => (PackResponse::success(req.id, val), false),
+                Err(err) => (
+                    PackResponse::err(req.id, "serialization_error", err.to_string()),
+                    false,
+                ),
+            },
+            Err(err) => (PackResponse::err(req.id, "pdf_extract_error", err), false),
         },
         PackMethod::Shutdown => (
             PackResponse::success(req.id, serde_json::json!({ "shuttingDown": true })),
@@ -295,6 +315,15 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
             &plan.form_field_updates,
             plan.flatten_forms,
         )?;
+    }
+
+    if let Some(ref wm) = plan.watermark {
+        apply_document_watermark(&mut doc, &page_ids, wm, &mut font_seq, &mut gs_seq)?;
+    }
+
+    if let Some(ref hf) = plan.header_footer {
+        let mut hf_seq: usize = 0;
+        apply_header_footer(&mut doc, &page_ids, hf, &mut font_seq, &mut gs_seq, &mut hf_seq)?;
     }
 
     doc.prune_objects();
@@ -537,7 +566,436 @@ fn apply_page_op(
             page_ids.splice(pos..pos, imported_page_ids);
             rebuild_page_tree(doc, pages_id, page_ids)
         }
+        PdfPageOp::Duplicate {
+            page_index,
+            insert_at,
+        } => {
+            let src_page_id = *page_ids.get(*page_index).ok_or_else(|| {
+                format!(
+                    "Duplicate pageIndex {page_index} out of bounds (pages={})",
+                    page_ids.len()
+                )
+            })?;
+            let new_page_id = clone_page_object(doc, pages_id, src_page_id)?;
+            let pos = insert_at.map_or(page_ids.len(), |idx| idx.min(page_ids.len()));
+            page_ids.insert(pos, new_page_id);
+            rebuild_page_tree(doc, pages_id, page_ids)
+        }
+        PdfPageOp::InsertBlank {
+            insert_at,
+            width_pt,
+            height_pt,
+        } => {
+            let w = width_pt.clamp(72.0, 5000.0);
+            let h = height_pt.clamp(72.0, 5000.0);
+            let mut page_dict = Dictionary::new();
+            page_dict.set("Type", Object::Name(b"Page".to_vec()));
+            page_dict.set("Parent", Object::Reference(pages_id));
+            page_dict.set("MediaBox", rect_array([0.0, 0.0, w, h]));
+            page_dict.set("Resources", Object::Dictionary(Dictionary::new()));
+            let new_page_id = doc.add_object(Object::Dictionary(page_dict));
+            let pos = (*insert_at).min(page_ids.len());
+            page_ids.insert(pos, new_page_id);
+            rebuild_page_tree(doc, pages_id, page_ids)
+        }
     }
+}
+
+/// Deep-clone a page dictionary, its `/Contents` stream(s), and its `/Annots` entries so
+/// subsequent edits/redactions/deletions on one copy never mutate the other copy.
+fn clone_page_object(
+    doc: &mut Document,
+    pages_id: ObjectId,
+    src_page_id: ObjectId,
+) -> Result<ObjectId, String> {
+    materialize_inherited_page_attrs(doc, src_page_id);
+    let mut cloned_dict = doc
+        .get_dictionary(src_page_id)
+        .map_err(|err| format!("Failed reading source page dict for duplication: {err}"))?
+        .clone();
+    let new_page_id = doc.new_object_id();
+
+    // Clone `/Contents` streams so surgical text stripping never mutates shared streams.
+    if let Ok(contents_obj) = cloned_dict.get(b"Contents").cloned() {
+        match contents_obj {
+            Object::Reference(cid) => {
+                if let Ok(obj) = doc.get_object(cid).cloned() {
+                    match obj {
+                        Object::Array(arr) => {
+                            let mut new_arr = Vec::with_capacity(arr.len());
+                            for item in arr {
+                                if let Ok(sid) = item.as_reference()
+                                    && let Ok(st_obj) = doc.get_object(sid).cloned()
+                                {
+                                    let new_sid = doc.add_object(st_obj);
+                                    new_arr.push(Object::Reference(new_sid));
+                                } else {
+                                    new_arr.push(item);
+                                }
+                            }
+                            cloned_dict.set("Contents", Object::Array(new_arr));
+                        }
+                        other => {
+                            let new_cid = doc.add_object(other);
+                            cloned_dict.set("Contents", Object::Reference(new_cid));
+                        }
+                    }
+                }
+            }
+            Object::Array(arr) => {
+                let mut new_arr = Vec::with_capacity(arr.len());
+                for item in arr {
+                    if let Ok(sid) = item.as_reference()
+                        && let Ok(st_obj) = doc.get_object(sid).cloned()
+                    {
+                        let new_sid = doc.add_object(st_obj);
+                        new_arr.push(Object::Reference(new_sid));
+                    } else {
+                        new_arr.push(item);
+                    }
+                }
+                cloned_dict.set("Contents", Object::Array(new_arr));
+            }
+            _ => {}
+        }
+    }
+
+    // Clone `/Annots` array and each referenced annotation dictionary independently.
+    if let Ok(annots_obj) = cloned_dict.get(b"Annots").cloned() {
+        let resolved_arr = match annots_obj {
+            Object::Reference(arr_id) => match doc.get_object(arr_id).cloned() {
+                Ok(Object::Array(arr)) => Some(arr),
+                _ => None,
+            },
+            Object::Array(arr) => Some(arr),
+            _ => None,
+        };
+        if let Some(arr) = resolved_arr {
+            let mut new_annots = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Ok(aid) = item.as_reference()
+                    && let Ok(mut a_obj) = doc.get_object(aid).cloned()
+                {
+                    if let Object::Dictionary(ref mut adict) = a_obj
+                        && adict.has(b"P")
+                    {
+                        adict.set("P", Object::Reference(new_page_id));
+                    }
+                    let new_aid = doc.add_object(a_obj);
+                    new_annots.push(Object::Reference(new_aid));
+                } else {
+                    new_annots.push(item);
+                }
+            }
+            cloned_dict.set("Annots", Object::Array(new_annots));
+        }
+    }
+
+    cloned_dict.set("Parent", Object::Reference(pages_id));
+    doc.objects
+        .insert(new_page_id, Object::Dictionary(cloned_dict));
+    Ok(new_page_id)
+}
+
+/// Extract a chosen list of 0-based page indices from `source_path` into a new standalone PDF.
+fn extract_pdf_pages(
+    source_path: &Path,
+    target_path: &Path,
+    page_indices: &[usize],
+) -> Result<PdfApplyResult, String> {
+    if page_indices.is_empty() {
+        return Err("Cannot extract zero pages from a PDF".to_owned());
+    }
+    if EditSessionMeta::is_disk_read_only(target_path) {
+        let size = fs::metadata(target_path).ok().map(|m| m.len());
+        return Ok(PdfApplyResult {
+            status: PdfApplyStatus::ReadOnly,
+            file_size_bytes: size,
+            page_count: None,
+            baseline: None,
+            backup_created: false,
+            detail: Some("Target PDF path is read-only on disk".to_owned()),
+        });
+    }
+
+    let mut doc = Document::load(source_path)
+        .map_err(|err| format!("Failed loading source PDF via lopdf: {err}"))?;
+    let pages_id = find_root_pages_id(&doc)?;
+    let orig_pages = ordered_page_ids(&doc);
+    if orig_pages.is_empty() {
+        return Err("Source PDF contains zero pages".to_owned());
+    }
+
+    for &idx in page_indices {
+        if idx >= orig_pages.len() {
+            return Err(format!(
+                "Extract pageIndex {idx} out of bounds (pages={})",
+                orig_pages.len()
+            ));
+        }
+    }
+
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    let mut kept_ids: Vec<ObjectId> = Vec::with_capacity(page_indices.len());
+    for &idx in page_indices {
+        let pid = orig_pages[idx];
+        materialize_inherited_page_attrs(&mut doc, pid);
+        if seen.insert(idx) {
+            kept_ids.push(pid);
+        } else {
+            let dup_id = clone_page_object(&mut doc, pages_id, pid)?;
+            kept_ids.push(dup_id);
+        }
+    }
+
+    // Remove /Outlines from catalog so extracted/split PDFs have no dangling bookmarks.
+    if let Ok(catalog_id) = doc
+        .trailer
+        .get(b"Root")
+        .and_then(|o| o.as_reference())
+        && let Ok(cat_dict) = doc.get_dictionary_mut(catalog_id)
+    {
+        cat_dict.remove(b"Outlines");
+    }
+
+    rebuild_page_tree(&mut doc, pages_id, &kept_ids)?;
+    doc.prune_objects();
+
+    let mut out_bytes = Vec::new();
+    doc.save_to(&mut out_bytes)
+        .map_err(|err| format!("Failed serializing extracted PDF: {err}"))?;
+
+    let new_fp = AtomicFileWriter::write_atomic_guarded(
+        target_path,
+        None,
+        &out_bytes,
+        BackupPolicy::Disabled,
+        true,
+    )
+    .map_err(|err| err.to_string())?;
+
+    Ok(PdfApplyResult {
+        status: PdfApplyStatus::Saved,
+        file_size_bytes: Some(new_fp.size_bytes),
+        page_count: Some(kept_ids.len()),
+        baseline: Some(new_fp),
+        backup_created: false,
+        detail: None,
+    })
+}
+
+/// Burn a document-wide 100% vector TrueType text watermark (Arabic & English) onto target pages.
+fn apply_document_watermark(
+    doc: &mut Document,
+    page_ids: &[ObjectId],
+    wm: &PdfWatermarkSpec,
+    font_seq: &mut usize,
+    gs_seq: &mut usize,
+) -> Result<(), String> {
+    let trimmed = wm.text.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let rgb = parse_hex_color(&wm.color);
+    let opacity = wm.opacity.clamp(0.05, 0.85) as f32;
+    let fs = wm.font_size_pt.clamp(12.0, 144.0);
+    let font_family = wm.font_family.as_deref().unwrap_or("Segoe UI");
+
+    for (page_idx, &page_id) in page_ids.iter().enumerate() {
+        if !wm.page_indices.is_empty() && !wm.page_indices.contains(&page_idx) {
+            continue;
+        }
+        let page_box = resolve_page_box(doc, page_id);
+        let rot_deg = page_rotate_deg(doc, page_id);
+        let (disp_w, _disp_h) = display_size_for_pdf_rect(page_box, rot_deg);
+        let box_w = (disp_w * 1.15).max(160.0);
+        let box_h = (fs * 1.6).max(36.0);
+
+        let spec = vector_text::VectorTextSpec {
+            text: trimmed,
+            font_family,
+            orig_font_name: None,
+            font_size_pt: fs,
+            bold: true,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            color_rgb: rgb,
+            fill_rgb: None,
+            border_rgb: None,
+            border_width_pt: 0.0,
+            opacity,
+            align: "center",
+            direction: "auto",
+            line_height: 1.2,
+            target_rect: [0.0, 0.0, box_w, box_h],
+            page_box: [0.0, 0.0, box_w, box_h],
+            exact_anchor: None,
+        };
+
+        let Ok(vec_out) = vector_text::build_vector_text_ops(doc, &spec, font_seq, gs_seq) else {
+            continue;
+        };
+        insert_page_resource(doc, page_id, b"Font", &vec_out.font_res_name, vec_out.font_id)?;
+        if let Some((gs_name, gs_obj)) = vec_out.gs_id {
+            insert_page_resource(doc, page_id, b"ExtGState", &gs_name, gs_obj)?;
+        }
+
+        let cx = (page_box[0] + page_box[2]) * 0.5;
+        let cy = (page_box[1] + page_box[3]) * 0.5;
+        let local_cx = box_w * 0.5;
+        let local_cy = box_h - vec_out.content_height_pt * 0.5;
+        let rad = (-wm.angle_deg + (rot_deg as f64)).to_radians();
+        let cos = rad.cos();
+        let sin = rad.sin();
+        let ops = format!(
+            "q 1 0 0 1 {cx:.3} {cy:.3} cm {cos:.5} {sin:.5} {:.5} {cos:.5} 0 0 cm 1 0 0 1 {:.3} {:.3} cm\n{}\nQ\n",
+            -sin, -local_cx, -local_cy, vec_out.ops
+        );
+        append_page_content_overlay(doc, page_id, ops.into_bytes())?;
+    }
+    Ok(())
+}
+
+/// Burn vector TrueType header/footer & page number strips onto target pages via rotation-safe Form XObjects.
+fn apply_header_footer(
+    doc: &mut Document,
+    page_ids: &[ObjectId],
+    hf: &PdfHeaderFooterSpec,
+    font_seq: &mut usize,
+    gs_seq: &mut usize,
+    hf_seq: &mut usize,
+) -> Result<(), String> {
+    let any_slot = [
+        &hf.header_left,
+        &hf.header_center,
+        &hf.header_right,
+        &hf.footer_left,
+        &hf.footer_center,
+        &hf.footer_right,
+    ]
+    .iter()
+    .any(|s| !s.trim().is_empty());
+    if !any_slot {
+        return Ok(());
+    }
+
+    let total_str = page_ids.len().to_string();
+    let rgb = parse_hex_color(&hf.color);
+    let margin = hf.margin_pt.clamp(10.0, 96.0);
+    let side_margin = margin.max(24.0);
+    let fs = hf.font_size_pt.clamp(6.0, 36.0);
+    let strip_h = (fs * 1.6).max(16.0);
+    let font_family = hf.font_family.as_deref().unwrap_or("Segoe UI");
+
+    for (page_idx, &page_id) in page_ids.iter().enumerate() {
+        if !hf.page_indices.is_empty() && !hf.page_indices.contains(&page_idx) {
+            continue;
+        }
+        let page_num_str = hf.start_page_number.saturating_add(page_idx).to_string();
+        let expand = |raw: &str| -> String {
+            raw.trim()
+                .replace("{page}", &page_num_str)
+                .replace("{total}", &total_str)
+        };
+
+        let page_box = resolve_page_box(doc, page_id);
+        let rot_deg = page_rotate_deg(doc, page_id);
+        let (disp_w, disp_h) = display_size_for_pdf_rect(page_box, rot_deg);
+        let right_x = (disp_w - side_margin).max(side_margin + 24.0);
+        let header_rect = [
+            side_margin,
+            (disp_h - margin - strip_h).max(0.0),
+            right_x,
+            disp_h - margin,
+        ];
+        let footer_rect = [
+            side_margin,
+            margin,
+            right_x,
+            (margin + strip_h).min(disp_h),
+        ];
+
+        let slots = [
+            (expand(&hf.header_left), header_rect, "left"),
+            (expand(&hf.header_center), header_rect, "center"),
+            (expand(&hf.header_right), header_rect, "right"),
+            (expand(&hf.footer_left), footer_rect, "left"),
+            (expand(&hf.footer_center), footer_rect, "center"),
+            (expand(&hf.footer_right), footer_rect, "right"),
+        ];
+
+        let mut form_fonts = Dictionary::new();
+        let mut form_gs = Dictionary::new();
+        let mut combined_ops = String::new();
+
+        for (text, target_rect, align) in slots {
+            if text.is_empty() {
+                continue;
+            }
+            let spec = vector_text::VectorTextSpec {
+                text: &text,
+                font_family,
+                orig_font_name: None,
+                font_size_pt: fs,
+                bold: false,
+                italic: false,
+                underline: false,
+                strikethrough: false,
+                color_rgb: rgb,
+                fill_rgb: None,
+                border_rgb: None,
+                border_width_pt: 0.0,
+                opacity: 1.0,
+                align,
+                direction: "auto",
+                line_height: 1.2,
+                target_rect,
+                page_box: [0.0, 0.0, disp_w, disp_h],
+                exact_anchor: None,
+            };
+            if let Ok(vec_out) = vector_text::build_vector_text_ops(doc, &spec, font_seq, gs_seq) {
+                form_fonts.set(
+                    vec_out.font_res_name.as_bytes().to_vec(),
+                    Object::Reference(vec_out.font_id),
+                );
+                if let Some((gs_name, gs_obj)) = vec_out.gs_id {
+                    form_gs.set(gs_name.as_bytes().to_vec(), Object::Reference(gs_obj));
+                }
+                combined_ops.push_str(&vec_out.ops);
+            }
+        }
+
+        if combined_ops.is_empty() {
+            continue;
+        }
+
+        let mut form_res = Dictionary::new();
+        form_res.set("Font", Object::Dictionary(form_fonts));
+        if !form_gs.is_empty() {
+            form_res.set("ExtGState", Object::Dictionary(form_gs));
+        }
+
+        let form_id = add_rotated_form_xobject(
+            doc,
+            disp_w,
+            disp_h,
+            rot_deg,
+            form_res,
+            combined_ops.into_bytes(),
+        );
+        let xobj_name = format!("PinHF{}", *hf_seq);
+        *hf_seq += 1;
+        insert_page_resource(doc, page_id, b"XObject", &xobj_name, form_id)?;
+
+        let draw_op = format!(
+            "q 1 0 0 1 {:.3} {:.3} cm /{xobj_name} Do Q\n",
+            page_box[0], page_box[1]
+        );
+        append_page_content_overlay(doc, page_id, draw_op.into_bytes())?;
+    }
+
+    Ok(())
 }
 
 fn resolve_page_box(doc: &Document, page_id: ObjectId) -> [f64; 4] {
@@ -2900,6 +3358,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2938,6 +3398,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -2977,6 +3439,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3138,6 +3602,8 @@ mod tests {
             }],
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3222,6 +3688,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: Some(baseline.clone()),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -3246,6 +3714,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: Some(baseline),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -3307,6 +3777,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3369,6 +3841,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3461,6 +3935,8 @@ mod tests {
                 },
             ],
             flatten_forms: false,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3485,6 +3961,8 @@ mod tests {
             ocr_text_layers: Vec::new(),
             form_field_updates: Vec::new(),
             flatten_forms: true,
+            watermark: None,
+            header_footer: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3501,6 +3979,116 @@ mod tests {
             page_content.contains("/PinFlatF1 Do") && page_content.contains("/PinFlatF2 Do"),
             "Flattening must paint both widget /AP /N streams onto page: {page_content}"
         );
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v061_duplicate_blank_extract_watermark_and_header_footer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = make_temp_dir("v061_all")?;
+        let src = dir.join("base.pdf");
+        let edited = dir.join("edited.pdf");
+        let extracted = dir.join("extracted.pdf");
+        create_sample_pdf(&src, 2)?;
+
+        let plan = PdfEditPlan {
+            source_path: src.clone(),
+            target_path: edited.clone(),
+            page_ops: vec![
+                PdfPageOp::Duplicate {
+                    page_index: 0,
+                    insert_at: Some(2),
+                },
+                PdfPageOp::InsertBlank {
+                    insert_at: 1,
+                    width_pt: 595.28,
+                    height_pt: 841.89,
+                },
+                PdfPageOp::Rotate {
+                    page_index: 1,
+                    delta_deg: 90,
+                },
+            ],
+            annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
+            form_field_updates: Vec::new(),
+            flatten_forms: false,
+            watermark: Some(PdfWatermarkSpec {
+                text: "سري — CONFIDENTIAL".to_owned(),
+                font_size_pt: 54.0,
+                color: "#dc2626".to_owned(),
+                opacity: 0.25,
+                angle_deg: -45.0,
+                font_family: Some("Segoe UI".to_owned()),
+                page_indices: Vec::new(),
+            }),
+            header_footer: Some(PdfHeaderFooterSpec {
+                header_left: String::new(),
+                header_center: "PinPane v0.6.1".to_owned(),
+                header_right: String::new(),
+                footer_left: String::new(),
+                footer_center: "صفحة {page} من {total}".to_owned(),
+                footer_right: String::new(),
+                font_size_pt: 10.0,
+                color: "#334155".to_owned(),
+                margin_pt: 24.0,
+                start_page_number: 1,
+                font_family: Some("Segoe UI".to_owned()),
+                page_indices: Vec::new(),
+            }),
+            expected_baseline: None,
+            create_backup: false,
+            backup_policy: "disabled".to_owned(),
+            force_overwrite: true,
+        };
+
+        let res = apply_pdf_edits(&plan)?;
+        assert_eq!(res.status, PdfApplyStatus::Saved);
+        assert_eq!(res.page_count, Some(4));
+
+        let d = Document::load(&edited)?;
+        let pages = ordered_page_ids(&d);
+        assert_eq!(pages.len(), 4);
+
+        // Verify inserted A4 blank page at index 1 has exact A4 MediaBox and 90-deg rotation.
+        let p1_box = resolve_page_box(&d, pages[1]);
+        assert!((p1_box[2] - 595.28).abs() < 0.2);
+        assert!((p1_box[3] - 841.89).abs() < 0.2);
+        assert_eq!(page_rotate_deg(&d, pages[1]), 90);
+
+        // Verify duplicated page 3 has independent /Contents from original page 0.
+        let p0_contents = d.get_dictionary(pages[0])?.get(b"Contents")?.clone();
+        let p3_contents = d.get_dictionary(pages[3])?.get(b"Contents")?.clone();
+        assert_ne!(p0_contents, p3_contents);
+
+        // Verify Header/Footer Form XObject on rotated page 1 carries /Matrix (when fonts available).
+        let p1_res = d.get_dictionary(pages[1])?.get(b"Resources")?.as_dict()?;
+        if let Ok(xobjs) = p1_res.get(b"XObject").and_then(|o| o.as_dict())
+            && let Some(hf_ref) = xobjs
+                .iter()
+                .find(|(k, _)| k.starts_with(b"PinHF"))
+                .and_then(|(_, v)| v.as_reference().ok())
+            && let Ok(Object::Stream(st)) = d.get_object(hf_ref)
+        {
+            assert!(
+                st.dict.has(b"Matrix"),
+                "Rotated 90-deg Header/Footer Form XObject must carry /Matrix"
+            );
+        }
+
+        // Verify standalone ExtractPages (extracting [3, 1] -> 2 pages, preserving A4 page at index 1).
+        let ext_res = extract_pdf_pages(&edited, &extracted, &[3, 1])?;
+        assert_eq!(ext_res.status, PdfApplyStatus::Saved);
+        assert_eq!(ext_res.page_count, Some(2));
+        let d_ext = Document::load(&extracted)?;
+        let ext_pages = ordered_page_ids(&d_ext);
+        assert_eq!(ext_pages.len(), 2);
+        let ext_p1_box = resolve_page_box(&d_ext, ext_pages[1]);
+        assert!((ext_p1_box[2] - 595.28).abs() < 0.2);
 
         fs::remove_dir_all(&dir)?;
         Ok(())

@@ -1011,7 +1011,7 @@ pub fn build_vector_text_ops(
         .ok_or_else(|| "Failed creating rustybuzz face".to_owned())?;
 
     let upem = ttf.units_per_em().max(1);
-    let fs = spec.font_size_pt.clamp(5.0, 96.0);
+    let fs = spec.font_size_pt.clamp(5.0, 144.0);
     let lh_mult = spec.line_height.clamp(1.05, 2.2);
     let line_step = fs * lh_mult;
     let base_rtl = match spec.direction {

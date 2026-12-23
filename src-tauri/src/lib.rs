@@ -146,6 +146,8 @@ pub fn run() {
             pdf_edit_commands::ocr_pdf_page,
             pdf_edit_commands::save_pdf_edits,
             pdf_edit_commands::save_pdf_edits_as,
+            pdf_edit_commands::extract_pdf_pages,
+            pdf_edit_commands::split_pdf_pages,
         ]);
 
     match builder.build(tauri::generate_context!()) {
