@@ -397,6 +397,9 @@ export interface UiStrings {
   pdfFillTransparent: string;
   pdfFillAutoPaper: string;
   pdfFillCustom: string;
+  pdfBorderLabel: string;
+  pdfBorderNone: string;
+  pdfBorderColorLabel: string;
   pdfOpacityLabel: string;
   pdfLineHeightLabel: string;
   pdfAlignLeft: string;
@@ -435,6 +438,7 @@ export interface UiStrings {
   pdfFreeTextPlaceholder: string;
   pdfNotePlaceholder: string;
   pdfApplyTextBtn: string;
+  pdfCommitHint: string;
   pdfDeleteAnnBtn: string;
   pdfSavedToast: string;
   pdfSaveErrorToast: (detail: string) => string;
@@ -963,6 +967,9 @@ const AR: UiStrings = {
   pdfFillTransparent: 'شفاف',
   pdfFillAutoPaper: 'لون الورقة',
   pdfFillCustom: 'لون مخصص',
+  pdfBorderLabel: 'إطار',
+  pdfBorderNone: 'بلا إطار',
+  pdfBorderColorLabel: 'لون الإطار',
   pdfOpacityLabel: 'الشفافية',
   pdfLineHeightLabel: 'تباعد الأسطر',
   pdfAlignLeft: 'محاذاة لليسار',
@@ -1001,6 +1008,7 @@ const AR: UiStrings = {
   pdfFreeTextPlaceholder: 'اكتب النص هنا...',
   pdfNotePlaceholder: 'اكتب ملاحظة...',
   pdfApplyTextBtn: 'إدراج',
+  pdfCommitHint: 'Ctrl+Enter للحفظ',
   pdfDeleteAnnBtn: 'حذف العنصر',
   pdfSavedToast: 'تم حفظ تعديلات PDF بنجاح.',
   pdfSaveErrorToast: (detail) => `تعذّر حفظ تعديلات PDF: ${detail}`,
@@ -1528,6 +1536,9 @@ const EN: UiStrings = {
   pdfFillTransparent: 'None',
   pdfFillAutoPaper: 'Auto Paper',
   pdfFillCustom: 'Custom',
+  pdfBorderLabel: 'Border',
+  pdfBorderNone: 'No border',
+  pdfBorderColorLabel: 'Border color',
   pdfOpacityLabel: 'Opacity',
   pdfLineHeightLabel: 'Line Height',
   pdfAlignLeft: 'Align Left',
@@ -1566,6 +1577,7 @@ const EN: UiStrings = {
   pdfFreeTextPlaceholder: 'Type text here...',
   pdfNotePlaceholder: 'Type sticky note...',
   pdfApplyTextBtn: 'Insert',
+  pdfCommitHint: 'Ctrl+Enter to apply',
   pdfDeleteAnnBtn: 'Delete Item',
   pdfSavedToast: 'PDF edits saved.',
   pdfSaveErrorToast: (detail) => `Failed to save PDF edits: ${detail}`,

@@ -76,6 +76,7 @@ export interface PdfPendingTextInput {
   x: number;
   y: number;
   text: string;
+  editingId?: string | null;
 }
 
 export interface PdfSelectedItem {

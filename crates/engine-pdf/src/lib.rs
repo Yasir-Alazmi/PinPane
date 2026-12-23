@@ -114,6 +114,8 @@ pub struct PdfExistingAnnotation {
     pub line_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrow_end: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp_png_base64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2446,6 +2448,145 @@ fn inspect_pdf_page_annotations(
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
 
+fn encode_base64_std(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn extract_stamp_ap_png_base64(
+    doc: &lopdf::Document,
+    annot_dict: &lopdf::Dictionary,
+) -> Option<String> {
+    let ap_dict = match annot_dict.get(b"AP").ok()? {
+        lopdf::Object::Dictionary(d) => d,
+        lopdf::Object::Reference(r) => doc.get_dictionary(*r).ok()?,
+        _ => return None,
+    };
+    let n_obj = match ap_dict.get(b"N").ok()? {
+        lopdf::Object::Reference(r) => doc.get_object(*r).ok()?,
+        other => other,
+    };
+    let lopdf::Object::Stream(form_stream) = n_obj else {
+        return None;
+    };
+    let res_dict = match form_stream.dict.get(b"Resources").ok()? {
+        lopdf::Object::Dictionary(d) => d,
+        lopdf::Object::Reference(r) => doc.get_dictionary(*r).ok()?,
+        _ => return None,
+    };
+    let xobj_dict = match res_dict.get(b"XObject").ok()? {
+        lopdf::Object::Dictionary(d) => d,
+        lopdf::Object::Reference(r) => doc.get_dictionary(*r).ok()?,
+        _ => return None,
+    };
+    for (_, val) in xobj_dict {
+        let img_obj = match val {
+            lopdf::Object::Reference(r) => match doc.get_object(*r) {
+                Ok(o) => o,
+                Err(_) => continue,
+            },
+            other => other,
+        };
+        let lopdf::Object::Stream(img_stream) = img_obj else {
+            continue;
+        };
+        let is_img = img_stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .is_some_and(|n| n == b"Image");
+        let is_rgb = img_stream
+            .dict
+            .get(b"ColorSpace")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .is_some_and(|n| n == b"DeviceRGB");
+        let bpc = img_stream
+            .dict
+            .get(b"BitsPerComponent")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(0);
+        if !is_img || !is_rgb || bpc != 8 {
+            continue;
+        }
+        let w = u32::try_from(img_stream.dict.get(b"Width").ok()?.as_i64().ok()?).ok()?;
+        let h = u32::try_from(img_stream.dict.get(b"Height").ok()?.as_i64().ok()?).ok()?;
+        if w == 0 || h == 0 || w > 4096 || h > 4096 {
+            continue;
+        }
+        let rgb = img_stream
+            .decompressed_content()
+            .unwrap_or_else(|_| img_stream.content.clone());
+        let px_count = usize::try_from(w).ok()?.checked_mul(usize::try_from(h).ok()?)?;
+        if rgb.len() != px_count.checked_mul(3)? {
+            continue;
+        }
+        let alpha_opt: Option<Vec<u8>> = img_stream.dict.get(b"SMask").ok().and_then(|sm| {
+            let sm_obj = match sm {
+                lopdf::Object::Reference(r) => doc.get_object(*r).ok()?,
+                other => other,
+            };
+            let lopdf::Object::Stream(sm_stream) = sm_obj else {
+                return None;
+            };
+            let bytes = sm_stream
+                .decompressed_content()
+                .unwrap_or_else(|_| sm_stream.content.clone());
+            if bytes.len() == px_count {
+                Some(bytes)
+            } else {
+                None
+            }
+        });
+
+        let mut rgba = Vec::with_capacity(px_count.saturating_mul(4));
+        for i in 0..px_count {
+            let base = i * 3;
+            rgba.push(rgb[base]);
+            rgba.push(rgb[base + 1]);
+            rgba.push(rgb[base + 2]);
+            rgba.push(alpha_opt.as_ref().map_or(255u8, |a| a[i]));
+        }
+
+        let mut png_bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
+        if image::ImageEncoder::write_image(
+            encoder,
+            &rgba,
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )
+        .is_ok()
+        {
+            return Some(encode_base64_std(&png_bytes));
+        }
+    }
+    None
+}
+
+        let mut stamp_png_base64: Option<String> = None;
         let kind = match subtype.as_str() {
             "Highlight" => "highlight",
             "Underline" => "underline",
@@ -2456,6 +2597,15 @@ fn inspect_pdf_page_annotations(
             "Ink" => "ink",
             "FreeText" => "freeText",
             "Text" => "note",
+            "Stamp" => {
+                if let Some(b64) = extract_stamp_ap_png_base64(&doc, dict) {
+                    stamp_png_base64 = Some(b64);
+                    "image"
+                } else {
+                    all_supported = false;
+                    continue;
+                }
+            }
             _ => {
                 // Keep PDFium rendering for Form Widgets, Links, external Stamps, etc.
                 all_supported = false;
@@ -2618,6 +2768,7 @@ fn inspect_pdf_page_annotations(
             direction: meta_str("direction"),
             line_height: meta_f64("lineHeight"),
             arrow_end: meta_bool("arrowEnd").or(arrow_end),
+            stamp_png_base64,
         });
     }
 
@@ -3038,6 +3189,47 @@ mod tests {
                 Object::Real(495.0),
             ])],
         });
+        let smask_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 2,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![255, 200, 150, 100],
+        )));
+        let img_xobj_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 2,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "SMask" => Object::Reference(smask_id),
+            },
+            vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0],
+        )));
+        let stamp_ap_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "FormType" => 1,
+                "BBox" => vec![0.into(), 0.into(), 40.into(), 20.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Im1" => Object::Reference(img_xobj_id) },
+                },
+            },
+            b"q 40 0 0 20 0 0 cm /Im1 Do Q\n".to_vec(),
+        )));
+        let stamp_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![72.into(), 420.into(), 112.into(), 440.into()],
+            "AP" => dictionary! { "N" => Object::Reference(stamp_ap_id) },
+        });
 
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
@@ -3050,6 +3242,7 @@ mod tests {
                 Object::Reference(ft_id),
                 Object::Reference(note_id),
                 Object::Reference(ink_id),
+                Object::Reference(stamp_id),
             ],
         });
         doc.objects.insert(
@@ -3076,10 +3269,10 @@ mod tests {
             vec![0]
         );
 
-        // 2. inspect_page_annotations round-trips Highlight, FreeText (+ /PinPaneMeta), Note, Ink
+        // 2. inspect_page_annotations round-trips Highlight, FreeText (+ /PinPaneMeta), Note, Ink, Stamp
         let inspected = actor.inspect_page_annotations("v052-doc".to_owned(), 0)?;
         assert!(inspected.all_supported);
-        assert_eq!(inspected.annotations.len(), 4);
+        assert_eq!(inspected.annotations.len(), 5);
         assert_eq!(inspected.annotations[0].kind, "highlight");
         assert_eq!(inspected.annotations[1].kind, "freeText");
         assert_eq!(
@@ -3097,6 +3290,14 @@ mod tests {
         );
         assert_eq!(inspected.annotations[3].kind, "ink");
         assert_eq!(inspected.annotations[3].points.len(), 3);
+        assert_eq!(inspected.annotations[4].kind, "image");
+        assert!(
+            inspected.annotations[4]
+                .stamp_png_base64
+                .as_deref()
+                .is_some_and(|s| s.starts_with("iVBORw0KGgo")),
+            "Stamp /AP /N RGB+SMask must round-trip as base64 PNG"
+        );
 
         // 3. plan_redaction_survivors strips middle "SECRET" while keeping "Alpha" and "Omega"
         let blocks = actor.inspect_page_text_blocks("v052-doc".to_owned(), 0)?;

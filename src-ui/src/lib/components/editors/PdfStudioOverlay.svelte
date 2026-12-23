@@ -135,6 +135,8 @@
   let activeColor = $state<string>('#111827');
   let fillMode = $state<'transparent' | 'auto' | 'custom'>('transparent');
   let customFillColor = $state<string>('#ffffff');
+  let borderMode = $state<'none' | 'custom'>('none');
+  let customBorderColor = $state<string>('#f59e0b');
   let activeOpacity = $state<number>(1.0);
   let strokeWidth = $state<number>(2);
   let fontFamily = $state<string>('IBM Plex Sans Arabic');
@@ -251,8 +253,8 @@
       strikethrough: isStrike,
       color: activeColor,
       fillColor: currentFillColorForStyle(paperFallback),
-      borderColor: null,
-      borderWidth: 0,
+      borderColor: borderMode === 'custom' ? customBorderColor : null,
+      borderWidth: borderMode === 'custom' ? strokeWidth : 0,
       align: textAlign,
       direction: textDir,
       lineHeight,
@@ -532,6 +534,12 @@
         fillMode = 'custom';
         customFillColor = ann.fillColor;
       }
+      if (!ann.borderColor || ann.borderColor === 'transparent' || ann.borderColor === 'none') {
+        borderMode = 'none';
+      } else {
+        borderMode = 'custom';
+        customBorderColor = ann.borderColor;
+      }
     }
   }
 
@@ -560,6 +568,12 @@
               opacity: activeOpacity,
               strokeWidth,
               fillColor: fillVal,
+              borderColor:
+                a.kind === 'freeText'
+                  ? borderMode === 'custom'
+                    ? customBorderColor
+                    : null
+                  : a.borderColor,
               fontFamily,
               fontSize,
               bold: isBold,
@@ -820,24 +834,15 @@
     }
     const ann = annotations.find((a) => a.id === item.id);
     if (ann && (ann.kind === 'freeText' || ann.kind === 'note') && ann.rect) {
-      // Re-open pending text input to edit existing FreeText/Note cleanly
-      pushUndo();
-      if (ann.existingAnnotIndex != null) {
-        removedExistingAnnots = [
-          ...removedExistingAnnots,
-          { origPageIndex: ann.origPageIndex, annotIndex: ann.existingAnnotIndex },
-        ];
-      }
-      annotations = annotations.filter((a) => a.id !== ann.id);
-      selectedItem = null;
+      // Non-destructive inline edit: keep annotation intact until user explicitly applies changes.
       pendingTextInput = {
         origPageIndex: ann.origPageIndex,
         kind: ann.kind,
         x: ann.rect[0],
         y: ann.rect[1],
         text: ann.text ?? '',
+        editingId: ann.id,
       };
-      syncDirtyState();
     }
   }
 
@@ -1250,8 +1255,63 @@
   function onCommitPendingText() {
     const pending = pendingTextInput;
     pendingTextInput = null;
-    if (!pending || !pending.text.trim()) return;
+    if (!pending) return;
     const text = pending.text.trim();
+
+    if (pending.editingId) {
+      const editId = pending.editingId;
+      if (!text) {
+        onDeleteItem({ kind: 'annotation', id: editId });
+        return;
+      }
+      const orig = annotations.find((a) => a.id === editId);
+      if (!orig) return;
+      if ((orig.text ?? '').trim() === text) {
+        selectedItem = { kind: 'annotation', id: orig.id };
+        return;
+      }
+      pushUndo();
+      let nextRect = orig.rect;
+      if (orig.kind === 'freeText' && orig.rect) {
+        const dims = getPageDimsPt(orig.origPageIndex);
+        const curStyle: PdfTextStyle = {
+          fontFamily: orig.fontFamily || fontFamily,
+          fontSizePt: orig.fontSize ?? fontSize,
+          bold: Boolean(orig.bold),
+          italic: Boolean(orig.italic),
+          underline: Boolean(orig.underline),
+          strikethrough: Boolean(orig.strikethrough),
+          color: orig.color,
+          fillColor: orig.fillColor ?? null,
+          borderColor: orig.borderColor ?? null,
+          borderWidth: orig.borderColor ? orig.strokeWidth : 0,
+          align: orig.align ?? textAlign,
+          direction: orig.direction ?? textDir,
+          lineHeight: orig.lineHeight ?? lineHeight,
+          opacity: orig.opacity,
+        };
+        const widthPt = Math.max(48, orig.rect[2] * dims.widthPt);
+        const stamp = renderRichTextStampPng(text, curStyle, widthPt);
+        const neededH = stamp ? Math.min(0.85, Math.max(orig.rect[3], stamp.heightPt / dims.heightPt)) : orig.rect[3];
+        nextRect = [orig.rect[0], orig.rect[1], orig.rect[2], Math.min(1 - orig.rect[1], neededH)];
+      }
+      annotations = annotations.map((a) =>
+        a.id === editId
+          ? {
+              ...a,
+              text,
+              rect: nextRect,
+              stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64,
+              modified: true,
+            }
+          : a,
+      );
+      selectedItem = { kind: 'annotation', id: editId };
+      syncDirtyState();
+      return;
+    }
+
+    if (!text) return;
     const id = `ann-${Date.now()}-${nextSeq++}`;
 
     pushUndo();
@@ -1273,7 +1333,7 @@
           kind: 'freeText',
           color: style.color,
           opacity: style.opacity,
-          strokeWidth: 1,
+          strokeWidth: borderMode === 'custom' ? strokeWidth : 1,
           rect: [clampedX, clampedY, boxW, boxH],
           text,
           fontSize: style.fontSizePt,
@@ -1286,6 +1346,7 @@
           direction: style.direction,
           lineHeight: style.lineHeight,
           fillColor: style.fillColor,
+          borderColor: style.borderColor,
           stampPngBase64: stamp?.base64 ?? null,
         },
       ];
@@ -2162,6 +2223,43 @@
           bind:value={customFillColor}
           oninput={() => {
             fillMode = 'custom';
+            applyStylePatchToSelected();
+          }}
+          class="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+        />
+      </label>
+    </div>
+
+    <!-- FreeText Border Toggle & Color Picker -->
+    <div class="flex items-center gap-1" title={strings.pdfBorderColorLabel}>
+      <button
+        type="button"
+        aria-pressed={borderMode === 'custom'}
+        title={borderMode === 'custom' ? strings.pdfBorderNone : strings.pdfBorderLabel}
+        onclick={() => {
+          borderMode = borderMode === 'custom' ? 'none' : 'custom';
+          applyStylePatchToSelected();
+        }}
+        class={`h-[24px] px-1.5 rounded-md border text-[10px] font-medium cursor-pointer inline-flex items-center ${
+          borderMode === 'custom' ? 'pin-btn-active' : 'pin-btn-ghost'
+        }`}
+        style="border-color: var(--pin-border-subtle);"
+      >
+        {strings.pdfBorderLabel}
+      </button>
+      <label
+        class="w-[24px] h-[24px] rounded-md border inline-flex items-center justify-center cursor-pointer"
+        style={`background-color: var(--pin-control-bg); border-color: ${
+          borderMode === 'custom' ? 'var(--pin-accent)' : 'var(--pin-border-subtle)'
+        };`}
+        title={strings.pdfBorderColorLabel}
+      >
+        <input
+          type="color"
+          aria-label={strings.pdfBorderColorLabel}
+          bind:value={customBorderColor}
+          oninput={() => {
+            borderMode = 'custom';
             applyStylePatchToSelected();
           }}
           class="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
