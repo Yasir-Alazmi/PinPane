@@ -4,18 +4,26 @@ mod vector_text;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Cursor, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use doc_core::atomic::backup_path_for;
 use doc_core::{AtomicFileWriter, BackupPolicy, DocError, EditSessionMeta};
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+use image::ImageEncoder;
+use image::codecs::jpeg::JpegEncoder;
+use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+use lopdf::encryption::DecryptionError;
+use lopdf::{
+    Dictionary, Document, EncryptionState, EncryptionVersion, Object, ObjectId, Permissions,
+    Stream, StringFormat,
+};
 use pack_sdk::{
     PDF_STUDIO_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackMethod, PackRequest, PackResponse,
-    PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfEditPlan,
-    PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
-    PdfWatermarkSpec,
+    PdfAnnotation, PdfAnnotationKind, PdfApplyResult, PdfApplyStatus, PdfCompressPreset,
+    PdfCompressResult, PdfEditPlan, PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp,
+    PdfSearchableOcrLine, PdfTextReplacement, PdfWatermarkSpec,
 };
 
 fn build_handshake() -> PackHandshake {
@@ -36,6 +44,9 @@ fn build_handshake() -> PackHandshake {
             "split".to_owned(),
             "watermark".to_owned(),
             "headerFooter".to_owned(),
+            "compress".to_owned(),
+            "protect".to_owned(),
+            "unlock".to_owned(),
             "save".to_owned(),
         ],
         supported_extensions: vec!["pdf".to_owned()],
@@ -71,7 +82,8 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
             source_path,
             target_path,
             page_indices,
-        } => match extract_pdf_pages(&source_path, &target_path, &page_indices) {
+            password,
+        } => match extract_pdf_pages(&source_path, &target_path, &page_indices, password.as_deref()) {
             Ok(result) => match serde_json::to_value(result) {
                 Ok(val) => (PackResponse::success(req.id, val), false),
                 Err(err) => (
@@ -80,6 +92,63 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
                 ),
             },
             Err(err) => (PackResponse::err(req.id, "pdf_extract_error", err), false),
+        },
+        PackMethod::PdfCompress {
+            source_path,
+            target_path,
+            preset,
+            password,
+        } => match compress_pdf(&source_path, &target_path, preset, password.as_deref()) {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(val) => (PackResponse::success(req.id, val), false),
+                Err(err) => (
+                    PackResponse::err(req.id, "serialization_error", err.to_string()),
+                    false,
+                ),
+            },
+            Err(err) => (PackResponse::err(req.id, "pdf_compress_error", err), false),
+        },
+        PackMethod::PdfProtect {
+            source_path,
+            target_path,
+            current_password,
+            user_password,
+            owner_password,
+            allow_print,
+            allow_copy,
+            allow_modify,
+        } => match protect_pdf(
+            &source_path,
+            &target_path,
+            current_password.as_deref(),
+            &user_password,
+            owner_password.as_deref(),
+            allow_print,
+            allow_copy,
+            allow_modify,
+        ) {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(val) => (PackResponse::success(req.id, val), false),
+                Err(err) => (
+                    PackResponse::err(req.id, "serialization_error", err.to_string()),
+                    false,
+                ),
+            },
+            Err(err) => (PackResponse::err(req.id, "pdf_protect_error", err), false),
+        },
+        PackMethod::PdfUnlock {
+            source_path,
+            target_path,
+            password,
+        } => match unlock_pdf(&source_path, &target_path, &password) {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(val) => (PackResponse::success(req.id, val), false),
+                Err(err) => (
+                    PackResponse::err(req.id, "serialization_error", err.to_string()),
+                    false,
+                ),
+            },
+            Err(err) => (PackResponse::err(req.id, "pdf_unlock_error", err), false),
         },
         PackMethod::Shutdown => (
             PackResponse::success(req.id, serde_json::json!({ "shuttingDown": true })),
@@ -176,8 +245,7 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
         });
     }
 
-    let mut doc = Document::load(&plan.source_path)
-        .map_err(|err| format!("Failed loading source PDF via lopdf: {err}"))?;
+    let mut doc = load_pdf_maybe_decrypt(&plan.source_path, plan.source_password.as_deref())?;
 
     let pages_id = find_root_pages_id(&doc)?;
     let mut page_ids: Vec<ObjectId> = ordered_page_ids(&doc);
@@ -697,11 +765,33 @@ fn clone_page_object(
     Ok(new_page_id)
 }
 
+/// Load a PDF via `lopdf`, decrypting automatically when encrypted.
+fn load_pdf_maybe_decrypt(path: &Path, password: Option<&str>) -> Result<Document, String> {
+    let mut doc = match password {
+        Some(pw) => Document::load_with_password(path, pw),
+        None => Document::load(path),
+    }
+    .map_err(|err| match err {
+        lopdf::Error::InvalidPassword
+        | lopdf::Error::Decryption(DecryptionError::IncorrectPassword) => {
+            "INCORRECT_PASSWORD".to_owned()
+        }
+        other => format!("Failed loading source PDF via lopdf: {other}"),
+    })?;
+    if doc.is_encrypted() {
+        // Document::load already tries empty password; if still encrypted, password is required.
+        return Err("INCORRECT_PASSWORD".to_owned());
+    }
+    doc.encryption_state = None;
+    Ok(doc)
+}
+
 /// Extract a chosen list of 0-based page indices from `source_path` into a new standalone PDF.
 fn extract_pdf_pages(
     source_path: &Path,
     target_path: &Path,
     page_indices: &[usize],
+    password: Option<&str>,
 ) -> Result<PdfApplyResult, String> {
     if page_indices.is_empty() {
         return Err("Cannot extract zero pages from a PDF".to_owned());
@@ -718,8 +808,7 @@ fn extract_pdf_pages(
         });
     }
 
-    let mut doc = Document::load(source_path)
-        .map_err(|err| format!("Failed loading source PDF via lopdf: {err}"))?;
+    let mut doc = load_pdf_maybe_decrypt(source_path, password)?;
     let pages_id = find_root_pages_id(&doc)?;
     let orig_pages = ordered_page_ids(&doc);
     if orig_pages.is_empty() {
@@ -778,6 +867,332 @@ fn extract_pdf_pages(
         status: PdfApplyStatus::Saved,
         file_size_bytes: Some(new_fp.size_bytes),
         page_count: Some(kept_ids.len()),
+        baseline: Some(new_fp),
+        backup_created: false,
+        detail: None,
+    })
+}
+
+/// Optimize & compress a PDF (`Lossless`, `Balanced`, or `Compact`) and save atomically.
+fn compress_pdf(
+    source_path: &Path,
+    target_path: &Path,
+    preset: PdfCompressPreset,
+    password: Option<&str>,
+) -> Result<PdfCompressResult, String> {
+    let before_bytes = fs::metadata(source_path)
+        .map_err(|err| format!("Failed reading source PDF metadata: {err}"))?
+        .len();
+    if EditSessionMeta::is_disk_read_only(target_path) {
+        return Ok(PdfCompressResult {
+            status: PdfApplyStatus::ReadOnly,
+            before_bytes,
+            after_bytes: before_bytes,
+            saved_bytes: 0,
+            recompressed_images: 0,
+            baseline: None,
+            detail: Some("Target PDF is read-only on disk".to_owned()),
+        });
+    }
+
+    let mut doc = load_pdf_maybe_decrypt(source_path, password)?;
+    doc.prune_objects();
+
+    let mut recompressed_images: usize = 0;
+    if !matches!(preset, PdfCompressPreset::Lossless) {
+        let (max_dim, quality) = match preset {
+            PdfCompressPreset::Lossless => (u32::MAX, 95u8),
+            PdfCompressPreset::Balanced => (1600u32, 78u8),
+            PdfCompressPreset::Compact => (1100u32, 62u8),
+        };
+        let obj_ids: Vec<ObjectId> = doc.objects.keys().copied().collect();
+        for oid in obj_ids {
+            let Some(Object::Stream(stream)) = doc.objects.get_mut(&oid) else {
+                continue;
+            };
+            let is_image = stream
+                .dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                == Some(b"Image");
+            if !is_image {
+                continue;
+            }
+            // Skip alpha masks, bitonal masks, and tiny icons/logos.
+            if stream.dict.has(b"SMask")
+                || stream.dict.has(b"Mask")
+                || stream
+                    .dict
+                    .get(b"ImageMask")
+                    .ok()
+                    .and_then(|o| o.as_bool().ok())
+                    == Some(true)
+            {
+                continue;
+            }
+            let bpc = stream
+                .dict
+                .get(b"BitsPerComponent")
+                .ok()
+                .and_then(|o| o.as_i64().ok())
+                .unwrap_or(8);
+            if bpc != 8 {
+                continue;
+            }
+            let w = stream
+                .dict
+                .get(b"Width")
+                .ok()
+                .and_then(|o| o.as_i64().ok())
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let h = stream
+                .dict
+                .get(b"Height")
+                .ok()
+                .and_then(|o| o.as_i64().ok())
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            if w < 200 || h < 200 || w > 12_000 || h > 12_000 {
+                continue;
+            }
+
+            let filter_name = stream
+                .dict
+                .get(b"Filter")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                .map(|n| n.to_vec());
+            let cs_name = stream
+                .dict
+                .get(b"ColorSpace")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                .map(|n| n.to_vec());
+
+            let orig_len = stream.content.len();
+            let decoded_img: Option<image::DynamicImage> = match filter_name.as_deref() {
+                Some(b"DCTDecode") => {
+                    image::load_from_memory_with_format(&stream.content, image::ImageFormat::Jpeg)
+                        .ok()
+                }
+                Some(b"FlateDecode") | None => {
+                    let raw = if filter_name.is_some() {
+                        stream.decompressed_content().ok()
+                    } else {
+                        Some(stream.content.clone())
+                    };
+                    match (raw, cs_name.as_deref()) {
+                        (Some(bytes), Some(b"DeviceRGB"))
+                            if bytes.len() == (w as usize) * (h as usize) * 3 =>
+                        {
+                            image::RgbImage::from_raw(w, h, bytes).map(image::DynamicImage::ImageRgb8)
+                        }
+                        (Some(bytes), Some(b"DeviceGray"))
+                            if bytes.len() == (w as usize) * (h as usize) =>
+                        {
+                            image::GrayImage::from_raw(w, h, bytes)
+                                .map(image::DynamicImage::ImageLuma8)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+
+            let Some(img) = decoded_img else {
+                continue;
+            };
+            let resized = if w.max(h) > max_dim {
+                img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+            } else {
+                img
+            };
+            let rgb = resized.to_rgb8();
+            let (nw, nh) = (rgb.width(), rgb.height());
+            let mut jpeg_buf = Vec::new();
+            if JpegEncoder::new_with_quality(Cursor::new(&mut jpeg_buf), quality)
+                .write_image(rgb.as_raw(), nw, nh, image::ExtendedColorType::Rgb8)
+                .is_err()
+            {
+                continue;
+            }
+            // Only replace if strictly at least 10% smaller than original stream bytes.
+            if jpeg_buf.len() * 10 < orig_len * 9 {
+                stream.content = jpeg_buf;
+                stream.dict.set("Width", Object::Integer(i64::from(nw)));
+                stream.dict.set("Height", Object::Integer(i64::from(nh)));
+                stream.dict.set("Filter", Object::Name(b"DCTDecode".to_vec()));
+                stream.dict.set("ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
+                stream.dict.set("BitsPerComponent", Object::Integer(8));
+                stream.dict.remove(b"DecodeParms");
+                stream.dict.set(
+                    "Length",
+                    Object::Integer(i64::try_from(stream.content.len()).unwrap_or(0)),
+                );
+                recompressed_images += 1;
+            }
+        }
+    }
+
+    doc.compress();
+
+    let mut out_bytes = Vec::new();
+    doc.save_to(&mut out_bytes)
+        .map_err(|err| format!("Failed serializing compressed PDF: {err}"))?;
+
+    let new_fp = AtomicFileWriter::write_atomic_guarded(
+        target_path,
+        None,
+        &out_bytes,
+        BackupPolicy::Disabled,
+        true,
+    )
+    .map_err(|err| err.to_string())?;
+
+    let after_bytes = new_fp.size_bytes;
+    let saved_bytes = before_bytes.saturating_sub(after_bytes);
+    Ok(PdfCompressResult {
+        status: PdfApplyStatus::Saved,
+        before_bytes,
+        after_bytes,
+        saved_bytes,
+        recompressed_images,
+        baseline: Some(new_fp),
+        detail: None,
+    })
+}
+
+/// Protect a PDF with PDF 2.0 AES-256 (`V=5, R=6`) encryption and granular permissions.
+#[allow(clippy::too_many_arguments)]
+fn protect_pdf(
+    source_path: &Path,
+    target_path: &Path,
+    current_password: Option<&str>,
+    user_password: &str,
+    owner_password: Option<&str>,
+    allow_print: bool,
+    allow_copy: bool,
+    allow_modify: bool,
+) -> Result<PdfApplyResult, String> {
+    if user_password.is_empty() {
+        return Err("User password cannot be empty".to_owned());
+    }
+    if EditSessionMeta::is_disk_read_only(target_path) {
+        let size = fs::metadata(target_path).ok().map(|m| m.len());
+        return Ok(PdfApplyResult {
+            status: PdfApplyStatus::ReadOnly,
+            file_size_bytes: size,
+            page_count: None,
+            baseline: None,
+            backup_created: false,
+            detail: Some("Target PDF path is read-only on disk".to_owned()),
+        });
+    }
+
+    let mut doc = load_pdf_maybe_decrypt(source_path, current_password)?;
+    let page_count = ordered_page_ids(&doc).len();
+
+    let mut fek = [0u8; 32];
+    getrandom::fill(&mut fek)
+        .map_err(|err| format!("Failed generating AES-256 encryption key: {err}"))?;
+
+    let mut perms = Permissions::COPYABLE_FOR_ACCESSIBILITY;
+    if allow_print {
+        perms |= Permissions::PRINTABLE | Permissions::PRINTABLE_IN_HIGH_QUALITY;
+    }
+    if allow_copy {
+        perms |= Permissions::COPYABLE;
+    }
+    if allow_modify {
+        perms |= Permissions::MODIFIABLE
+            | Permissions::ANNOTABLE
+            | Permissions::FILLABLE
+            | Permissions::ASSEMBLABLE;
+    }
+
+    let owner_pw = owner_password
+        .filter(|s| !s.is_empty())
+        .unwrap_or(user_password);
+    let aes256: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+    let state = EncryptionState::try_from(EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), aes256)]),
+        file_encryption_key: &fek,
+        stream_filter: b"StdCF".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: owner_pw,
+        user_password,
+        permissions: perms,
+    })
+    .map_err(|err| format!("Failed building AES-256 encryption state: {err}"))?;
+
+    doc.version = "2.0".to_owned();
+    doc.encrypt(&state)
+        .map_err(|err| format!("Failed encrypting PDF with AES-256: {err}"))?;
+
+    let mut out_bytes = Vec::new();
+    doc.save_to(&mut out_bytes)
+        .map_err(|err| format!("Failed serializing encrypted PDF: {err}"))?;
+
+    let new_fp = AtomicFileWriter::write_atomic_guarded(
+        target_path,
+        None,
+        &out_bytes,
+        BackupPolicy::Disabled,
+        true,
+    )
+    .map_err(|err| err.to_string())?;
+
+    Ok(PdfApplyResult {
+        status: PdfApplyStatus::Saved,
+        file_size_bytes: Some(new_fp.size_bytes),
+        page_count: Some(page_count),
+        baseline: Some(new_fp),
+        backup_created: false,
+        detail: None,
+    })
+}
+
+/// Permanently remove password protection from an encrypted PDF and write an unlocked copy.
+fn unlock_pdf(
+    source_path: &Path,
+    target_path: &Path,
+    password: &str,
+) -> Result<PdfApplyResult, String> {
+    if EditSessionMeta::is_disk_read_only(target_path) {
+        let size = fs::metadata(target_path).ok().map(|m| m.len());
+        return Ok(PdfApplyResult {
+            status: PdfApplyStatus::ReadOnly,
+            file_size_bytes: size,
+            page_count: None,
+            baseline: None,
+            backup_created: false,
+            detail: Some("Target PDF path is read-only on disk".to_owned()),
+        });
+    }
+
+    let mut doc = load_pdf_maybe_decrypt(source_path, Some(password))?;
+    let page_count = ordered_page_ids(&doc).len();
+
+    let mut out_bytes = Vec::new();
+    doc.save_to(&mut out_bytes)
+        .map_err(|err| format!("Failed serializing unlocked PDF: {err}"))?;
+
+    let new_fp = AtomicFileWriter::write_atomic_guarded(
+        target_path,
+        None,
+        &out_bytes,
+        BackupPolicy::Disabled,
+        true,
+    )
+    .map_err(|err| err.to_string())?;
+
+    Ok(PdfApplyResult {
+        status: PdfApplyStatus::Saved,
+        file_size_bytes: Some(new_fp.size_bytes),
+        page_count: Some(page_count),
         baseline: Some(new_fp),
         backup_created: false,
         detail: None,
@@ -3360,6 +3775,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3400,6 +3816,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3441,6 +3858,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3604,6 +4022,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3690,6 +4109,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: Some(baseline.clone()),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -3716,6 +4136,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: Some(baseline),
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -3779,6 +4200,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3843,6 +4265,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3937,6 +4360,7 @@ mod tests {
             flatten_forms: false,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -3963,6 +4387,7 @@ mod tests {
             flatten_forms: true,
             watermark: None,
             header_footer: None,
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -4040,6 +4465,7 @@ mod tests {
                 font_family: Some("Segoe UI".to_owned()),
                 page_indices: Vec::new(),
             }),
+            source_password: None,
             expected_baseline: None,
             create_backup: false,
             backup_policy: "disabled".to_owned(),
@@ -4081,7 +4507,7 @@ mod tests {
         }
 
         // Verify standalone ExtractPages (extracting [3, 1] -> 2 pages, preserving A4 page at index 1).
-        let ext_res = extract_pdf_pages(&edited, &extracted, &[3, 1])?;
+        let ext_res = extract_pdf_pages(&edited, &extracted, &[3, 1], None)?;
         assert_eq!(ext_res.status, PdfApplyStatus::Saved);
         assert_eq!(ext_res.page_count, Some(2));
         let d_ext = Document::load(&extracted)?;
@@ -4089,6 +4515,84 @@ mod tests {
         assert_eq!(ext_pages.len(), 2);
         let ext_p1_box = resolve_page_box(&d_ext, ext_pages[1]);
         assert!((ext_p1_box[2] - 595.28).abs() < 0.2);
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v062_compress_protect_aes256_and_unlock() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = make_temp_dir("v062_sec_comp")?;
+        let src = dir.join("uncompressed.pdf");
+        let compressed = dir.join("compressed.pdf");
+        let locked = dir.join("locked.pdf");
+        let unlocked = dir.join("unlocked.pdf");
+
+        // Create a PDF with a large uncompressed repetitive content stream so Lossless shrinks it.
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let big_ops = "q 0 0 0 rg 10 10 50 50 re f Q\n".repeat(400);
+        let content_id = doc.add_object(Object::Stream(Stream::new(
+            Dictionary::new(),
+            big_ops.into_bytes(),
+        )));
+        let mut page = Dictionary::new();
+        page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("Parent", Object::Reference(pages_id));
+        page.set("MediaBox", rect_array([0.0, 0.0, 612.0, 792.0]));
+        page.set("Contents", Object::Reference(content_id));
+        page.set("Resources", Object::Dictionary(Dictionary::new()));
+        let page_id = doc.add_object(Object::Dictionary(page));
+        let mut pages = Dictionary::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        pages.set("Count", Object::Integer(1));
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", Object::Reference(pages_id));
+        let cat_id = doc.add_object(Object::Dictionary(catalog));
+        doc.trailer.set("Root", Object::Reference(cat_id));
+        doc.save(&src)?;
+
+        // 1. Compress Lossless reduces file size cleanly
+        let comp = compress_pdf(&src, &compressed, PdfCompressPreset::Lossless, None)?;
+        assert_eq!(comp.status, PdfApplyStatus::Saved);
+        assert!(
+            comp.after_bytes < comp.before_bytes,
+            "compressed {} must be smaller than original {}",
+            comp.after_bytes,
+            comp.before_bytes
+        );
+
+        // 2. Protect with AES-256
+        let prot = protect_pdf(
+            &compressed,
+            &locked,
+            None,
+            "pass-2026",
+            Some("owner-2026"),
+            true,
+            false,
+            false,
+        )?;
+        assert_eq!(prot.status, PdfApplyStatus::Saved);
+        let d_locked = Document::load(&locked)?;
+        assert!(d_locked.is_encrypted(), "protected PDF must be encrypted");
+
+        // Wrong password fails cleanly with INCORRECT_PASSWORD
+        let wrong = unlock_pdf(&locked, &unlocked, "wrong-pw");
+        assert!(
+            wrong.as_ref().is_err_and(|e| e.contains("INCORRECT_PASSWORD")),
+            "expected INCORRECT_PASSWORD, got: {wrong:?}"
+        );
+
+        // 3. Unlock with correct password produces unencrypted PDF
+        let unl = unlock_pdf(&locked, &unlocked, "pass-2026")?;
+        assert_eq!(unl.status, PdfApplyStatus::Saved);
+        let d_unlocked = Document::load(&unlocked)?;
+        assert!(!d_unlocked.is_encrypted(), "unlocked PDF must not be encrypted");
+        assert_eq!(ordered_page_ids(&d_unlocked).len(), 1);
 
         fs::remove_dir_all(&dir)?;
         Ok(())

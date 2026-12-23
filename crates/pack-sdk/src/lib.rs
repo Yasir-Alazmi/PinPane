@@ -446,6 +446,8 @@ pub struct PdfEditPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_footer: Option<PdfHeaderFooterSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_baseline: Option<FileFingerprint>,
     #[serde(default)]
     pub create_backup: bool,
@@ -480,6 +482,28 @@ pub struct PdfApplyResult {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfCompressPreset {
+    Lossless,
+    Balanced,
+    Compact,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCompressResult {
+    pub status: PdfApplyStatus,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub saved_bytes: u64,
+    pub recompressed_images: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<FileFingerprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "camelCase")]
 pub enum PackMethod {
@@ -508,6 +532,42 @@ pub enum PackMethod {
         target_path: PathBuf,
         #[serde(rename = "pageIndices")]
         page_indices: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+    PdfCompress {
+        #[serde(rename = "sourcePath")]
+        source_path: PathBuf,
+        #[serde(rename = "targetPath")]
+        target_path: PathBuf,
+        preset: PdfCompressPreset,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+    },
+    PdfProtect {
+        #[serde(rename = "sourcePath")]
+        source_path: PathBuf,
+        #[serde(rename = "targetPath")]
+        target_path: PathBuf,
+        #[serde(rename = "currentPassword", default, skip_serializing_if = "Option::is_none")]
+        current_password: Option<String>,
+        #[serde(rename = "userPassword")]
+        user_password: String,
+        #[serde(rename = "ownerPassword", default, skip_serializing_if = "Option::is_none")]
+        owner_password: Option<String>,
+        #[serde(rename = "allowPrint")]
+        allow_print: bool,
+        #[serde(rename = "allowCopy")]
+        allow_copy: bool,
+        #[serde(rename = "allowModify")]
+        allow_modify: bool,
+    },
+    PdfUnlock {
+        #[serde(rename = "sourcePath")]
+        source_path: PathBuf,
+        #[serde(rename = "targetPath")]
+        target_path: PathBuf,
+        password: String,
     },
     Shutdown,
 }
@@ -963,6 +1023,7 @@ mod tests {
                 font_family: None,
                 page_indices: vec![],
             }),
+            source_password: Some("open-pw".to_owned()),
             expected_baseline: None,
             create_backup: true,
             backup_policy: "original_once".to_owned(),
@@ -1003,6 +1064,7 @@ mod tests {
                 source_path: PathBuf::from("in.pdf"),
                 target_path: PathBuf::from("part.pdf"),
                 page_indices: vec![0, 2],
+                password: None,
             },
         };
         let extract_json = serde_json::to_string(&extract_req)?;
@@ -1011,6 +1073,50 @@ mod tests {
         assert!(extract_json.contains("\"pageIndices\":[0,2]"));
         let extract_dec: PackRequest = serde_json::from_str(&extract_json)?;
         assert_eq!(extract_dec, extract_req);
+
+        let compress_req = PackRequest {
+            id: 44,
+            method: PackMethod::PdfCompress {
+                source_path: PathBuf::from("in.pdf"),
+                target_path: PathBuf::from("small.pdf"),
+                preset: PdfCompressPreset::Balanced,
+                password: Some("pw".to_owned()),
+            },
+        };
+        let compress_json = serde_json::to_string(&compress_req)?;
+        assert!(compress_json.contains("\"method\":\"pdfCompress\""));
+        assert!(compress_json.contains("\"preset\":\"balanced\""));
+        assert_eq!(serde_json::from_str::<PackRequest>(&compress_json)?, compress_req);
+
+        let protect_req = PackRequest {
+            id: 45,
+            method: PackMethod::PdfProtect {
+                source_path: PathBuf::from("in.pdf"),
+                target_path: PathBuf::from("locked.pdf"),
+                current_password: None,
+                user_password: "secret".to_owned(),
+                owner_password: Some("owner".to_owned()),
+                allow_print: true,
+                allow_copy: false,
+                allow_modify: false,
+            },
+        };
+        let protect_json = serde_json::to_string(&protect_req)?;
+        assert!(protect_json.contains("\"method\":\"pdfProtect\""));
+        assert!(protect_json.contains("\"userPassword\":\"secret\""));
+        assert_eq!(serde_json::from_str::<PackRequest>(&protect_json)?, protect_req);
+
+        let unlock_req = PackRequest {
+            id: 46,
+            method: PackMethod::PdfUnlock {
+                source_path: PathBuf::from("locked.pdf"),
+                target_path: PathBuf::from("unlocked.pdf"),
+                password: "secret".to_owned(),
+            },
+        };
+        let unlock_json = serde_json::to_string(&unlock_req)?;
+        assert!(unlock_json.contains("\"method\":\"pdfUnlock\""));
+        assert_eq!(serde_json::from_str::<PackRequest>(&unlock_json)?, unlock_req);
 
         // Verify backwards-compatible deserialization of minimal v0.4.0 PdfEditPlan JSON.
         let legacy_json = r##"{

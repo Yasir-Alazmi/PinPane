@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
   import { buildFrameUrl, extractPdfPages, splitPdfPages } from '../../ipc';
   import type { UiStrings } from '../../i18n';
@@ -117,14 +118,19 @@
     return parseSplitRanges(splitRangesText, savedPageCount);
   });
 
+  let wasOpen = false;
   $effect(() => {
-    if (open) {
-      const safe = Math.max(0, Math.min(pageSlots.length - 1, currentSlotIndex));
-      const key = pageSlots[safe]?.key;
-      selectedKeys = key ? { [key]: true } : {};
-      lastAnchorIdx = safe;
-      blankMenuOpen = false;
+    const isNowOpen = open;
+    if (isNowOpen && !wasOpen) {
+      untrack(() => {
+        const safe = Math.max(0, Math.min(pageSlots.length - 1, currentSlotIndex));
+        const key = pageSlots[safe]?.key;
+        selectedKeys = key ? { [key]: true } : {};
+        lastAnchorIdx = safe;
+        blankMenuOpen = false;
+      });
     }
+    wasOpen = isNowOpen;
   });
 
   function getSlotDims(slot: PdfPageSlot): { widthPt: number; heightPt: number } {
@@ -622,7 +628,7 @@
                 </span>
                 <div class="flex items-center gap-1">
                   {#if slot.extraRotDeg % 360 !== 0}
-                    <span class="px-1 rounded text-[9px]" style="background-color: var(--pin-chrome); color: var(--pin-text-muted);">
+                    <span dir="ltr" class="px-1 rounded text-[9px]" style="background-color: var(--pin-chrome); color: var(--pin-text-muted);">
                       +{((slot.extraRotDeg % 360) + 360) % 360}°
                     </span>
                   {/if}

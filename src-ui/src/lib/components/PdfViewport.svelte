@@ -23,6 +23,7 @@
     OpenTab,
     PaperCareMode,
     PdfAnnotation,
+    PdfDiffOverlayState,
     PdfFormFieldInfo,
     PdfTextBlock,
     PdfViewMode,
@@ -43,6 +44,8 @@
     editState?: TabEditEntry;
     editBusy?: boolean;
     editSaveMode?: EditSaveMode;
+    diffOverlay?: PdfDiffOverlayState | null;
+    onComparePdf?: () => void;
     onPageChange: (pageIndex: number) => void;
     onViewStateChange: (patch: {
       viewMode?: PdfViewMode;
@@ -75,6 +78,8 @@
     editState,
     editBusy = false,
     editSaveMode = 'safeCopyPrompt',
+    diffOverlay = null,
+    onComparePdf,
     onPageChange,
     onViewStateChange,
     onOpenSearch,
@@ -1223,6 +1228,7 @@
         }}
         {onTabMetaUpdated}
         onBumpGeneration={() => onViewStateChange({ bumpGeneration: true })}
+        {onComparePdf}
         {onShowToast}
         onExitComplete={() => onDiscardAndExitEdit?.()}
       />
@@ -2313,6 +2319,15 @@
                     onload={() => markLoaded(frameUrl)}
                     onerror={() => markFailed(frameUrl)}
                   />
+                  {#if diffOverlay && diffOverlay.pageIndex === idx}
+                    <img
+                      src={`data:image/png;base64,${diffOverlay.pngBase64}`}
+                      alt="Visual diff overlay"
+                      draggable="false"
+                      class="absolute inset-0 w-full h-full object-contain pointer-events-none z-[15]"
+                      style={`opacity: ${diffOverlay.opacity};`}
+                    />
+                  {/if}
                   {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
                 {:else}
                   <div
@@ -2402,6 +2417,15 @@
                   onload={() => markLoaded(frameUrl)}
                   onerror={() => markFailed(frameUrl)}
                 />
+                {#if diffOverlay && diffOverlay.pageIndex === idx}
+                  <img
+                    src={`data:image/png;base64,${diffOverlay.pngBase64}`}
+                    alt="Visual diff overlay"
+                    draggable="false"
+                    class="absolute inset-0 w-full h-full object-contain pointer-events-none z-[15]"
+                    style={`opacity: ${diffOverlay.opacity};`}
+                  />
+                {/if}
                 {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
               {/if}
             </div>

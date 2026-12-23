@@ -11,11 +11,16 @@ import type {
   PackStatusInfo,
   PdfAnnotation,
   PdfAnnotRemoval,
+  PdfCompressCommandResult,
+  PdfCompressPreset,
+  PdfDocumentDiffSummary,
+  PdfExportImagesResult,
   PdfExtractResult,
   PdfFormFieldInfo,
   PdfFormFieldUpdate,
   PdfHeaderFooterSpec,
   PdfPageAnnotationInspection,
+  PdfPageDiffResult,
   PdfPageOp,
   PdfPageTextInspection,
   PdfSearchableOcrLine,
@@ -64,8 +69,11 @@ export function buildFrameUrl(
   return isWindowsWebView() ? `http://pinpane.localhost/${path}` : `pinpane://localhost/${path}`;
 }
 
-export async function openDocument(path: string): Promise<DocumentMeta> {
-  return invoke<DocumentMeta>('open_document', { path });
+export async function openDocument(
+  path: string,
+  password?: string | null,
+): Promise<DocumentMeta> {
+  return invoke<DocumentMeta>('open_document', { path, password: password ?? null });
 }
 
 export async function closeDocument(docId: string): Promise<void> {
@@ -457,6 +465,98 @@ export async function splitPdfPages(
     outputDir,
     baseName,
     ranges,
+  });
+}
+
+export async function exportPdfPagesAsImages(
+  docId: string,
+  outputDir: string,
+  baseName: string,
+  pageIndices: number[],
+  format: 'png' | 'jpeg',
+  dpi: number,
+  jpegQuality = 88,
+): Promise<PdfExportImagesResult> {
+  return invoke<PdfExportImagesResult>('export_pdf_pages_as_images', {
+    docId,
+    outputDir,
+    baseName,
+    pageIndices,
+    format,
+    dpi,
+    jpegQuality,
+  });
+}
+
+export async function compressPdfDocument(
+  docId: string,
+  targetPath: string | null,
+  preset: PdfCompressPreset,
+): Promise<PdfCompressCommandResult> {
+  return invoke<PdfCompressCommandResult>('compress_pdf_document', {
+    docId,
+    targetPath,
+    preset,
+  });
+}
+
+export async function protectPdfDocument(
+  docId: string,
+  targetPath: string,
+  userPassword: string,
+  ownerPassword: string | null,
+  allowPrint: boolean,
+  allowCopy: boolean,
+  allowModify: boolean,
+): Promise<PdfExtractResult> {
+  return invoke<PdfExtractResult>('protect_pdf_document', {
+    docId,
+    targetPath,
+    userPassword,
+    ownerPassword,
+    allowPrint,
+    allowCopy,
+    allowModify,
+  });
+}
+
+export async function unlockPdfDocument(
+  docId: string,
+  targetPath: string,
+  password: string,
+): Promise<PdfExtractResult> {
+  return invoke<PdfExtractResult>('unlock_pdf_document', {
+    docId,
+    targetPath,
+    password,
+  });
+}
+
+export async function isPdfProtected(docId: string): Promise<boolean> {
+  return invoke<boolean>('is_pdf_protected', { docId });
+}
+
+export async function comparePdfDocumentsSummary(
+  leftDocId: string,
+  rightDocId: string,
+): Promise<PdfDocumentDiffSummary> {
+  return invoke<PdfDocumentDiffSummary>('compare_pdf_documents_summary', {
+    leftDocId,
+    rightDocId,
+  });
+}
+
+export async function renderPdfPageDiff(
+  leftDocId: string,
+  rightDocId: string,
+  pageIndex: number,
+  targetWidthPx = 1100,
+): Promise<PdfPageDiffResult> {
+  return invoke<PdfPageDiffResult>('render_pdf_page_diff', {
+    leftDocId,
+    rightDocId,
+    pageIndex,
+    targetWidthPx,
   });
 }
 

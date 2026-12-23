@@ -26,6 +26,7 @@ pub struct DocEntry {
     pub original_path: PathBuf,
     pub canonical_path: PathBuf,
     pub render_pdf_path: Option<PathBuf>,
+    pub pdf_password: Option<String>,
 }
 
 /// Active encoding and line-ending metadata tracked for an open text editor session.

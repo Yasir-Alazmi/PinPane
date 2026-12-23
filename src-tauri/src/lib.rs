@@ -148,6 +148,13 @@ pub fn run() {
             pdf_edit_commands::save_pdf_edits_as,
             pdf_edit_commands::extract_pdf_pages,
             pdf_edit_commands::split_pdf_pages,
+            pdf_edit_commands::export_pdf_pages_as_images,
+            pdf_edit_commands::compress_pdf_document,
+            pdf_edit_commands::protect_pdf_document,
+            pdf_edit_commands::unlock_pdf_document,
+            pdf_edit_commands::is_pdf_protected,
+            pdf_edit_commands::compare_pdf_documents_summary,
+            pdf_edit_commands::render_pdf_page_diff,
         ]);
 
     match builder.build(tauri::generate_context!()) {

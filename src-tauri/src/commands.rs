@@ -19,6 +19,7 @@ use crate::updater::{self, UpdateCheckResult};
 #[tauri::command]
 pub async fn open_document(
     path: String,
+    password: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DocumentMeta, String> {
@@ -40,12 +41,13 @@ pub async fn open_document(
     let sheet_cache = state.sheet_cache.clone();
     let office_cfg = state.office_convert_config();
 
+    let pw_clone = password.clone();
     let (meta, render_pdf_path, canonical_path) = tauri::async_runtime::spawn_blocking(move || {
         let canonical = std::fs::canonicalize(&path_buf).unwrap_or_else(|_| path_buf.clone());
         let (meta, render_pdf_path) = match format {
             DocumentFormat::Pdf => {
                 let meta = pdf_actor
-                    .open_document(doc_id.clone(), path_buf.clone())
+                    .open_document_with_password(doc_id.clone(), path_buf.clone(), pw_clone)
                     .map_err(|e| e.to_string())?;
                 (meta, Some(path_buf.clone()))
             }
@@ -105,6 +107,7 @@ pub async fn open_document(
             original_path: PathBuf::from(&meta.path),
             canonical_path,
             render_pdf_path,
+            pdf_password: if format == DocumentFormat::Pdf { password } else { None },
         })
         .map_err(|e| e.to_string())?;
 

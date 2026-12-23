@@ -517,6 +517,47 @@ export interface UiStrings {
   pdfHfApplyBtn: string;
   pdfHfClearBtn: string;
 
+  // PDF Studio v0.6.2: Export Images, Compress, AES-256 Security, Visual PDF Diff
+  pdfExportImgBtn: string;
+  pdfExportImgRunBtn: string;
+  pdfExportImgToast: (count: number) => string;
+  pdfCompressBtn: string;
+  pdfCompressLossless: string;
+  pdfCompressBalanced: string;
+  pdfCompressCompact: string;
+  pdfCompressCopyBtn: string;
+  pdfCompressInPlaceBtn: string;
+  pdfCompressToast: (beforeMb: string, afterMb: string, pct: number) => string;
+  pdfSecurityBtn: string;
+  pdfProtectTitle: string;
+  pdfProtectPasswordPlaceholder: string;
+  pdfProtectConfirmPlaceholder: string;
+  pdfProtectOwnerPlaceholder: string;
+  pdfProtectMismatchError: string;
+  pdfProtectAllowPrint: string;
+  pdfProtectAllowCopy: string;
+  pdfProtectAllowModify: string;
+  pdfProtectSaveBtn: string;
+  pdfProtectToast: (path: string) => string;
+  pdfUnlockTitle: string;
+  pdfUnlockPasswordPlaceholder: string;
+  pdfUnlockSaveBtn: string;
+  pdfUnlockToast: (path: string) => string;
+  pdfPasswordPromptTitle: string;
+  pdfPasswordPromptDesc: (title: string) => string;
+  pdfPasswordPromptPlaceholder: string;
+  pdfPasswordPromptSubmit: string;
+  pdfPasswordWrongError: string;
+  pdfDiffToggleBtn: string;
+  pdfCompareFileBtn: string;
+  pdfDiffAnalyzing: string;
+  pdfDiffIdentical: string;
+  pdfDiffChangedSummary: (changed: number, total: number) => string;
+  pdfDiffPrevBtn: string;
+  pdfDiffNextBtn: string;
+  pdfDiffOpacityLabel: string;
+  pdfDiffPagePct: (pct: number) => string;
+
   // Split-Screen Dual-Document View (v0.4.0)
   splitViewToggle: string;
   splitViewTooltip: string;
@@ -1160,6 +1201,47 @@ const AR: UiStrings = {
   pdfHfApplyBtn: 'تطبيق',
   pdfHfClearBtn: 'إزالة',
 
+  pdfExportImgBtn: 'تصدير صور',
+  pdfExportImgRunBtn: 'اختيار مجلد وتصدير...',
+  pdfExportImgToast: (count) => `تم تصدير ${count} صفحة كصور بنجاح.`,
+  pdfCompressBtn: 'ضغط PDF',
+  pdfCompressLossless: 'بدون فقدان',
+  pdfCompressBalanced: 'متوازن (موصى به)',
+  pdfCompressCompact: 'أقصى ضغط',
+  pdfCompressCopyBtn: 'حفظ نسخة مضغوطة...',
+  pdfCompressInPlaceBtn: 'ضغط الملف الحالي',
+  pdfCompressToast: (beforeMb, afterMb, pct) =>
+    `تم الضغط بنجاح: ${beforeMb} ← ${afterMb} (توفير ${pct}%).`,
+  pdfSecurityBtn: 'حماية / قفل',
+  pdfProtectTitle: 'قفل بكلمة مرور (AES-256)',
+  pdfProtectPasswordPlaceholder: 'كلمة مرور الفتح...',
+  pdfProtectConfirmPlaceholder: 'تأكيد كلمة المرور...',
+  pdfProtectOwnerPlaceholder: 'كلمة مرور المالك (اختياري)',
+  pdfProtectMismatchError: 'كلمتا المرور غير متطابقتين.',
+  pdfProtectAllowPrint: 'السماح بالطباعة',
+  pdfProtectAllowCopy: 'السماح بنسخ النص',
+  pdfProtectAllowModify: 'السماح بالتعديل',
+  pdfProtectSaveBtn: 'حفظ نسخة محمية...',
+  pdfProtectToast: (path) => `تم حفظ النسخة المحمية (AES-256): ${path}`,
+  pdfUnlockTitle: 'فك قفل PDF (إزالة كلمة المرور)',
+  pdfUnlockPasswordPlaceholder: 'كلمة المرور الحالية...',
+  pdfUnlockSaveBtn: 'حفظ نسخة بدون قفل...',
+  pdfUnlockToast: (path) => `تم فك القفل وحفظ النسخة المفتوحة: ${path}`,
+  pdfPasswordPromptTitle: 'ملف PDF محمي بكلمة مرور',
+  pdfPasswordPromptDesc: (title) => `أدخل كلمة المرور لفتح "${title}"`,
+  pdfPasswordPromptPlaceholder: 'كلمة المرور...',
+  pdfPasswordPromptSubmit: 'فتح المستند',
+  pdfPasswordWrongError: 'كلمة المرور غير صحيحة — حاول مجدداً.',
+  pdfDiffToggleBtn: 'مقارنة بصرية',
+  pdfCompareFileBtn: 'مقارنة PDF...',
+  pdfDiffAnalyzing: 'جارٍ مقارنة الصفحات...',
+  pdfDiffIdentical: 'الملفان متطابقان بصرياً 100%',
+  pdfDiffChangedSummary: (changed, total) => `${changed} صفحة مختلفة من ${total}`,
+  pdfDiffPrevBtn: 'الاختلاف السابق',
+  pdfDiffNextBtn: 'الاختلاف التالي',
+  pdfDiffOpacityLabel: 'شدة التظليل',
+  pdfDiffPagePct: (pct) => `اختلاف الصفحة: ${pct}%`,
+
   splitViewToggle: 'تقسيم الشاشة',
   splitViewTooltip: 'تفعيل أو إغلاق عرض مستندين جنباً إلى جنب (Ctrl+\\)',
   openInSplitView: 'فتح في اللوحة الجانبية',
@@ -1801,6 +1883,47 @@ const EN: UiStrings = {
   pdfHfPresetNum: '{page}',
   pdfHfApplyBtn: 'Apply',
   pdfHfClearBtn: 'Remove',
+
+  pdfExportImgBtn: 'Export Images',
+  pdfExportImgRunBtn: 'Choose Folder & Export...',
+  pdfExportImgToast: (count) => `Exported ${count} page(s) as images.`,
+  pdfCompressBtn: 'Compress',
+  pdfCompressLossless: 'Lossless',
+  pdfCompressBalanced: 'Balanced (Recommended)',
+  pdfCompressCompact: 'Maximum Compression',
+  pdfCompressCopyBtn: 'Save Compressed Copy...',
+  pdfCompressInPlaceBtn: 'Compress Current File',
+  pdfCompressToast: (beforeMb, afterMb, pct) =>
+    `Compressed: ${beforeMb} -> ${afterMb} (${pct}% saved).`,
+  pdfSecurityBtn: 'Protect / Unlock',
+  pdfProtectTitle: 'Password Protect (AES-256)',
+  pdfProtectPasswordPlaceholder: 'Open password...',
+  pdfProtectConfirmPlaceholder: 'Confirm password...',
+  pdfProtectOwnerPlaceholder: 'Owner password (optional)',
+  pdfProtectMismatchError: 'Passwords do not match.',
+  pdfProtectAllowPrint: 'Allow Printing',
+  pdfProtectAllowCopy: 'Allow Copy Text',
+  pdfProtectAllowModify: 'Allow Modifying',
+  pdfProtectSaveBtn: 'Save Protected Copy...',
+  pdfProtectToast: (path) => `Saved AES-256 protected PDF: ${path}`,
+  pdfUnlockTitle: 'Unlock PDF (Remove Password)',
+  pdfUnlockPasswordPlaceholder: 'Current password...',
+  pdfUnlockSaveBtn: 'Save Unlocked Copy...',
+  pdfUnlockToast: (path) => `Saved unlocked PDF: ${path}`,
+  pdfPasswordPromptTitle: 'Password-Protected PDF',
+  pdfPasswordPromptDesc: (title) => `Enter password to open "${title}"`,
+  pdfPasswordPromptPlaceholder: 'Password...',
+  pdfPasswordPromptSubmit: 'Unlock & Open',
+  pdfPasswordWrongError: 'Incorrect password — please try again.',
+  pdfDiffToggleBtn: 'Visual Diff',
+  pdfCompareFileBtn: 'Compare PDF...',
+  pdfDiffAnalyzing: 'Comparing pages...',
+  pdfDiffIdentical: 'Documents are 100% visually identical',
+  pdfDiffChangedSummary: (changed, total) => `${changed} of ${total} page(s) differ`,
+  pdfDiffPrevBtn: 'Previous Diff',
+  pdfDiffNextBtn: 'Next Diff',
+  pdfDiffOpacityLabel: 'Overlay',
+  pdfDiffPagePct: (pct) => `Page diff: ${pct}%`,
 
   splitViewToggle: 'Split View',
   splitViewTooltip: 'Toggle side-by-side dual document view (Ctrl+\\)',

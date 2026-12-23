@@ -2,15 +2,20 @@
   import { onDestroy, onMount } from 'svelte';
   import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
   import {
+    compressPdfDocument,
+    exportPdfPagesAsImages,
     findPdfTextOccurrences,
     getOcrCapabilities,
     inspectPdfForms,
     inspectPdfPageAnnotations,
     inspectPdfPageText,
+    isPdfProtected,
     ocrPdfPage,
+    protectPdfDocument,
     savePdfEdits,
     savePdfEditsAs,
     setEditDirty,
+    unlockPdfDocument,
   } from '../../ipc';
   import type { UiStrings } from '../../i18n';
   import {
@@ -43,6 +48,7 @@
     OpenTab,
     PdfAnnotation,
     PdfAnnotRemoval,
+    PdfCompressPreset,
     PdfFormFieldInfo,
     PdfFormFieldUpdate,
     PdfHeaderFooterSpec,
@@ -70,6 +76,7 @@
     onCurrentSlotChange?: (slotIdx: number) => void;
     onTabMetaUpdated?: (meta: DocumentMeta, session?: EditSessionMeta | null) => void;
     onBumpGeneration?: () => void;
+    onComparePdf?: () => void;
     onShowToast?: (message: string, tone?: 'error' | 'info') => void;
     onExitComplete?: () => void;
   }
@@ -84,6 +91,7 @@
     onCurrentSlotChange,
     onTabMetaUpdated,
     onBumpGeneration,
+    onComparePdf,
     onShowToast,
     onExitComplete,
   }: Props = $props();
@@ -248,6 +256,62 @@
   let hfStartNum = $state(1);
   let hfRangeMode = $state<'all' | 'current' | 'custom'>('all');
   let hfRangeText = $state('1-3');
+
+  // v0.6.2 Export Images, Compress & AES-256 Security panels
+  let exportImgOpen = $state(false);
+  let exportImgFormat = $state<'png' | 'jpeg'>('png');
+  let exportImgDpi = $state<150 | 300>(150);
+  let exportImgRangeMode = $state<'all' | 'current' | 'custom'>('all');
+  let exportImgRangeText = $state('1-3');
+  let exportImgBusy = $state(false);
+
+  let compressOpen = $state(false);
+  let compressPreset = $state<PdfCompressPreset>('balanced');
+  let compressBusy = $state(false);
+
+  let securityOpen = $state(false);
+  let docIsProtected = $state(false);
+  let protectPw = $state('');
+  let protectConfirm = $state('');
+  let protectOwnerPw = $state('');
+  let protectAllowPrint = $state(true);
+  let protectAllowCopy = $state(true);
+  let protectAllowModify = $state(false);
+  let unlockPw = $state('');
+  let securityBusy = $state(false);
+
+  function closeAllSubPanels() {
+    searchRedactOpen = false;
+    stampsOpen = false;
+    watermarkOpen = false;
+    headerFooterOpen = false;
+    exportImgOpen = false;
+    compressOpen = false;
+    securityOpen = false;
+  }
+
+  function toggleSubPanel(
+    panel: 'searchRedact' | 'stamps' | 'watermark' | 'headerFooter' | 'exportImg' | 'compress' | 'security',
+  ) {
+    const wasOpen =
+      (panel === 'searchRedact' && searchRedactOpen) ||
+      (panel === 'stamps' && stampsOpen) ||
+      (panel === 'watermark' && watermarkOpen) ||
+      (panel === 'headerFooter' && headerFooterOpen) ||
+      (panel === 'exportImg' && exportImgOpen) ||
+      (panel === 'compress' && compressOpen) ||
+      (panel === 'security' && securityOpen);
+    closeAllSubPanels();
+    if (!wasOpen) {
+      if (panel === 'searchRedact') searchRedactOpen = true;
+      else if (panel === 'stamps') stampsOpen = true;
+      else if (panel === 'watermark') watermarkOpen = true;
+      else if (panel === 'headerFooter') headerFooterOpen = true;
+      else if (panel === 'exportImg') exportImgOpen = true;
+      else if (panel === 'compress') compressOpen = true;
+      else if (panel === 'security') securityOpen = true;
+    }
+  }
 
   let signatureModalOpen = $state(false);
   let imageFileInputRef = $state<HTMLInputElement | null>(null);
@@ -1089,6 +1153,153 @@
     pushUndo();
     headerFooter = null;
     syncDirtyState();
+  }
+
+  function formatSizeCompact(bytes: number): string {
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function handleExportImages() {
+    if (exportImgBusy) return;
+    const folder = await openFileDialog({ directory: true, multiple: false });
+    if (!folder || typeof folder !== 'string') return;
+    const docId = mountedDocId || tab.meta.id;
+    const savedCount = Math.max(1, tab.meta.pageCount || baselinePageCount);
+    let indices = parsePageIndicesSpec(exportImgRangeMode, exportImgRangeText).filter(
+      (i) => i < savedCount,
+    );
+    if (exportImgRangeMode === 'all') {
+      indices = Array.from({ length: savedCount }, (_, i) => i);
+    }
+    if (indices.length === 0) return;
+    const baseName = (tab.meta.title || 'document').replace(/\.pdf$/i, '');
+    exportImgBusy = true;
+    try {
+      const res = await exportPdfPagesAsImages(
+        docId,
+        folder,
+        baseName,
+        indices,
+        exportImgFormat,
+        exportImgDpi,
+        88,
+      );
+      onShowToast?.(strings.pdfExportImgToast(res.exportedCount), 'info');
+      exportImgOpen = false;
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      exportImgBusy = false;
+    }
+  }
+
+  async function handleCompressPdf(inPlace: boolean) {
+    if (compressBusy) return;
+    const docId = mountedDocId || tab.meta.id;
+    let targetPath: string | null = null;
+    if (!inPlace) {
+      const cur = tab.meta.path || tab.meta.title || 'document.pdf';
+      const dot = cur.lastIndexOf('.');
+      const defaultPath = dot > 0 ? `${cur.slice(0, dot)}-compressed.pdf` : `${cur}-compressed.pdf`;
+      const chosen = await saveFileDialog({
+        defaultPath,
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      });
+      if (!chosen || typeof chosen !== 'string') return;
+      targetPath = chosen;
+    }
+    compressBusy = true;
+    try {
+      const res = await compressPdfDocument(docId, targetPath, compressPreset);
+      const pct =
+        res.beforeBytes > 0 ? Math.max(0, Math.round((res.savedBytes * 100) / res.beforeBytes)) : 0;
+      if (res.inPlace && res.meta) {
+        onTabMetaUpdated?.(res.meta, res.session ?? null);
+        if (res.session) setTabEditFromSession(res.session);
+        onBumpGeneration?.();
+      }
+      onShowToast?.(
+        strings.pdfCompressToast(
+          formatSizeCompact(res.beforeBytes),
+          formatSizeCompact(res.afterBytes),
+          pct,
+        ),
+        'info',
+      );
+      compressOpen = false;
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      compressBusy = false;
+    }
+  }
+
+  async function handleProtectPdf() {
+    if (securityBusy) return;
+    if (!protectPw) return;
+    if (protectPw !== protectConfirm) {
+      onShowToast?.(strings.pdfProtectMismatchError, 'error');
+      return;
+    }
+    const cur = tab.meta.path || tab.meta.title || 'document.pdf';
+    const dot = cur.lastIndexOf('.');
+    const defaultPath = dot > 0 ? `${cur.slice(0, dot)}-protected.pdf` : `${cur}-protected.pdf`;
+    const chosen = await saveFileDialog({
+      defaultPath,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (!chosen || typeof chosen !== 'string') return;
+    const docId = mountedDocId || tab.meta.id;
+    securityBusy = true;
+    try {
+      const res = await protectPdfDocument(
+        docId,
+        chosen,
+        protectPw,
+        protectOwnerPw.trim() || null,
+        protectAllowPrint,
+        protectAllowCopy,
+        protectAllowModify,
+      );
+      protectPw = '';
+      protectConfirm = '';
+      protectOwnerPw = '';
+      onShowToast?.(strings.pdfProtectToast(res.savedPath), 'info');
+      securityOpen = false;
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+    } finally {
+      securityBusy = false;
+    }
+  }
+
+  async function handleUnlockPdf() {
+    if (securityBusy) return;
+    const cur = tab.meta.path || tab.meta.title || 'document.pdf';
+    const dot = cur.lastIndexOf('.');
+    const defaultPath = dot > 0 ? `${cur.slice(0, dot)}-unlocked.pdf` : `${cur}-unlocked.pdf`;
+    const chosen = await saveFileDialog({
+      defaultPath,
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (!chosen || typeof chosen !== 'string') return;
+    const docId = mountedDocId || tab.meta.id;
+    securityBusy = true;
+    try {
+      const res = await unlockPdfDocument(docId, chosen, unlockPw);
+      unlockPw = '';
+      onShowToast?.(strings.pdfUnlockToast(res.savedPath), 'info');
+      securityOpen = false;
+    } catch (err) {
+      const msg = String(err);
+      onShowToast?.(
+        msg.includes('INCORRECT_PASSWORD') ? strings.pdfPasswordWrongError : msg,
+        'error',
+      );
+    } finally {
+      securityBusy = false;
+    }
   }
 
   function handleOrganizerRotate(indices: number[]) {
@@ -2434,6 +2645,11 @@
         ocrCaps = caps;
       })
       .catch(() => undefined);
+    void isPdfProtected(mountedDocId)
+      .then((prot) => {
+        docIsProtected = prot;
+      })
+      .catch(() => undefined);
   });
 
   onDestroy(() => {
@@ -2528,9 +2744,7 @@
       <button
         type="button"
         aria-pressed={searchRedactOpen}
-        onclick={() => {
-          searchRedactOpen = !searchRedactOpen;
-        }}
+        onclick={() => toggleSubPanel('searchRedact')}
         title={strings.pdfSearchRedactBtn}
         class={`h-[26px] px-2 gap-1 text-[10px] font-medium ${
           searchRedactOpen ? 'pin-btn-active' : 'pin-btn-ghost'
@@ -2638,63 +2852,96 @@
 
     <span class="w-px h-4 mx-0.5 shrink-0" style="background-color: var(--pin-border);" aria-hidden="true"></span>
 
-    <!-- Stamps, Watermark, Header/Footer & Visual Page Organizer -->
+    <!-- Stamps, Watermark, Header/Footer, Export, Compress, Security, Compare & Organizer -->
     <button
       type="button"
       aria-pressed={stampsOpen}
-      onclick={() => {
-        stampsOpen = !stampsOpen;
-        if (stampsOpen) {
-          watermarkOpen = false;
-          headerFooterOpen = false;
-        }
-      }}
+      onclick={() => toggleSubPanel('stamps')}
       title={strings.pdfStampsBtn}
       class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
         stampsOpen ? 'pin-btn-active' : 'pin-btn-ghost'
       }`}
     >
       <Icon name="stamp" size={12} />
-      <span class="hidden lg:inline">{strings.pdfStampsBtn}</span>
+      <span class="hidden 2xl:inline">{strings.pdfStampsBtn}</span>
     </button>
 
     <button
       type="button"
       aria-pressed={watermarkOpen || watermark !== null}
-      onclick={() => {
-        watermarkOpen = !watermarkOpen;
-        if (watermarkOpen) {
-          stampsOpen = false;
-          headerFooterOpen = false;
-        }
-      }}
+      onclick={() => toggleSubPanel('watermark')}
       title={strings.pdfWatermarkBtn}
       class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
         watermarkOpen || watermark !== null ? 'pin-btn-active' : 'pin-btn-ghost'
       }`}
     >
       <Icon name="droplet" size={12} />
-      <span class="hidden xl:inline">{strings.pdfWatermarkBtn}</span>
+      <span class="hidden 2xl:inline">{strings.pdfWatermarkBtn}</span>
     </button>
 
     <button
       type="button"
       aria-pressed={headerFooterOpen || headerFooter !== null}
-      onclick={() => {
-        headerFooterOpen = !headerFooterOpen;
-        if (headerFooterOpen) {
-          stampsOpen = false;
-          watermarkOpen = false;
-        }
-      }}
+      onclick={() => toggleSubPanel('headerFooter')}
       title={strings.pdfHeaderFooterBtn}
       class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
         headerFooterOpen || headerFooter !== null ? 'pin-btn-active' : 'pin-btn-ghost'
       }`}
     >
       <Icon name="hash" size={12} />
-      <span class="hidden xl:inline">{strings.pdfHeaderFooterBtn}</span>
+      <span class="hidden 2xl:inline">{strings.pdfHeaderFooterBtn}</span>
     </button>
+
+    <button
+      type="button"
+      aria-pressed={exportImgOpen}
+      onclick={() => toggleSubPanel('exportImg')}
+      title={strings.pdfExportImgBtn}
+      class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
+        exportImgOpen ? 'pin-btn-active' : 'pin-btn-ghost'
+      }`}
+    >
+      <Icon name="imageDown" size={12} />
+      <span class="hidden 2xl:inline">{strings.pdfExportImgBtn}</span>
+    </button>
+
+    <button
+      type="button"
+      aria-pressed={compressOpen}
+      onclick={() => toggleSubPanel('compress')}
+      title={strings.pdfCompressBtn}
+      class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
+        compressOpen ? 'pin-btn-active' : 'pin-btn-ghost'
+      }`}
+    >
+      <Icon name="compress" size={12} />
+      <span class="hidden 2xl:inline">{strings.pdfCompressBtn}</span>
+    </button>
+
+    <button
+      type="button"
+      aria-pressed={securityOpen}
+      onclick={() => toggleSubPanel('security')}
+      title={strings.pdfSecurityBtn}
+      class={`h-[26px] px-2 gap-1 text-[10.5px] font-medium ${
+        securityOpen ? 'pin-btn-active' : 'pin-btn-ghost'
+      }`}
+    >
+      <Icon name={docIsProtected ? 'unlock' : 'shield'} size={12} />
+      <span class="hidden 2xl:inline">{strings.pdfSecurityBtn}</span>
+    </button>
+
+    {#if onComparePdf}
+      <button
+        type="button"
+        onclick={onComparePdf}
+        title={strings.pdfCompareFileBtn}
+        class="h-[26px] px-2 gap-1 text-[10.5px] font-medium pin-btn-ghost"
+      >
+        <Icon name="diff" size={12} />
+        <span class="hidden 2xl:inline">{strings.pdfCompareFileBtn}</span>
+      </button>
+    {/if}
 
     <button
       type="button"
@@ -3285,13 +3532,13 @@
     class="shrink-0 px-3 py-2 border-b flex flex-col gap-2 text-[11px]"
     style="background-color: var(--pin-surface); border-color: var(--pin-border-subtle); color: var(--pin-text);"
   >
-    <div class="grid grid-cols-3 gap-1.5">
-      <input type="text" bind:value={hfHeaderLeft} placeholder={strings.pdfHfHeaderLeft} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
-      <input type="text" bind:value={hfHeaderCenter} placeholder={strings.pdfHfHeaderCenter} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
-      <input type="text" bind:value={hfHeaderRight} placeholder={strings.pdfHfHeaderRight} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
-      <input type="text" bind:value={hfFooterLeft} placeholder={strings.pdfHfFooterLeft} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
-      <input type="text" bind:value={hfFooterCenter} placeholder={strings.pdfHfFooterCenter} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
-      <input type="text" bind:value={hfFooterRight} placeholder={strings.pdfHfFooterRight} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+    <div dir="ltr" class="grid grid-cols-3 gap-1.5">
+      <input type="text" dir="auto" bind:value={hfHeaderLeft} placeholder={strings.pdfHfHeaderLeft} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="text" dir="auto" bind:value={hfHeaderCenter} placeholder={strings.pdfHfHeaderCenter} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="text" dir="auto" bind:value={hfHeaderRight} placeholder={strings.pdfHfHeaderRight} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="text" dir="auto" bind:value={hfFooterLeft} placeholder={strings.pdfHfFooterLeft} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="text" dir="auto" bind:value={hfFooterCenter} placeholder={strings.pdfHfFooterCenter} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="text" dir="auto" bind:value={hfFooterRight} placeholder={strings.pdfHfFooterRight} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <button type="button" onclick={() => (hfFooterCenter = strings.pdfHfPresetAr)} class="h-6 px-2 rounded border text-[10px] pin-btn-ghost">{strings.pdfHfPresetAr}</button>
@@ -3343,6 +3590,128 @@
         class="ms-auto w-6 h-6 pin-btn-ghost"
       >
         <Icon name="close" size={11} />
+      </button>
+    </div>
+  </div>
+{/if}
+
+<!-- Export Pages as PNG / JPEG Panel -->
+{#if exportImgOpen}
+  <div
+    dir={isRtl ? 'rtl' : 'ltr'}
+    class="shrink-0 px-3 py-2 border-b flex flex-wrap items-center gap-2 text-[11px]"
+    style="background-color: var(--pin-surface); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+  >
+    <div class="pin-segmented h-7">
+      <button type="button" aria-pressed={exportImgFormat === 'png'} onclick={() => (exportImgFormat = 'png')} class="pin-segmented-item h-[22px] px-2.5 text-[11px] mono-data">PNG</button>
+      <button type="button" aria-pressed={exportImgFormat === 'jpeg'} onclick={() => (exportImgFormat = 'jpeg')} class="pin-segmented-item h-[22px] px-2.5 text-[11px] mono-data">JPEG</button>
+    </div>
+    <div class="pin-segmented h-7">
+      <button type="button" aria-pressed={exportImgDpi === 150} onclick={() => (exportImgDpi = 150)} class="pin-segmented-item h-[22px] px-2.5 text-[11px] mono-data">150 DPI</button>
+      <button type="button" aria-pressed={exportImgDpi === 300} onclick={() => (exportImgDpi = 300)} class="pin-segmented-item h-[22px] px-2.5 text-[11px] mono-data">300 DPI</button>
+    </div>
+    <select bind:value={exportImgRangeMode} class="h-7 px-2 rounded-md border text-[11px] outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);">
+      <option value="all">{strings.pdfRangeAll}</option>
+      <option value="current">{strings.pdfRangeCurrent}</option>
+      <option value="custom">{strings.pdfRangeCustom}</option>
+    </select>
+    {#if exportImgRangeMode === 'custom'}
+      <input type="text" bind:value={exportImgRangeText} placeholder={strings.pdfRangeCustomPlaceholder} class="w-24 h-7 px-2 rounded-md border mono-data outline-none" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+    {/if}
+    <button
+      type="button"
+      disabled={exportImgBusy}
+      onclick={() => void handleExportImages()}
+      class="h-7 px-3 rounded-md font-semibold cursor-pointer disabled:opacity-40"
+      style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+    >
+      {exportImgBusy ? '...' : strings.pdfExportImgRunBtn}
+    </button>
+    <button type="button" aria-label={strings.close} onclick={() => (exportImgOpen = false)} class="ms-auto w-6 h-6 pin-btn-ghost">
+      <Icon name="close" size={11} />
+    </button>
+  </div>
+{/if}
+
+<!-- Compress / Optimize PDF Panel -->
+{#if compressOpen}
+  <div
+    dir={isRtl ? 'rtl' : 'ltr'}
+    class="shrink-0 px-3 py-2 border-b flex flex-wrap items-center gap-2 text-[11px]"
+    style="background-color: var(--pin-surface); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+  >
+    <div class="pin-segmented h-7">
+      <button type="button" aria-pressed={compressPreset === 'lossless'} onclick={() => (compressPreset = 'lossless')} class="pin-segmented-item h-[22px] px-2.5 text-[11px]">{strings.pdfCompressLossless}</button>
+      <button type="button" aria-pressed={compressPreset === 'balanced'} onclick={() => (compressPreset = 'balanced')} class="pin-segmented-item h-[22px] px-2.5 text-[11px]">{strings.pdfCompressBalanced}</button>
+      <button type="button" aria-pressed={compressPreset === 'compact'} onclick={() => (compressPreset = 'compact')} class="pin-segmented-item h-[22px] px-2.5 text-[11px]">{strings.pdfCompressCompact}</button>
+    </div>
+    <button
+      type="button"
+      disabled={compressBusy}
+      onclick={() => void handleCompressPdf(false)}
+      class="h-7 px-3 rounded-md font-semibold cursor-pointer disabled:opacity-40"
+      style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+    >
+      {compressBusy ? '...' : strings.pdfCompressCopyBtn}
+    </button>
+    <button
+      type="button"
+      disabled={compressBusy}
+      onclick={() => void handleCompressPdf(true)}
+      class="h-7 px-2.5 font-medium pin-btn-surface disabled:opacity-40"
+    >
+      {strings.pdfCompressInPlaceBtn}
+    </button>
+    <button type="button" aria-label={strings.close} onclick={() => (compressOpen = false)} class="ms-auto w-6 h-6 pin-btn-ghost">
+      <Icon name="close" size={11} />
+    </button>
+  </div>
+{/if}
+
+<!-- Password Protect (AES-256) & Unlock Panel -->
+{#if securityOpen}
+  <div
+    dir={isRtl ? 'rtl' : 'ltr'}
+    class="shrink-0 px-3 py-2 border-b flex flex-col gap-2 text-[11px]"
+    style="background-color: var(--pin-surface); border-color: var(--pin-border-subtle); color: var(--pin-text);"
+  >
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="font-semibold inline-flex items-center gap-1" style="color: var(--pin-accent-text);">
+        <Icon name="shield" size={12} />
+        <span>{strings.pdfProtectTitle}</span>
+      </span>
+      <input type="password" bind:value={protectPw} placeholder={strings.pdfProtectPasswordPlaceholder} class="h-7 px-2 rounded-md border text-xs outline-none w-36" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="password" bind:value={protectConfirm} placeholder={strings.pdfProtectConfirmPlaceholder} class="h-7 px-2 rounded-md border text-xs outline-none w-36" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <input type="password" bind:value={protectOwnerPw} placeholder={strings.pdfProtectOwnerPlaceholder} class="h-7 px-2 rounded-md border text-xs outline-none w-36" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" bind:checked={protectAllowPrint} class="accent-[var(--pin-accent)]" /><span>{strings.pdfProtectAllowPrint}</span></label>
+      <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" bind:checked={protectAllowCopy} class="accent-[var(--pin-accent)]" /><span>{strings.pdfProtectAllowCopy}</span></label>
+      <label class="inline-flex items-center gap-1 cursor-pointer"><input type="checkbox" bind:checked={protectAllowModify} class="accent-[var(--pin-accent)]" /><span>{strings.pdfProtectAllowModify}</span></label>
+      <button
+        type="button"
+        disabled={securityBusy || !protectPw}
+        onclick={() => void handleProtectPdf()}
+        class="h-7 px-3 rounded-md font-semibold cursor-pointer disabled:opacity-40"
+        style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+      >
+        {securityBusy ? '...' : strings.pdfProtectSaveBtn}
+      </button>
+      <button type="button" aria-label={strings.close} onclick={() => (securityOpen = false)} class="ms-auto w-6 h-6 pin-btn-ghost">
+        <Icon name="close" size={11} />
+      </button>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 pt-1.5 border-t" style="border-color: var(--pin-border-subtle);">
+      <span class="font-semibold inline-flex items-center gap-1 opacity-85">
+        <Icon name="unlock" size={12} />
+        <span>{strings.pdfUnlockTitle}</span>
+      </span>
+      <input type="password" bind:value={unlockPw} placeholder={strings.pdfUnlockPasswordPlaceholder} class="h-7 px-2 rounded-md border text-xs outline-none w-44" style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);" />
+      <button
+        type="button"
+        disabled={securityBusy}
+        onclick={() => void handleUnlockPdf()}
+        class="h-7 px-3 font-medium pin-btn-surface disabled:opacity-40"
+      >
+        {securityBusy ? '...' : strings.pdfUnlockSaveBtn}
       </button>
     </div>
   </div>

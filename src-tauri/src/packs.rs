@@ -11,9 +11,10 @@ use pack_sdk::{
     FORMAT_CONVERTER_PACK_ID, IMAGE_STUDIO_PACK_ID, OFFICE_PACK_ID, OfficeConvertConfig,
     OfficeConvertResult, OfficeExtractTextResult, PDF_STUDIO_PACK_ID, PROTOCOL_VERSION,
     PackHandshake, PackKind, PackMethod, PackProgressEvent, PackProgressPhase, PackRequest,
-    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, PdfApplyResult, PdfEditPlan,
-    SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID, current_platform_key, office_cache_key_for_path,
-    office_cached_pdf_path, platform_binary_name, verify_sha256_hex,
+    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, PdfApplyResult,
+    PdfCompressPreset, PdfCompressResult, PdfEditPlan, SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID,
+    current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
+    verify_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -939,6 +940,7 @@ impl PackManager {
         source_path: PathBuf,
         target_path: PathBuf,
         page_indices: Vec<usize>,
+        password: Option<String>,
         app: Option<&AppHandle>,
     ) -> Result<PdfApplyResult, String> {
         let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
@@ -953,6 +955,95 @@ impl PackManager {
                 source_path,
                 target_path,
                 page_indices,
+                password,
+            },
+            app,
+        )
+    }
+
+    /// Compress and optimize a PDF via `pinpane-pack-pdf`.
+    pub fn pdf_compress(
+        &self,
+        source_path: PathBuf,
+        target_path: PathBuf,
+        preset: PdfCompressPreset,
+        password: Option<String>,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfCompressResult, String> {
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
+        };
+        self.call_sidecar_rpc(
+            SidecarPack::Pdf,
+            &sidecar_bin,
+            PackMethod::PdfCompress {
+                source_path,
+                target_path,
+                preset,
+                password,
+            },
+            app,
+        )
+    }
+
+    /// Encrypt a PDF with AES-256 password protection via `pinpane-pack-pdf`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pdf_protect(
+        &self,
+        source_path: PathBuf,
+        target_path: PathBuf,
+        current_password: Option<String>,
+        user_password: String,
+        owner_password: Option<String>,
+        allow_print: bool,
+        allow_copy: bool,
+        allow_modify: bool,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfApplyResult, String> {
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
+        };
+        self.call_sidecar_rpc(
+            SidecarPack::Pdf,
+            &sidecar_bin,
+            PackMethod::PdfProtect {
+                source_path,
+                target_path,
+                current_password,
+                user_password,
+                owner_password,
+                allow_print,
+                allow_copy,
+                allow_modify,
+            },
+            app,
+        )
+    }
+
+    /// Remove password protection from a PDF via `pinpane-pack-pdf`.
+    pub fn pdf_unlock(
+        &self,
+        source_path: PathBuf,
+        target_path: PathBuf,
+        password: String,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfApplyResult, String> {
+        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
+            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => binary_path,
+        };
+        self.call_sidecar_rpc(
+            SidecarPack::Pdf,
+            &sidecar_bin,
+            PackMethod::PdfUnlock {
+                source_path,
+                target_path,
+                password,
             },
             app,
         )

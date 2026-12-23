@@ -562,6 +562,48 @@ export interface PdfSplitResult {
   partCount: number;
 }
 
+export type PdfCompressPreset = 'lossless' | 'balanced' | 'compact';
+
+export interface PdfExportImagesResult {
+  createdPaths: string[];
+  exportedCount: number;
+}
+
+export interface PdfCompressCommandResult {
+  savedPath: string;
+  beforeBytes: number;
+  afterBytes: number;
+  savedBytes: number;
+  recompressedImages: number;
+  inPlace: boolean;
+  meta: DocumentMeta | null;
+  session: EditSessionMeta | null;
+}
+
+export interface PdfDocumentDiffSummary {
+  leftPageCount: number;
+  rightPageCount: number;
+  comparedPages: number;
+  changedPages: number[];
+  pageDiffPercents: number[];
+}
+
+export interface PdfPageDiffResult {
+  pageIndex: number;
+  diffPercent: number;
+  changedPixelCount: number;
+  totalPixelCount: number;
+  width: number;
+  height: number;
+  diffPngBase64?: string | null;
+}
+
+export interface PdfDiffOverlayState {
+  pageIndex: number;
+  pngBase64: string;
+  opacity: number;
+}
+
 export type SavePdfStatus = 'saved' | 'externalConflict' | 'readOnly' | 'error';
 
 export interface SavePdfResult {

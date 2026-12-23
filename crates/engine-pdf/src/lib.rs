@@ -12,6 +12,7 @@ use doc_core::{
     DocumentMeta, PageDimension, RenderedFrame,
 };
 use image::ImageEncoder;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -192,6 +193,31 @@ pub struct RenderedRgbaFrame {
     pub rgba: Vec<u8>,
 }
 
+/// Summary of visual pixel differences across overlapping pages of two PDF documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfDocumentDiffSummary {
+    pub left_page_count: usize,
+    pub right_page_count: usize,
+    pub compared_pages: usize,
+    pub changed_pages: Vec<usize>,
+    pub page_diff_percents: Vec<f64>,
+}
+
+/// Visual pixel diff overlay for a single compared page pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageDiffResult {
+    pub page_index: usize,
+    pub diff_percent: f64,
+    pub changed_pixel_count: u64,
+    pub total_pixel_count: u64,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_png_base64: Option<String>,
+}
+
 #[must_use]
 pub fn text_has_rtl(text: &str) -> bool {
     text.chars().any(|c| {
@@ -328,10 +354,11 @@ struct CachedPdfDoc {
     path: PathBuf,
     revision: u64,
     bytes: Option<Arc<Vec<u8>>>,
+    password: Option<String>,
 }
 
 impl CachedPdfDoc {
-    fn from_path(path: PathBuf, revision: u64) -> DocResult<Self> {
+    fn from_path(path: PathBuf, revision: u64, password: Option<String>) -> DocResult<Self> {
         let meta = std::fs::metadata(&path)?;
         let bytes = if meta.len() <= MAX_IN_MEMORY_PDF_BYTES {
             std::fs::read(&path).ok().map(Arc::new)
@@ -342,6 +369,7 @@ impl CachedPdfDoc {
             path,
             revision,
             bytes,
+            password,
         })
     }
 }
@@ -350,10 +378,18 @@ fn load_pdf_readonly<'a>(
     pdfium: &'a Pdfium,
     cached: &'a CachedPdfDoc,
 ) -> Result<PdfDocument<'a>, PdfiumError> {
+    let pw = cached.password.as_deref();
     match &cached.bytes {
-        Some(buf) => pdfium.load_pdf_from_byte_slice(buf.as_slice(), None),
-        None => pdfium.load_pdf_from_file(&cached.path, None),
+        Some(buf) => pdfium.load_pdf_from_byte_slice(buf.as_slice(), pw),
+        None => pdfium.load_pdf_from_file(&cached.path, pw),
     }
+}
+
+fn is_pdfium_password_error(err: &PdfiumError) -> bool {
+    matches!(
+        err,
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
+    ) || err.to_string().to_ascii_lowercase().contains("password")
 }
 
 /// Locate the platform PDFium dynamic library (non-V8 build recommended for zero PDF JS).
@@ -454,12 +490,34 @@ enum ActorJob {
     Register {
         doc_id: String,
         path: PathBuf,
+        password: Option<String>,
         reply: mpsc::Sender<DocResult<DocumentMeta>>,
     },
     ReloadDocument {
         doc_id: String,
         path: PathBuf,
+        password: Option<String>,
         reply: mpsc::Sender<DocResult<DocumentMeta>>,
+    },
+    ExportPageImage {
+        doc_id: String,
+        page_index: usize,
+        dpi: u16,
+        format: String,
+        jpeg_quality: u8,
+        reply: mpsc::Sender<DocResult<Vec<u8>>>,
+    },
+    CompareDocumentsSummary {
+        left_doc_id: String,
+        right_doc_id: String,
+        reply: mpsc::Sender<DocResult<PdfDocumentDiffSummary>>,
+    },
+    RenderPageDiff {
+        left_doc_id: String,
+        right_doc_id: String,
+        page_index: usize,
+        target_width_px: u32,
+        reply: mpsc::Sender<DocResult<PdfPageDiffResult>>,
     },
     RenderPage {
         doc_id: String,
@@ -563,11 +621,21 @@ impl PdfActorHandle {
     }
 
     pub fn open_document(&self, doc_id: String, path: PathBuf) -> DocResult<DocumentMeta> {
+        self.open_document_with_password(doc_id, path, None)
+    }
+
+    pub fn open_document_with_password(
+        &self,
+        doc_id: String,
+        path: PathBuf,
+        password: Option<String>,
+    ) -> DocResult<DocumentMeta> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.sender
             .send(ActorJob::Register {
                 doc_id,
                 path,
+                password,
                 reply: reply_tx,
             })
             .map_err(|_| DocError::EngineFailure {
@@ -581,11 +649,21 @@ impl PdfActorHandle {
 
     /// Evict cached frames and reload bytes/metadata after an atomic save or Office re-render.
     pub fn reload_document(&self, doc_id: String, path: PathBuf) -> DocResult<DocumentMeta> {
+        self.reload_document_with_password(doc_id, path, None)
+    }
+
+    pub fn reload_document_with_password(
+        &self,
+        doc_id: String,
+        path: PathBuf,
+        password: Option<String>,
+    ) -> DocResult<DocumentMeta> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.sender
             .send(ActorJob::ReloadDocument {
                 doc_id,
                 path,
+                password,
                 reply: reply_tx,
             })
             .map_err(|_| DocError::EngineFailure {
@@ -594,6 +672,82 @@ impl PdfActorHandle {
 
         reply_rx.recv().map_err(|_| DocError::EngineFailure {
             detail: "PDFium actor dropped reload reply".to_owned(),
+        })?
+    }
+
+    /// Render a single PDF page at `dpi` (72..=300) and encode as PNG or JPEG bytes.
+    pub fn export_page_image(
+        &self,
+        doc_id: String,
+        page_index: usize,
+        dpi: u16,
+        format: String,
+        jpeg_quality: u8,
+    ) -> DocResult<Vec<u8>> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::ExportPageImage {
+                doc_id,
+                page_index,
+                dpi: dpi.clamp(72, 300),
+                format,
+                jpeg_quality: jpeg_quality.clamp(60, 100),
+                reply: reply_tx,
+            })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped image export reply".to_owned(),
+        })?
+    }
+
+    /// Compare all overlapping pages of two open PDFs and report which pages visually differ.
+    pub fn compare_documents_summary(
+        &self,
+        left_doc_id: String,
+        right_doc_id: String,
+    ) -> DocResult<PdfDocumentDiffSummary> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::CompareDocumentsSummary {
+                left_doc_id,
+                right_doc_id,
+                reply: reply_tx,
+            })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped diff summary reply".to_owned(),
+        })?
+    }
+
+    /// Render a transparent PNG pixel-diff overlay highlighting changes on `page_index`.
+    pub fn render_page_diff(
+        &self,
+        left_doc_id: String,
+        right_doc_id: String,
+        page_index: usize,
+        target_width_px: u32,
+    ) -> DocResult<PdfPageDiffResult> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::RenderPageDiff {
+                left_doc_id,
+                right_doc_id,
+                page_index,
+                target_width_px: target_width_px.clamp(400, 1600),
+                reply: reply_tx,
+            })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped page diff reply".to_owned(),
         })?
     }
 
@@ -877,9 +1031,10 @@ fn run_actor_loop(
             ActorJob::Register {
                 doc_id,
                 path,
+                password,
                 reply,
             } => {
-                let res = CachedPdfDoc::from_path(path, 1).and_then(|cached| {
+                let res = CachedPdfDoc::from_path(path, 1, password).and_then(|cached| {
                     ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
                         inspect_pdf(pdfium, &doc_id, &cached).inspect(|_| {
                             docs.insert(doc_id, cached);
@@ -891,17 +1046,83 @@ fn run_actor_loop(
             ActorJob::ReloadDocument {
                 doc_id,
                 path,
+                password,
                 reply,
             } => {
+                let prev_pw = docs.get(&doc_id).and_then(|d| d.password.clone());
+                let eff_pw = password.or(prev_pw);
                 let next_rev = docs.get(&doc_id).map_or(1, |d| d.revision.saturating_add(1));
                 frame_cache.retain_by_key(|k| k.doc_id != doc_id);
-                let res = CachedPdfDoc::from_path(path, next_rev).and_then(|cached| {
+                let res = CachedPdfDoc::from_path(path, next_rev, eff_pw).and_then(|cached| {
                     ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
                         inspect_pdf(pdfium, &doc_id, &cached).inspect(|_| {
                             docs.insert(doc_id, cached);
                         })
                     })
                 });
+                let _ = reply.send(res);
+            }
+            ActorJob::ExportPageImage {
+                doc_id,
+                page_index,
+                dpi,
+                format,
+                jpeg_quality,
+                reply,
+            } => {
+                let res = match docs.get(&doc_id).cloned() {
+                    None => Err(DocError::NotFound { id: doc_id }),
+                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
+                        export_pdf_page_image(
+                            pdfium,
+                            &cached_doc,
+                            page_index,
+                            dpi,
+                            &format,
+                            jpeg_quality,
+                        )
+                    }),
+                };
+                let _ = reply.send(res);
+            }
+            ActorJob::CompareDocumentsSummary {
+                left_doc_id,
+                right_doc_id,
+                reply,
+            } => {
+                let res = match (docs.get(&left_doc_id).cloned(), docs.get(&right_doc_id).cloned()) {
+                    (None, _) => Err(DocError::NotFound { id: left_doc_id }),
+                    (_, None) => Err(DocError::NotFound { id: right_doc_id }),
+                    (Some(left_doc), Some(right_doc)) => {
+                        ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
+                            compare_pdf_documents_summary_impl(pdfium, &left_doc, &right_doc)
+                        })
+                    }
+                };
+                let _ = reply.send(res);
+            }
+            ActorJob::RenderPageDiff {
+                left_doc_id,
+                right_doc_id,
+                page_index,
+                target_width_px,
+                reply,
+            } => {
+                let res = match (docs.get(&left_doc_id).cloned(), docs.get(&right_doc_id).cloned()) {
+                    (None, _) => Err(DocError::NotFound { id: left_doc_id }),
+                    (_, None) => Err(DocError::NotFound { id: right_doc_id }),
+                    (Some(left_doc), Some(right_doc)) => {
+                        ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
+                            render_pdf_page_diff_impl(
+                                pdfium,
+                                &left_doc,
+                                &right_doc,
+                                page_index,
+                                target_width_px,
+                            )
+                        })
+                    }
+                };
                 let _ = reply.send(res);
             }
             ActorJob::RenderPage {
@@ -1104,8 +1325,16 @@ fn ensure_pdfium<'a>(
 
 fn inspect_pdf(pdfium: &Pdfium, doc_id: &str, cached: &CachedPdfDoc) -> DocResult<DocumentMeta> {
     let meta = std::fs::metadata(&cached.path)?;
-    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening PDF '{}': {err}", cached.path.display()),
+    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| {
+        if is_pdfium_password_error(&err) {
+            DocError::CorruptedDocument {
+                detail: "PDF_PASSWORD_REQUIRED".to_owned(),
+            }
+        } else {
+            DocError::CorruptedDocument {
+                detail: format!("failed opening PDF '{}': {err}", cached.path.display()),
+            }
+        }
     })?;
 
     let pages = doc.pages();
@@ -2496,7 +2725,11 @@ fn inspect_pdf_page_annotations(
     cached: &CachedPdfDoc,
     page_index: usize,
 ) -> DocResult<PdfPageAnnotationInspection> {
-    let doc = lopdf::Document::load(&cached.path).map_err(|err| DocError::CorruptedDocument {
+    let doc = match cached.password.as_deref() {
+        Some(pw) => lopdf::Document::load_with_password(&cached.path, pw),
+        None => lopdf::Document::load(&cached.path),
+    }
+    .map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed loading PDF annotations via lopdf: {err}"),
     })?;
     let pages: std::collections::BTreeMap<u32, lopdf::ObjectId> = doc.get_pages();
@@ -2969,7 +3202,11 @@ fn detect_widget_on_state(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> St
 }
 
 fn inspect_pdf_document_forms(cached: &CachedPdfDoc) -> DocResult<Vec<PdfFormFieldInfo>> {
-    let doc = lopdf::Document::load(&cached.path).map_err(|err| DocError::CorruptedDocument {
+    let doc = match cached.password.as_deref() {
+        Some(pw) => lopdf::Document::load_with_password(&cached.path, pw),
+        None => lopdf::Document::load(&cached.path),
+    }
+    .map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed loading PDF for form inspection: {err}"),
     })?;
     let pages = doc.get_pages();
@@ -3375,6 +3612,232 @@ pub fn delete_pages_atomic(path: &Path, one_based_pages: &[u32], create_backup: 
         detail: format!("failed serializing modified PDF: {err}"),
     })?;
     AtomicFileWriter::write_atomic(path, &out, create_backup)
+}
+
+fn export_pdf_page_image(
+    pdfium: &Pdfium,
+    cached: &CachedPdfDoc,
+    page_index: usize,
+    dpi: u16,
+    format: &str,
+    jpeg_quality: u8,
+) -> DocResult<Vec<u8>> {
+    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
+        detail: format!("failed loading PDF for image export: {err}"),
+    })?;
+    let index_i32 = i32::try_from(page_index).map_err(|_| DocError::EngineFailure {
+        detail: format!("page index out of range: {page_index}"),
+    })?;
+    let page = doc
+        .pages()
+        .get(index_i32)
+        .map_err(|err| DocError::EngineFailure {
+            detail: format!("page {page_index} unavailable: {err}"),
+        })?;
+
+    let w_pt = f64::from(page.width().value.max(72.0));
+    let target_w = ((w_pt / 72.0) * f64::from(dpi.clamp(72, 300)))
+        .round()
+        .clamp(300.0, 4096.0) as i32;
+    let config = PdfRenderConfig::new()
+        .set_target_width(target_w)
+        .render_annotations(true)
+        .render_form_data(true);
+    let bitmap = page
+        .render_with_config(&config)
+        .map_err(|err| DocError::EngineFailure {
+            detail: format!("PDFium export render failed on page {page_index}: {err}"),
+        })?;
+    let width = u32::try_from(bitmap.width()).unwrap_or(1);
+    let height = u32::try_from(bitmap.height()).unwrap_or(1);
+    let img = bitmap.as_image().map_err(|err| DocError::EngineFailure {
+        detail: format!("failed converting PDF bitmap to image: {err}"),
+    })?;
+
+    let mut out = Vec::new();
+    if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
+        let rgb = img.to_rgb8();
+        JpegEncoder::new_with_quality(Cursor::new(&mut out), jpeg_quality.clamp(60, 100))
+            .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
+            .map_err(|err| DocError::EngineFailure {
+                detail: format!("failed encoding JPEG image: {err}"),
+            })?;
+    } else {
+        let rgba = img.to_rgba8();
+        PngEncoder::new_with_quality(
+            Cursor::new(&mut out),
+            CompressionType::Default,
+            FilterType::Adaptive,
+        )
+        .write_image(rgba.as_raw(), width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|err| DocError::EngineFailure {
+            detail: format!("failed encoding PNG image: {err}"),
+        })?;
+    }
+    Ok(out)
+}
+
+fn encode_base64_standard(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(char::from(TABLE[usize::from(b0 >> 2)]));
+        out.push(char::from(
+            TABLE[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))],
+        ));
+        if chunk.len() > 1 {
+            out.push(char::from(
+                TABLE[usize::from(((b1 & 0x0F) << 2) | (b2 >> 6))],
+            ));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[usize::from(b2 & 0x3F)]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn compare_rgba_frames(
+    left: &RenderedRgbaFrame,
+    right: &RenderedRgbaFrame,
+    build_overlay: bool,
+) -> (u64, u64, Option<Vec<u8>>) {
+    let w = left.width.max(1);
+    let h = left.height.max(1);
+    let rw = right.width.max(1);
+    let rh = right.height.max(1);
+    let total = u64::from(w) * u64::from(h);
+    let mut changed: u64 = 0;
+    let mut overlay = if build_overlay {
+        vec![0u8; (w as usize) * (h as usize) * 4]
+    } else {
+        Vec::new()
+    };
+
+    for y in 0..h {
+        let ry = ((u64::from(y) * u64::from(rh)) / u64::from(h)).min(u64::from(rh - 1)) as u32;
+        for x in 0..w {
+            let rx = ((u64::from(x) * u64::from(rw)) / u64::from(w)).min(u64::from(rw - 1)) as u32;
+            let li = ((y as usize) * (w as usize) + (x as usize)) * 4;
+            let ri = ((ry as usize) * (rw as usize) + (rx as usize)) * 4;
+            if li + 2 < left.rgba.len() && ri + 2 < right.rgba.len() {
+                let dr = left.rgba[li].abs_diff(right.rgba[ri]);
+                let dg = left.rgba[li + 1].abs_diff(right.rgba[ri + 1]);
+                let db = left.rgba[li + 2].abs_diff(right.rgba[ri + 2]);
+                if u16::from(dr) + u16::from(dg) + u16::from(db) > 36 {
+                    changed += 1;
+                    if build_overlay {
+                        overlay[li] = 236;
+                        overlay[li + 1] = 72;
+                        overlay[li + 2] = 153;
+                        overlay[li + 3] = 215;
+                    }
+                }
+            }
+        }
+    }
+
+    let overlay_opt = if build_overlay && changed > 0 {
+        Some(overlay)
+    } else {
+        None
+    };
+    (changed, total, overlay_opt)
+}
+
+fn compare_pdf_documents_summary_impl(
+    pdfium: &Pdfium,
+    left_doc: &CachedPdfDoc,
+    right_doc: &CachedPdfDoc,
+) -> DocResult<PdfDocumentDiffSummary> {
+    let ldoc = load_pdf_readonly(pdfium, left_doc).map_err(|err| DocError::CorruptedDocument {
+        detail: format!("failed loading left PDF for diff: {err}"),
+    })?;
+    let rdoc = load_pdf_readonly(pdfium, right_doc).map_err(|err| DocError::CorruptedDocument {
+        detail: format!("failed loading right PDF for diff: {err}"),
+    })?;
+    let left_page_count = usize::try_from(ldoc.pages().len()).unwrap_or(0);
+    let right_page_count = usize::try_from(rdoc.pages().len()).unwrap_or(0);
+    drop(ldoc);
+    drop(rdoc);
+
+    let compared_pages = left_page_count.min(right_page_count);
+    let mut changed_pages = Vec::new();
+    let mut page_diff_percents = Vec::with_capacity(compared_pages);
+
+    for page_index in 0..compared_pages {
+        let lf = render_pdf_page_rgba(pdfium, left_doc, page_index, 360)?;
+        let rf = render_pdf_page_rgba(pdfium, right_doc, page_index, 360)?;
+        let (changed, total, _) = compare_rgba_frames(&lf, &rf, false);
+        let pct = if total > 0 {
+            ((changed as f64) * 100.0 / (total as f64) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        if changed > 0 && pct >= 0.01 {
+            changed_pages.push(page_index);
+        }
+        page_diff_percents.push(pct);
+    }
+
+    Ok(PdfDocumentDiffSummary {
+        left_page_count,
+        right_page_count,
+        compared_pages,
+        changed_pages,
+        page_diff_percents,
+    })
+}
+
+fn render_pdf_page_diff_impl(
+    pdfium: &Pdfium,
+    left_doc: &CachedPdfDoc,
+    right_doc: &CachedPdfDoc,
+    page_index: usize,
+    target_width_px: u32,
+) -> DocResult<PdfPageDiffResult> {
+    let lf = render_pdf_page_rgba(pdfium, left_doc, page_index, target_width_px)?;
+    let rf = render_pdf_page_rgba(pdfium, right_doc, page_index, target_width_px)?;
+    let (changed, total, overlay_opt) = compare_rgba_frames(&lf, &rf, true);
+    let diff_percent = if total > 0 {
+        ((changed as f64) * 100.0 / (total as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    let diff_png_base64 = if let Some(overlay) = overlay_opt {
+        let mut png_bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            Cursor::new(&mut png_bytes),
+            CompressionType::Fast,
+            FilterType::NoFilter,
+        )
+        .write_image(&overlay, lf.width, lf.height, image::ExtendedColorType::Rgba8)
+        .map_err(|err| DocError::EngineFailure {
+            detail: format!("failed encoding diff PNG overlay: {err}"),
+        })?;
+        Some(encode_base64_standard(&png_bytes))
+    } else {
+        None
+    };
+
+    Ok(PdfPageDiffResult {
+        page_index,
+        diff_percent,
+        changed_pixel_count: changed,
+        total_pixel_count: total,
+        width: lf.width,
+        height: lf.height,
+        diff_png_base64,
+    })
 }
 
 #[cfg(test)]
@@ -4044,6 +4507,142 @@ mod tests {
         assert!(word_hits[0].rect[2] > 0.02 && word_hits[0].rect[3] > 0.005);
 
         actor.close_document("v060-doc".to_owned());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v062_password_protected_pdf_export_image_and_visual_diff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+        use lopdf::{
+            Dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
+            dictionary,
+        };
+        use std::collections::BTreeMap;
+
+        let Some(actor) = shared_test_actor()? else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "pinpane-engine-pdf-v062-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let pdf_a = dir.join("doc_a.pdf");
+        let pdf_b = dir.join("doc_b.pdf");
+        let pdf_locked = dir.join("doc_locked.pdf");
+
+        let make_doc = |label: &str| -> Document {
+            let mut doc = Document::with_version("2.0");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let stream_str = format!("BT /F1 24 Tf 72 680 Td ({label}) Tj ET\n");
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), stream_str.into_bytes()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => content_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Count" => 1,
+                    "Kids" => vec![Object::Reference(page_id)],
+                }),
+            );
+            let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", cat_id);
+            doc
+        };
+
+        let mut d_a = make_doc("PinPane Original Text");
+        d_a.save(&pdf_a)?;
+        let mut d_b = make_doc("PinPane Modified Version 2");
+        d_b.save(&pdf_b)?;
+
+        let mut d_enc = make_doc("PinPane Secret AES-256");
+        let fek = [0x42u8; 32];
+        let aes256: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+        let state = EncryptionState::try_from(EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), aes256)]),
+            file_encryption_key: &fek,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner-pw",
+            user_password: "user-pw-123",
+            permissions: Permissions::all(),
+        })?;
+        d_enc.encrypt(&state)?;
+        d_enc.save(&pdf_locked)?;
+
+        // 1. Opening encrypted PDF without password must fail with PDF_PASSWORD_REQUIRED
+        let no_pw = actor.open_document("v062-locked-fail".to_owned(), pdf_locked.clone());
+        assert!(
+            no_pw
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("PDF_PASSWORD_REQUIRED")),
+            "expected PDF_PASSWORD_REQUIRED, got: {no_pw:?}"
+        );
+
+        // 2. Opening with correct password succeeds & exports crisp PNG and JPEG
+        let meta = actor.open_document_with_password(
+            "v062-locked-ok".to_owned(),
+            pdf_locked,
+            Some("user-pw-123".to_owned()),
+        )?;
+        assert_eq!(meta.page_count, 1);
+
+        let png_bytes = actor.export_page_image(
+            "v062-locked-ok".to_owned(),
+            0,
+            150,
+            "png".to_owned(),
+            90,
+        )?;
+        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        let jpg_bytes = actor.export_page_image(
+            "v062-locked-ok".to_owned(),
+            0,
+            150,
+            "jpeg".to_owned(),
+            85,
+        )?;
+        assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        // 3. Visual PDF Diff detects 0% diff on identical docs and > 0% with PNG overlay on modified docs
+        let _ = actor.open_document("v062-a".to_owned(), pdf_a)?;
+        let _ = actor.open_document("v062-b".to_owned(), pdf_b)?;
+
+        let same_summary =
+            actor.compare_documents_summary("v062-a".to_owned(), "v062-a".to_owned())?;
+        assert!(same_summary.changed_pages.is_empty());
+
+        let diff_summary =
+            actor.compare_documents_summary("v062-a".to_owned(), "v062-b".to_owned())?;
+        assert_eq!(diff_summary.changed_pages, vec![0]);
+
+        let page_diff = actor.render_page_diff("v062-a".to_owned(), "v062-b".to_owned(), 0, 800)?;
+        assert!(page_diff.diff_percent > 0.0);
+        assert!(
+            page_diff
+                .diff_png_base64
+                .as_deref()
+                .is_some_and(|s| s.starts_with("iVBORw0KGgo"))
+        );
+
+        actor.close_document("v062-locked-ok".to_owned());
+        actor.close_document("v062-a".to_owned());
+        actor.close_document("v062-b".to_owned());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

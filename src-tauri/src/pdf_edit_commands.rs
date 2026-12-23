@@ -2,15 +2,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use doc_core::{DocumentFormat, DocumentMeta, EditSessionMeta, EditSubFormat, FileFingerprint};
+use doc_core::{
+    AtomicFileWriter, DocumentFormat, DocumentMeta, EditSessionMeta, EditSubFormat, FileFingerprint,
+};
 use engine_pdf::{
-    PdfFormFieldInfo, PdfPageAnnotationInspection, PdfPageTextInspection, PdfRedactionEdit,
-    PdfTextMatchHit,
+    PdfDocumentDiffSummary, PdfFormFieldInfo, PdfPageAnnotationInspection, PdfPageDiffResult,
+    PdfPageTextInspection, PdfRedactionEdit, PdfTextMatchHit,
 };
 use pack_sdk::{
-    PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan,
-    PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp, PdfSearchableOcrLine, PdfTextReplacement,
-    PdfWatermarkSpec,
+    PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfCompressPreset,
+    PdfEditPlan, PdfFormFieldUpdate, PdfHeaderFooterSpec, PdfPageOp, PdfSearchableOcrLine,
+    PdfTextReplacement, PdfWatermarkSpec,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -54,6 +56,26 @@ pub struct PdfExtractResult {
 pub struct PdfSplitResult {
     pub created_paths: Vec<String>,
     pub part_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExportImagesResult {
+    pub created_paths: Vec<String>,
+    pub exported_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCompressCommandResult {
+    pub saved_path: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub saved_bytes: u64,
+    pub recompressed_images: usize,
+    pub in_place: bool,
+    pub meta: Option<DocumentMeta>,
+    pub session: Option<EditSessionMeta>,
 }
 
 /// Inspect existing digital PDF text blocks (baseline, exact PDF rects, fonts, colors, background,
@@ -292,6 +314,7 @@ pub async fn save_pdf_edits(
         flatten_forms: flatten_forms.unwrap_or(false),
         watermark,
         header_footer,
+        source_password: entry.pdf_password.clone(),
         expected_baseline: baseline_opt,
         create_backup: settings.edit_create_backup,
         backup_policy: settings.edit_backup_policy,
@@ -312,13 +335,17 @@ pub async fn save_pdf_edits(
     let applied = match apply_res {
         Ok(res) => res,
         Err(err) => {
-            let _ = state.pdf_actor.reload_document(doc_id, path);
+            let _ = state
+                .pdf_actor
+                .reload_document_with_password(doc_id, path, entry.pdf_password.clone());
             return Err(err);
         }
     };
 
     if applied.status != PdfApplyStatus::Saved {
-        let _ = state.pdf_actor.reload_document(doc_id, path);
+        let _ = state
+            .pdf_actor
+            .reload_document_with_password(doc_id, path, entry.pdf_password.clone());
         return Ok(SavePdfResult {
             status: applied.status,
             file_size_bytes: applied.file_size_bytes,
@@ -333,8 +360,9 @@ pub async fn save_pdf_edits(
     let pdf_actor = state.pdf_actor.clone();
     let reload_id = doc_id.clone();
     let reload_path = path.clone();
+    let reload_pw = entry.pdf_password.clone();
     let reloaded = tauri::async_runtime::spawn_blocking(move || {
-        pdf_actor.reload_document(reload_id, reload_path)
+        pdf_actor.reload_document_with_password(reload_id, reload_path, reload_pw)
     })
     .await
     .map_err(|e| format!("PDF reload task failed: {e}"))?
@@ -426,6 +454,7 @@ pub async fn save_pdf_edits_as(
         flatten_forms: flatten_forms.unwrap_or(false),
         watermark,
         header_footer,
+        source_password: entry.pdf_password.clone(),
         expected_baseline: None,
         create_backup: false,
         backup_policy: "disabled".to_owned(),
@@ -534,11 +563,18 @@ pub async fn extract_pdf_pages(
     state.packs.ensure_pdf_ready()?;
 
     let source_path = entry.original_path.clone();
+    let source_pw = entry.pdf_password.clone();
     let packs = Arc::clone(&state.packs);
     let app_clone = app.clone();
     let target_for_rpc = target_buf.clone();
     let applied = tauri::async_runtime::spawn_blocking(move || {
-        packs.pdf_extract_pages(source_path, target_for_rpc, page_indices, Some(&app_clone))
+        packs.pdf_extract_pages(
+            source_path,
+            target_for_rpc,
+            page_indices,
+            source_pw,
+            Some(&app_clone),
+        )
     })
     .await
     .map_err(|e| format!("PDF extract task failed: {e}"))??;
@@ -605,6 +641,7 @@ pub async fn split_pdf_pages(
     }
 
     let packs = Arc::clone(&state.packs);
+    let source_pw = entry.pdf_password.clone();
     let app_clone = app.clone();
     let created_paths = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
         let mut created = Vec::with_capacity(planned_targets.len());
@@ -613,6 +650,7 @@ pub async fn split_pdf_pages(
                 source_path.clone(),
                 target_path.clone(),
                 page_indices,
+                source_pw.clone(),
                 Some(&app_clone),
             )?;
             if applied.status != PdfApplyStatus::Saved {
@@ -632,4 +670,330 @@ pub async fn split_pdf_pages(
         created_paths,
         part_count,
     })
+}
+
+/// Export selected 0-based PDF pages to crisp PNG or JPEG images at `dpi` (150/300 DPI).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn export_pdf_pages_as_images(
+    doc_id: String,
+    output_dir: String,
+    base_name: String,
+    page_indices: Vec<usize>,
+    format: String,
+    dpi: u16,
+    jpeg_quality: Option<u8>,
+    state: State<'_, AppState>,
+) -> Result<PdfExportImagesResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("export_pdf_pages_as_images only supports native PDF documents".to_owned());
+    }
+    if page_indices.is_empty() {
+        return Err("Select at least one page to export".to_owned());
+    }
+    let out_dir_buf = PathBuf::from(&output_dir);
+    std::fs::create_dir_all(&out_dir_buf)
+        .map_err(|e| format!("Failed creating output folder '{}': {e}", out_dir_buf.display()))?;
+
+    let safe_base = sanitize_split_base_name(&base_name);
+    let is_jpeg = format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg");
+    let ext = if is_jpeg { "jpg" } else { "png" };
+    let fmt_norm = if is_jpeg { "jpeg" } else { "png" }.to_owned();
+    let quality = jpeg_quality.unwrap_or(88).clamp(60, 100);
+    let pdf_actor = state.pdf_actor.clone();
+
+    let created_paths = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let mut created = Vec::with_capacity(page_indices.len());
+        for page_idx in page_indices {
+            let bytes = pdf_actor
+                .export_page_image(doc_id.clone(), page_idx, dpi, fmt_norm.clone(), quality)
+                .map_err(|e| e.to_string())?;
+            let out_path = out_dir_buf.join(format!("{safe_base}_page_{:03}.{ext}", page_idx + 1));
+            AtomicFileWriter::write_atomic(&out_path, &bytes, false).map_err(|e| e.to_string())?;
+            created.push(out_path.to_string_lossy().into_owned());
+        }
+        Ok(created)
+    })
+    .await
+    .map_err(|e| format!("PDF image export task failed: {e}"))??;
+
+    let exported_count = created_paths.len();
+    Ok(PdfExportImagesResult {
+        created_paths,
+        exported_count,
+    })
+}
+
+/// Compress and optimize a PDF either in-place (`target_path = None`) or to a new copy.
+#[tauri::command]
+pub async fn compress_pdf_document(
+    doc_id: String,
+    target_path: Option<String>,
+    preset: PdfCompressPreset,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PdfCompressCommandResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("compress_pdf_document only supports native PDF documents".to_owned());
+    }
+    state.packs.ensure_pdf_ready()?;
+
+    let source_path = entry.original_path.clone();
+    let target_buf = match target_path {
+        Some(ref p) if !p.trim().is_empty() => {
+            let tb = PathBuf::from(p);
+            if DocumentFormat::from_path(&tb) != Some(DocumentFormat::Pdf) {
+                return Err(format!("Target file must have a .pdf extension: {p}"));
+            }
+            tb
+        }
+        _ => source_path.clone(),
+    };
+    let in_place = target_buf == source_path;
+    if in_place {
+        state.pdf_actor.close_document(doc_id.clone());
+    }
+
+    let packs = Arc::clone(&state.packs);
+    let app_clone = app.clone();
+    let source_pw = entry.pdf_password.clone();
+    let target_rpc = target_buf.clone();
+    let comp_res = tauri::async_runtime::spawn_blocking(move || {
+        packs.pdf_compress(source_path, target_rpc, preset, source_pw, Some(&app_clone))
+    })
+    .await
+    .map_err(|e| format!("PDF compress task failed: {e}"))?;
+
+    let applied = match comp_res {
+        Ok(r) => r,
+        Err(err) => {
+            if in_place {
+                let _ = state.pdf_actor.reload_document_with_password(
+                    doc_id,
+                    entry.original_path.clone(),
+                    entry.pdf_password.clone(),
+                );
+            }
+            return Err(err);
+        }
+    };
+
+    if applied.status != PdfApplyStatus::Saved {
+        if in_place {
+            let _ = state.pdf_actor.reload_document_with_password(
+                doc_id,
+                entry.original_path.clone(),
+                entry.pdf_password.clone(),
+            );
+        }
+        return Err(applied
+            .detail
+            .unwrap_or_else(|| "Failed compressing PDF".to_owned()));
+    }
+
+    if in_place {
+        let pdf_actor = state.pdf_actor.clone();
+        let reload_id = doc_id.clone();
+        let reload_path = target_buf.clone();
+        let reload_pw = entry.pdf_password.clone();
+        let reloaded = tauri::async_runtime::spawn_blocking(move || {
+            pdf_actor.reload_document_with_password(reload_id, reload_path, reload_pw)
+        })
+        .await
+        .map_err(|e| format!("PDF reload after compress failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+        let baseline = match applied.baseline {
+            Some(fp) => fp,
+            None => FileFingerprint::capture(&target_buf).map_err(|e| e.to_string())?,
+        };
+        let (meta, session) = state
+            .update_pdf_entry_after_save(&doc_id, reloaded, baseline)
+            .map_err(|e| e.to_string())?;
+        Ok(PdfCompressCommandResult {
+            saved_path: target_buf.to_string_lossy().into_owned(),
+            before_bytes: applied.before_bytes,
+            after_bytes: applied.after_bytes,
+            saved_bytes: applied.saved_bytes,
+            recompressed_images: applied.recompressed_images,
+            in_place: true,
+            meta: Some(meta),
+            session,
+        })
+    } else {
+        Ok(PdfCompressCommandResult {
+            saved_path: target_buf.to_string_lossy().into_owned(),
+            before_bytes: applied.before_bytes,
+            after_bytes: applied.after_bytes,
+            saved_bytes: applied.saved_bytes,
+            recompressed_images: applied.recompressed_images,
+            in_place: false,
+            meta: None,
+            session: None,
+        })
+    }
+}
+
+/// Save an AES-256 password-protected copy of an open PDF.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn protect_pdf_document(
+    doc_id: String,
+    target_path: String,
+    user_password: String,
+    owner_password: Option<String>,
+    allow_print: bool,
+    allow_copy: bool,
+    allow_modify: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PdfExtractResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("protect_pdf_document only supports native PDF documents".to_owned());
+    }
+    if user_password.is_empty() {
+        return Err("Password cannot be empty".to_owned());
+    }
+    let target_buf = PathBuf::from(&target_path);
+    if DocumentFormat::from_path(&target_buf) != Some(DocumentFormat::Pdf) {
+        return Err(format!("Target file must have a .pdf extension: {target_path}"));
+    }
+    if target_buf == entry.original_path {
+        return Err("Choose a new output file path different from the open PDF".to_owned());
+    }
+    state.packs.ensure_pdf_ready()?;
+
+    let packs = Arc::clone(&state.packs);
+    let source_path = entry.original_path.clone();
+    let current_pw = entry.pdf_password.clone();
+    let app_clone = app.clone();
+    let target_rpc = target_buf.clone();
+    let applied = tauri::async_runtime::spawn_blocking(move || {
+        packs.pdf_protect(
+            source_path,
+            target_rpc,
+            current_pw,
+            user_password,
+            owner_password,
+            allow_print,
+            allow_copy,
+            allow_modify,
+            Some(&app_clone),
+        )
+    })
+    .await
+    .map_err(|e| format!("PDF protect task failed: {e}"))??;
+
+    if applied.status != PdfApplyStatus::Saved {
+        return Err(applied
+            .detail
+            .unwrap_or_else(|| "Failed protecting PDF".to_owned()));
+    }
+    Ok(PdfExtractResult {
+        saved_path: target_buf.to_string_lossy().into_owned(),
+        file_size_bytes: applied.file_size_bytes.unwrap_or(0),
+        page_count: applied.page_count.unwrap_or(entry.meta.page_count),
+    })
+}
+
+/// Remove password protection and write an unlocked copy of an open PDF.
+#[tauri::command]
+pub async fn unlock_pdf_document(
+    doc_id: String,
+    target_path: String,
+    password: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PdfExtractResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("unlock_pdf_document only supports native PDF documents".to_owned());
+    }
+    let target_buf = PathBuf::from(&target_path);
+    if DocumentFormat::from_path(&target_buf) != Some(DocumentFormat::Pdf) {
+        return Err(format!("Target file must have a .pdf extension: {target_path}"));
+    }
+    if target_buf == entry.original_path {
+        return Err("Choose a new output file path different from the open PDF".to_owned());
+    }
+    state.packs.ensure_pdf_ready()?;
+
+    let eff_pw = if password.is_empty() {
+        entry.pdf_password.clone().unwrap_or_default()
+    } else {
+        password
+    };
+    let packs = Arc::clone(&state.packs);
+    let source_path = entry.original_path.clone();
+    let app_clone = app.clone();
+    let target_rpc = target_buf.clone();
+    let applied = tauri::async_runtime::spawn_blocking(move || {
+        packs.pdf_unlock(source_path, target_rpc, eff_pw, Some(&app_clone))
+    })
+    .await
+    .map_err(|e| format!("PDF unlock task failed: {e}"))??;
+
+    if applied.status != PdfApplyStatus::Saved {
+        return Err(applied
+            .detail
+            .unwrap_or_else(|| "Failed unlocking PDF".to_owned()));
+    }
+    Ok(PdfExtractResult {
+        saved_path: target_buf.to_string_lossy().into_owned(),
+        file_size_bytes: applied.file_size_bytes.unwrap_or(0),
+        page_count: applied.page_count.unwrap_or(entry.meta.page_count),
+    })
+}
+
+/// Check whether an open PDF is currently password-protected.
+#[tauri::command]
+pub fn is_pdf_protected(doc_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    Ok(entry.pdf_password.is_some())
+}
+
+/// Compare all overlapping pages of two open PDF documents for Visual PDF Diff.
+#[tauri::command]
+pub async fn compare_pdf_documents_summary(
+    left_doc_id: String,
+    right_doc_id: String,
+    state: State<'_, AppState>,
+) -> Result<PdfDocumentDiffSummary, String> {
+    let left = state.get_entry(&left_doc_id).map_err(|e| e.to_string())?;
+    let right = state.get_entry(&right_doc_id).map_err(|e| e.to_string())?;
+    if left.meta.format != DocumentFormat::Pdf || right.meta.format != DocumentFormat::Pdf {
+        return Err("Visual PDF Diff requires two open PDF documents".to_owned());
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_actor.compare_documents_summary(left_doc_id, right_doc_id)
+    })
+    .await
+    .map_err(|e| format!("PDF diff summary task failed: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
+/// Render a transparent PNG pixel-diff overlay for a single page pair of two open PDFs.
+#[tauri::command]
+pub async fn render_pdf_page_diff(
+    left_doc_id: String,
+    right_doc_id: String,
+    page_index: usize,
+    target_width_px: u32,
+    state: State<'_, AppState>,
+) -> Result<PdfPageDiffResult, String> {
+    let left = state.get_entry(&left_doc_id).map_err(|e| e.to_string())?;
+    let right = state.get_entry(&right_doc_id).map_err(|e| e.to_string())?;
+    if left.meta.format != DocumentFormat::Pdf || right.meta.format != DocumentFormat::Pdf {
+        return Err("Visual PDF Diff requires two open PDF documents".to_owned());
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_actor.render_page_diff(left_doc_id, right_doc_id, page_index, target_width_px)
+    })
+    .await
+    .map_err(|e| format!("PDF page diff task failed: {e}"))?
+    .map_err(|e| e.to_string())
 }

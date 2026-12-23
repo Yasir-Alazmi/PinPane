@@ -66,6 +66,7 @@
     type OverlayState,
     type PackProgressEvent,
     type PackStatusInfo,
+    type PdfDiffOverlayState,
     type PinPaneSettings,
     type RecentFileEntry,
     type SavedSessionState,
@@ -297,6 +298,17 @@
   let ImageViewerComp = $state<Component<any> | null>(null);
   let SettingsModalComp = $state<Component<any> | null>(null);
   let UnsavedCloseDialogComp = $state<Component<any> | null>(null);
+  let PdfVisualDiffBarComp = $state<Component<any> | null>(null);
+
+  let pdfPasswordPrompt = $state<{
+    filePath: string;
+    title: string;
+    password: string;
+    error: string | null;
+    submitting: boolean;
+  } | null>(null);
+  let pdfDiffEnabled = $state(false);
+  let pdfDiffOverlay = $state<PdfDiffOverlayState | null>(null);
 
   let sessionReady = false;
   let startupOpenArrival = false;
@@ -323,6 +335,16 @@
 
   let activeTab = $derived(tabs.find((t) => t.meta.id === activeTabId) ?? null);
   let secondaryTab = $derived(tabs.find((t) => t.meta.id === secondaryTabId) ?? null);
+  let canCompareSplitPdfs = $derived(
+    splitEnabled &&
+      activeTab !== null &&
+      secondaryTab !== null &&
+      activeTab.hydrated !== false &&
+      secondaryTab.hydrated !== false &&
+      activeTab.meta.format === 'pdf' &&
+      secondaryTab.meta.format === 'pdf' &&
+      activeTab.meta.id !== secondaryTab.meta.id,
+  );
   let focusedTabId = $derived(
     splitEnabled && activePane === 'secondary' && secondaryTab ? secondaryTab.meta.id : activeTabId,
   );
@@ -641,6 +663,19 @@
     }
   });
 
+  $effect(() => {
+    if (!canCompareSplitPdfs) {
+      if (pdfDiffEnabled) pdfDiffEnabled = false;
+      if (pdfDiffOverlay) pdfDiffOverlay = null;
+      return;
+    }
+    if (pdfDiffEnabled && !PdfVisualDiffBarComp) {
+      void import('./lib/components/editors/PdfVisualDiffBar.svelte').then((m) => {
+        PdfVisualDiffBarComp = m.default;
+      });
+    }
+  });
+
   function isSamePath(a: string, b: string): boolean {
     return a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase();
   }
@@ -804,7 +839,18 @@
     if (updated) settings = updated;
   }
 
-  async function handleOpenPath(filePath: string): Promise<boolean> {
+  function extractFileTitle(filePath: string): string {
+    const normalized = filePath.replaceAll('\\', '/');
+    const parts = normalized.split('/').filter(Boolean);
+    return parts[parts.length - 1] ?? filePath;
+  }
+
+  function isPdfPasswordRequiredError(err: unknown): boolean {
+    const text = String(err ?? '');
+    return text.includes('PDF_PASSWORD_REQUIRED');
+  }
+
+  async function handleOpenPath(filePath: string, password?: string | null): Promise<boolean> {
     startupOpenArrival = true;
     const existingLocal = tabs.find((t) => isSamePath(t.meta.path, filePath));
     if (existingLocal) {
@@ -817,7 +863,7 @@
       return true;
     }
     try {
-      const meta = await openDocument(filePath);
+      const meta = await openDocument(filePath, password ?? null);
       rememberRecentFile({
         path: meta.path,
         title: meta.title,
@@ -857,6 +903,17 @@
       clearStatusNotice();
       return true;
     } catch (err) {
+      if (isPdfPasswordRequiredError(err)) {
+        clearStatusNotice();
+        pdfPasswordPrompt = {
+          filePath,
+          title: extractFileTitle(filePath),
+          password: '',
+          error: password ? strings.pdfPasswordWrongError : null,
+          submitting: false,
+        };
+        return false;
+      }
       const packErr = parsePackError(err);
       if (packErr) {
         clearStatusNotice();
@@ -870,6 +927,38 @@
       }
       showErrorStatus(String(err));
       return false;
+    }
+  }
+
+  async function handleSubmitPdfPassword(e?: Event) {
+    e?.preventDefault();
+    const prompt = pdfPasswordPrompt;
+    if (!prompt || prompt.submitting) return;
+    if (!prompt.password) {
+      pdfPasswordPrompt = { ...prompt, error: strings.pdfPasswordWrongError };
+      return;
+    }
+    pdfPasswordPrompt = { ...prompt, submitting: true, error: null };
+    const ok = await handleOpenPath(prompt.filePath, prompt.password);
+    if (ok) {
+      pdfPasswordPrompt = null;
+    }
+  }
+
+  async function handleCompareWithAnotherPdf(sourceDocId: string) {
+    if (!isTauriRuntime()) return;
+    const selected = await open({
+      multiple: false,
+      defaultPath: settings.lastOpenDirectory || undefined,
+      filters: [{ name: strings.openFilters.pdf, extensions: ['pdf'] }],
+    });
+    if (typeof selected !== 'string' || !selected) return;
+    activeTabId = sourceDocId;
+    splitEnabled = true;
+    activePane = 'secondary';
+    const opened = await handleOpenPath(selected);
+    if (opened && activeTab && secondaryTab && activeTab.meta.id !== secondaryTab.meta.id) {
+      pdfDiffEnabled = true;
     }
   }
 
@@ -1311,7 +1400,10 @@
       const nextIdx = (idx + step + tabs.length) % tabs.length;
       void handleSelectTab(tabs[nextIdx].meta.id);
     } else if (e.key === 'Escape') {
-      if (pendingClose) {
+      if (pdfPasswordPrompt) {
+        e.preventDefault();
+        pdfPasswordPrompt = null;
+      } else if (pendingClose) {
         e.preventDefault();
         pendingClose = null;
       } else if (targetTabId && getTabEdit(targetTabId).dirtyConfirmOpen) {
@@ -2001,6 +2093,12 @@
             editState={paneEdit}
             editBusy={editBusyDocId === paneTab.meta.id}
             editSaveMode={settings.editSaveMode}
+            diffOverlay={paneKind === 'secondary' && pdfDiffEnabled ? pdfDiffOverlay : null}
+            onComparePdf={
+              paneTab.meta.format === 'pdf'
+                ? () => void handleCompareWithAnotherPdf(paneTab.meta.id)
+                : undefined
+            }
             onPageChange={(page: number) => {
               tabs = tabs.map((t) =>
                 t.meta.id === paneTab.meta.id ? { ...t, currentPage: page } : t,
@@ -2153,6 +2251,32 @@
       {/if}
     {/if}
   {/snippet}
+
+  <!-- Visual PDF Diff Bar (lazy-loaded only when comparing two PDFs in Split View) -->
+  {#if pdfDiffEnabled && canCompareSplitPdfs && activeTab && secondaryTab && PdfVisualDiffBarComp}
+    <PdfVisualDiffBarComp
+      leftDocId={activeTab.meta.id}
+      rightDocId={secondaryTab.meta.id}
+      currentPage={activeTab.currentPage}
+      {strings}
+      {isRtl}
+      onSyncPage={(pageIndex: number) => {
+        tabs = tabs.map((t) =>
+          t.meta.id === activeTab.meta.id || t.meta.id === secondaryTab.meta.id
+            ? { ...t, currentPage: pageIndex }
+            : t,
+        );
+        jumpToMatchedPage(pageIndex);
+      }}
+      onDiffOverlayChange={(next: PdfDiffOverlayState | null) => {
+        pdfDiffOverlay = next;
+      }}
+      onClose={() => {
+        pdfDiffEnabled = false;
+        pdfDiffOverlay = null;
+      }}
+    />
+  {/if}
 
   <!-- Main Workspace Viewport -->
   <section class="flex-1 min-h-0 overflow-hidden relative">
@@ -2363,6 +2487,23 @@
             </div>
 
             <div class="flex items-center gap-0.5 shrink-0">
+              {#if canCompareSplitPdfs}
+                <button
+                  type="button"
+                  onclick={() => {
+                    pdfDiffEnabled = !pdfDiffEnabled;
+                    if (!pdfDiffEnabled) pdfDiffOverlay = null;
+                  }}
+                  title={strings.pdfDiffToggleBtn}
+                  class="h-5 px-1.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  style={pdfDiffEnabled
+                    ? 'background-color: var(--pin-accent); color: var(--pin-accent-contrast);'
+                    : 'background-color: var(--pin-surface); color: var(--pin-text-muted); border: 1px solid var(--pin-border);'}
+                >
+                  <Icon name="diff" size={11} />
+                  <span>{strings.pdfDiffToggleBtn}</span>
+                </button>
+              {/if}
               <button
                 type="button"
                 disabled={!secondaryTabId}
@@ -2487,6 +2628,92 @@
       onSetPackEnabled={handleSetPackEnabled}
       onStopPackRuntime={handleStopPackRuntime}
     />
+  {/if}
+
+  {#if pdfPasswordPrompt}
+    <div
+      class="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style="background-color: var(--pin-scrim);"
+      role="dialog"
+      aria-modal="true"
+      aria-label={strings.pdfPasswordPromptTitle}
+    >
+      <form
+        onsubmit={(e) => void handleSubmitPdfPassword(e)}
+        class="w-full max-w-[360px] rounded-xl border p-4 space-y-3 pin-popover"
+        style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span style="color: var(--pin-accent-text);">
+              <Icon name="lock" size={16} />
+            </span>
+            <h2 class="text-xs font-bold truncate">{strings.pdfPasswordPromptTitle}</h2>
+          </div>
+          <button
+            type="button"
+            onclick={() => {
+              pdfPasswordPrompt = null;
+            }}
+            aria-label={strings.close}
+            class="w-6 h-6 pin-btn-ghost shrink-0"
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+
+        <p class="text-[11px] leading-relaxed" style="color: var(--pin-text-muted);">
+          {strings.pdfPasswordPromptDesc(pdfPasswordPrompt.title)}
+        </p>
+
+        <!-- svelte-ignore a11y_autofocus -->
+        <input
+          type="password"
+          autofocus
+          value={pdfPasswordPrompt.password}
+          oninput={(e) => {
+            if (pdfPasswordPrompt) {
+              pdfPasswordPrompt = {
+                ...pdfPasswordPrompt,
+                password: (e.currentTarget as HTMLInputElement).value,
+                error: null,
+              };
+            }
+          }}
+          placeholder={strings.pdfPasswordPromptPlaceholder}
+          class="w-full h-8 px-2.5 rounded-lg border text-xs outline-none"
+          style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
+        />
+
+        {#if pdfPasswordPrompt.error}
+          <div class="text-[11px] font-medium" style="color: var(--pin-danger);">
+            {pdfPasswordPrompt.error}
+          </div>
+        {/if}
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onclick={() => {
+              pdfPasswordPrompt = null;
+            }}
+            class="h-7 px-3 rounded-md border text-[11px] font-medium cursor-pointer"
+            style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text-muted);"
+          >
+            {strings.close}
+          </button>
+          <button
+            type="submit"
+            disabled={pdfPasswordPrompt.submitting}
+            class="h-7 px-3 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            <Icon name="unlock" size={12} />
+            <span>{strings.pdfPasswordPromptSubmit}</span>
+          </button>
+        </div>
+      </form>
+    </div>
   {/if}
 
   {#if UnsavedCloseDialogComp && pendingClose}
