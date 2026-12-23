@@ -370,6 +370,7 @@ export interface PdfAnnotation {
   id: string;
   pageIndex: number;
   origPageIndex?: number | null;
+  existingAnnotIndex?: number | null;
   kind: PdfAnnotationKind;
   color: string;
   opacity: number;
@@ -413,6 +414,17 @@ export interface PdfTextBlock {
   originXPt?: number | null;
   rightXPt?: number | null;
   angleDeg?: number;
+}
+
+export interface PdfAnnotRemoval {
+  pageIndex: number;
+  annotIndex: number;
+}
+
+export interface PdfPageAnnotationInspection {
+  pageIndex: number;
+  allSupported: boolean;
+  annotations: PdfAnnotation[];
 }
 
 export interface PdfPageTextInspection {

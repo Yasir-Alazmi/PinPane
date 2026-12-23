@@ -350,6 +350,13 @@ pub enum PdfPageOp {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfAnnotRemoval {
+    pub page_index: usize,
+    pub annot_index: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfEditPlan {
@@ -359,6 +366,8 @@ pub struct PdfEditPlan {
     pub page_ops: Vec<PdfPageOp>,
     #[serde(default)]
     pub annotations: Vec<PdfAnnotation>,
+    #[serde(default)]
+    pub remove_annot_indices: Vec<PdfAnnotRemoval>,
     #[serde(default)]
     pub text_replacements: Vec<PdfTextReplacement>,
     #[serde(default)]
@@ -794,6 +803,10 @@ mod tests {
                     arrow_end: Some(true),
                 },
             ],
+            remove_annot_indices: vec![PdfAnnotRemoval {
+                page_index: 0,
+                annot_index: 2,
+            }],
             text_replacements: vec![PdfTextReplacement {
                 id: "tr-1".to_owned(),
                 page_index: 0,
@@ -850,6 +863,7 @@ mod tests {
         assert!(json.contains("\"kind\":\"freeText\""));
         assert!(json.contains("\"stampPngBase64\":\"AAAA\""));
         assert!(json.contains("\"textReplacements\":["));
+        assert!(json.contains("\"removeAnnotIndices\":["));
         assert!(json.contains("\"ocrTextLayers\":["));
 
         let decoded: PackRequest = serde_json::from_str(&json)?;

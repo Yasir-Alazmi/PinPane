@@ -201,6 +201,7 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
     }
 
     let mut redacts_by_page: BTreeMap<usize, Vec<&PdfAnnotation>> = BTreeMap::new();
+    // Remove modified/deleted existing annotations (sorted descending per page) before appending new ones.
     for ann in &plan.annotations {
         if ann.kind == PdfAnnotationKind::Redact {
             if ann.page_index >= page_ids.len() {
@@ -250,6 +251,26 @@ fn apply_pdf_edits(plan: &PdfEditPlan) -> Result<PdfApplyResult, String> {
             &mut font_seq,
             &mut gs_seq,
         )?;
+    }
+
+    // Remove modified/deleted existing annotations (sorted descending per page) before appending new ones.
+    if !plan.remove_annot_indices.is_empty() {
+        let mut removals_by_page: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for rem in &plan.remove_annot_indices {
+            if rem.page_index < page_ids.len() {
+                removals_by_page
+                    .entry(rem.page_index)
+                    .or_default()
+                    .push(rem.annot_index);
+            }
+        }
+        for (page_idx, mut indices) in removals_by_page {
+            indices.sort_unstable();
+            indices.dedup();
+            indices.reverse();
+            let page_id = page_ids[page_idx];
+            remove_page_annots_by_indices(&mut doc, page_id, &indices);
+        }
     }
 
     for ann in &plan.annotations {
@@ -835,38 +856,29 @@ fn is_rtl_char(c: char) -> bool {
     )
 }
 
-/// Convert logical Unicode text into PDF left-to-right visual glyph order for RTL segments
-/// so PDFium, Adobe Acrobat, and Chrome extract logical Arabic text on `Ctrl+F` and copy.
+/// Convert logical Unicode text into PDF left-to-right visual order using full UAX #9 BiDi
+/// (`unicode_bidi`) so PDFium, Adobe Acrobat, and Chrome extract mixed Arabic+English+Numbers cleanly.
 fn to_pdf_visual_order(text: &str) -> String {
     if !text.chars().any(is_rtl_char) {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
+    let default_level = Some(unicode_bidi::Level::rtl());
+    let bidi = unicode_bidi::BidiInfo::new(text, default_level);
     let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < chars.len() {
-        if is_rtl_char(chars[i]) {
-            let start = i;
-            let mut end = i + 1;
-            while end < chars.len() {
-                let is_internal_space = chars[end].is_whitespace()
-                    && chars[end + 1..]
-                        .iter()
-                        .take_while(|c| c.is_whitespace() || is_rtl_char(**c))
-                        .any(|c| is_rtl_char(*c));
-                if is_rtl_char(chars[end]) || is_internal_space {
-                    end += 1;
-                } else {
-                    break;
+    for para in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(para, para.range.clone());
+        for rr in runs {
+            let seg = &text[rr.clone()];
+            if seg.is_empty() {
+                continue;
+            }
+            if levels[rr.start].is_rtl() {
+                for ch in seg.chars().rev() {
+                    out.push(ch);
                 }
+            } else {
+                out.push_str(seg);
             }
-            for ch in chars[start..end].iter().rev() {
-                out.push(*ch);
-            }
-            i = end;
-        } else {
-            out.push(chars[i]);
-            i += 1;
         }
     }
     out
@@ -939,17 +951,25 @@ fn apply_page_content_burnins(
 
     // Step 1: Gradient-preserving surgical removal of ONLY the targeted digital text operators
     // (for both existing-text replacements AND permanent redactions).
+    // Survivor sub-spans (`redact-survivor-*`) are draw-only and never trigger stripping or covers.
     let mut strip_regions: Vec<vector_text::TargetStripRegion> =
         Vec::with_capacity(replacements.len() + redacts.len());
+    let mut rep_strip_slot: Vec<Option<usize>> = Vec::with_capacity(replacements.len());
     for rep in replacements {
+        if rep.id.starts_with("redact-survivor-") {
+            rep_strip_slot.push(None);
+            continue;
+        }
         let pdf_rect = rep
             .orig_pdf_rect
             .unwrap_or_else(|| display_norm_rect_to_pdf(rep.orig_rect, page_box, rot_deg));
+        let slot = strip_regions.len();
         strip_regions.push(vector_text::TargetStripRegion {
             pdf_rect,
             baseline_y_pt: rep.baseline_y_pt,
             font_size_pt: rep.font_size_pt,
         });
+        rep_strip_slot.push(Some(slot));
     }
     for ann in redacts {
         let norm = ann.rect.unwrap_or([0.1, 0.1, 0.25, 0.06]);
@@ -982,9 +1002,14 @@ fn apply_page_content_burnins(
 
     // 1. Burn in existing-text replacements as 100% VECTOR TrueType CIDFontType2 text!
     for (ri, rep) in replacements.iter().enumerate() {
-        let stripped_count = *strip_hits.get(ri).unwrap_or(&0);
+        let is_survivor = rep.id.starts_with("redact-survivor-");
+        let stripped_count = rep_strip_slot
+            .get(ri)
+            .and_then(|s| *s)
+            .and_then(|slot| strip_hits.get(slot).copied())
+            .unwrap_or(0);
         // Only paint opaque background cover for scanned OCR blocks or if surgical strip matched 0 ops.
-        let need_cover = rep.paint_cover || stripped_count == 0;
+        let need_cover = !is_survivor && (rep.paint_cover || stripped_count == 0);
         if need_cover {
             let orig = rep
                 .orig_pdf_rect
@@ -1048,6 +1073,8 @@ fn apply_page_content_burnins(
                 strikethrough: rep.strikethrough.unwrap_or(false),
                 color_rgb,
                 fill_rgb,
+                border_rgb: None,
+                border_width_pt: 0.0,
                 opacity: rep.opacity.unwrap_or(1.0).clamp(0.05, 1.0) as f32,
                 align: rep.align.as_deref().unwrap_or("left"),
                 direction: rep.direction.as_deref().unwrap_or("auto"),
@@ -1165,16 +1192,29 @@ fn color_array(rgb: [f32; 3]) -> Object {
     ])
 }
 
-fn build_ext_gstate_resources(alpha: f32) -> Dictionary {
+fn build_ext_gstate_resources(alpha: f32, blend_mode: Option<&str>) -> Dictionary {
     let mut gs = Dictionary::new();
     gs.set("Type", Object::Name(b"ExtGState".to_vec()));
     gs.set("ca", Object::Real(alpha));
     gs.set("CA", Object::Real(alpha));
+    if let Some(bm) = blend_mode {
+        gs.set("BM", Object::Name(bm.as_bytes().to_vec()));
+    }
     let mut gs_map = Dictionary::new();
     gs_map.set("GS1", Object::Dictionary(gs));
     let mut resources = Dictionary::new();
     resources.set("ExtGState", Object::Dictionary(gs_map));
     resources
+}
+
+fn display_size_for_pdf_rect(rect: [f64; 4], rot_deg: i64) -> (f64, f64) {
+    let pdf_w = (rect[2] - rect[0]).max(2.0);
+    let pdf_h = (rect[3] - rect[1]).max(2.0);
+    if matches!(rot_deg.rem_euclid(360), 90 | 270) {
+        (pdf_h, pdf_w)
+    } else {
+        (pdf_w, pdf_h)
+    }
 }
 
 fn add_form_xobject(
@@ -1190,6 +1230,144 @@ fn add_form_xobject(
     dict.set("BBox", rect_array(bbox));
     dict.set("Resources", Object::Dictionary(resources));
     doc.add_object(Object::Stream(Stream::new(dict, content)))
+}
+
+/// Build an `/AP /N` Form XObject in display-upright `[0, 0, disp_w, disp_h]` space with a
+/// counter-rotation `/Matrix` so annotations appear upright on `0°/90°/180°/270°` pages.
+fn add_rotated_form_xobject(
+    doc: &mut Document,
+    disp_w: f64,
+    disp_h: f64,
+    rot_deg: i64,
+    resources: Dictionary,
+    content: Vec<u8>,
+) -> ObjectId {
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"XObject".to_vec()));
+    dict.set("Subtype", Object::Name(b"Form".to_vec()));
+    dict.set("FormType", Object::Integer(1));
+    dict.set("BBox", rect_array([0.0, 0.0, disp_w, disp_h]));
+    match rot_deg.rem_euclid(360) {
+        90 => {
+            dict.set(
+                "Matrix",
+                Object::Array(vec![
+                    f32_obj(0.0),
+                    f32_obj(1.0),
+                    f32_obj(-1.0),
+                    f32_obj(0.0),
+                    f32_obj(disp_h),
+                    f32_obj(0.0),
+                ]),
+            );
+        }
+        180 => {
+            dict.set(
+                "Matrix",
+                Object::Array(vec![
+                    f32_obj(-1.0),
+                    f32_obj(0.0),
+                    f32_obj(0.0),
+                    f32_obj(-1.0),
+                    f32_obj(disp_w),
+                    f32_obj(disp_h),
+                ]),
+            );
+        }
+        270 => {
+            dict.set(
+                "Matrix",
+                Object::Array(vec![
+                    f32_obj(0.0),
+                    f32_obj(-1.0),
+                    f32_obj(1.0),
+                    f32_obj(0.0),
+                    f32_obj(0.0),
+                    f32_obj(disp_w),
+                ]),
+            );
+        }
+        _ => {}
+    }
+    dict.set("Resources", Object::Dictionary(resources));
+    doc.add_object(Object::Stream(Stream::new(dict, content)))
+}
+
+fn build_pinpane_annot_meta(ann: &PdfAnnotation) -> Option<String> {
+    let mut map = serde_json::Map::new();
+    if let Some(ref v) = ann.font_family {
+        map.insert("fontFamily".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.font_size {
+        map.insert("fontSize".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.bold {
+        map.insert("bold".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.italic {
+        map.insert("italic".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.underline {
+        map.insert("underline".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.strikethrough {
+        map.insert("strikethrough".to_owned(), serde_json::json!(v));
+    }
+    if let Some(ref v) = ann.align {
+        map.insert("align".to_owned(), serde_json::json!(v));
+    }
+    if let Some(ref v) = ann.direction {
+        map.insert("direction".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.line_height {
+        map.insert("lineHeight".to_owned(), serde_json::json!(v));
+    }
+    if let Some(ref v) = ann.fill_color {
+        map.insert("fillColor".to_owned(), serde_json::json!(v));
+    }
+    if let Some(ref v) = ann.border_color {
+        map.insert("borderColor".to_owned(), serde_json::json!(v));
+    }
+    if let Some(v) = ann.arrow_end {
+        map.insert("arrowEnd".to_owned(), serde_json::json!(v));
+    }
+    if map.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&map).ok()
+    }
+}
+
+fn remove_page_annots_by_indices(doc: &mut Document, page_id: ObjectId, desc_indices: &[usize]) {
+    if desc_indices.is_empty() {
+        return;
+    }
+    let existing_ref = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Annots").ok())
+        .and_then(|o| o.as_reference().ok());
+
+    if let Some(arr_ref) = existing_ref
+        && let Ok(Object::Array(arr)) = doc.get_object_mut(arr_ref)
+    {
+        for &idx in desc_indices {
+            if idx < arr.len() {
+                arr.remove(idx);
+            }
+        }
+        return;
+    }
+
+    if let Ok(page_dict) = doc.get_dictionary_mut(page_id)
+        && let Ok(Object::Array(arr)) = page_dict.get_mut(b"Annots")
+    {
+        for &idx in desc_indices {
+            if idx < arr.len() {
+                arr.remove(idx);
+            }
+        }
+    }
 }
 
 fn build_ap_dict(normal_ref: ObjectId) -> Object {
@@ -1223,13 +1401,18 @@ fn apply_annotation(
     if !ann.id.is_empty() {
         annot.set("NM", encode_pdf_utf16be(&ann.id));
     }
+    if let Some(meta_json) = build_pinpane_annot_meta(ann) {
+        annot.set(
+            "PinPaneMeta",
+            Object::String(meta_json.into_bytes(), StringFormat::Literal),
+        );
+    }
 
     match ann.kind {
         PdfAnnotationKind::Highlight => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.04]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(1.0);
-            let h = (rect[3] - rect[1]).max(1.0);
+            let (disp_w, disp_h) = display_size_for_pdf_rect(rect, rot_deg);
             annot.set("Subtype", Object::Name(b"Highlight".to_vec()));
             annot.set("Rect", rect_array(rect));
             annot.set(
@@ -1247,12 +1430,14 @@ fn apply_annotation(
             );
             let stream = format!(
                 "q /GS1 gs {:.4} {:.4} {:.4} rg 0 0 {:.3} {:.3} re f Q\n",
-                rgb[0], rgb[1], rgb[2], w, h
+                rgb[0], rgb[1], rgb[2], disp_w, disp_h
             );
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                disp_w,
+                disp_h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, Some("Multiply")),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1260,8 +1445,7 @@ fn apply_annotation(
         PdfAnnotationKind::Underline => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.03]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(2.0);
-            let h = (rect[3] - rect[1]).max(2.0);
+            let (disp_w, disp_h) = display_size_for_pdf_rect(rect, rot_deg);
             let lw = stroke_w.clamp(1.0, 6.0);
             annot.set("Subtype", Object::Name(b"Underline".to_vec()));
             annot.set("Rect", rect_array(rect));
@@ -1278,15 +1462,17 @@ fn apply_annotation(
                     f32_obj(rect[1]),
                 ]),
             );
-            let y_line = (lw * 0.6).min(h * 0.45);
+            let y_line = (lw * 0.6).min(disp_h * 0.45);
             let stream = format!(
-                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_line:.2} m {w:.2} {y_line:.2} l S Q\n",
+                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_line:.2} m {disp_w:.2} {y_line:.2} l S Q\n",
                 rgb[0], rgb[1], rgb[2]
             );
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                disp_w,
+                disp_h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1294,8 +1480,7 @@ fn apply_annotation(
         PdfAnnotationKind::StrikeOut => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.03]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(2.0);
-            let h = (rect[3] - rect[1]).max(2.0);
+            let (disp_w, disp_h) = display_size_for_pdf_rect(rect, rot_deg);
             let lw = stroke_w.clamp(1.0, 6.0);
             annot.set("Subtype", Object::Name(b"StrikeOut".to_vec()));
             annot.set("Rect", rect_array(rect));
@@ -1312,15 +1497,17 @@ fn apply_annotation(
                     f32_obj(rect[1]),
                 ]),
             );
-            let y_mid = h * 0.5;
+            let y_mid = disp_h * 0.5;
             let stream = format!(
-                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_mid:.2} m {w:.2} {y_mid:.2} l S Q\n",
+                "q /GS1 gs {:.4} {:.4} {:.4} RG {lw:.2} w 0 {y_mid:.2} m {disp_w:.2} {y_mid:.2} l S Q\n",
                 rgb[0], rgb[1], rgb[2]
             );
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                disp_w,
+                disp_h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1328,8 +1515,7 @@ fn apply_annotation(
         PdfAnnotationKind::Rect => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.25, 0.15]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(2.0);
-            let h = (rect[3] - rect[1]).max(2.0);
+            let (w, h) = display_size_for_pdf_rect(rect, rot_deg);
             annot.set("Subtype", Object::Name(b"Square".to_vec()));
             annot.set("Rect", rect_array(rect));
             if let Some(fc) = fill_rgb {
@@ -1353,10 +1539,12 @@ fn apply_annotation(
                     rgb[0], rgb[1], rgb[2]
                 )
             };
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                w,
+                h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1364,8 +1552,7 @@ fn apply_annotation(
         PdfAnnotationKind::Ellipse => {
             let norm = ann.rect.unwrap_or([0.1, 0.1, 0.2, 0.15]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(2.0);
-            let h = (rect[3] - rect[1]).max(2.0);
+            let (w, h) = display_size_for_pdf_rect(rect, rot_deg);
             annot.set("Subtype", Object::Name(b"Circle".to_vec()));
             annot.set("Rect", rect_array(rect));
             if let Some(fc) = fill_rgb {
@@ -1424,10 +1611,12 @@ fn apply_annotation(
                 cx + rx,
                 cy,
             );
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                w,
+                h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1483,17 +1672,23 @@ fn apply_annotation(
             let ly0 = p0.1 - rect[1];
             let lx1 = p1.0 - rect[0];
             let ly1 = p1.1 - rect[1];
+            let dx = lx1 - lx0;
+            let dy = ly1 - ly0;
+            let len = dx.hypot(dy).max(1.0);
+            let ux = dx / len;
+            let uy = dy / len;
+            let head_len = (stroke_w * 3.8).clamp(8.0, 22.0);
+            // Shorten the arrow shaft so its round cap sits cleanly inside the arrowhead triangle.
+            let (sx1, sy1) = if arrow && len > head_len * 0.8 {
+                (lx1 - ux * (head_len * 0.72), ly1 - uy * (head_len * 0.72))
+            } else {
+                (lx1, ly1)
+            };
             let mut stream = format!(
-                "q /GS1 gs 1 J 1 j {:.4} {:.4} {:.4} RG {stroke_w:.3} w {lx0:.3} {ly0:.3} m {lx1:.3} {ly1:.3} l S ",
+                "q /GS1 gs 1 J 1 j {:.4} {:.4} {:.4} RG {stroke_w:.3} w {lx0:.3} {ly0:.3} m {sx1:.3} {sy1:.3} l S ",
                 rgb[0], rgb[1], rgb[2]
             );
             if arrow {
-                let dx = lx1 - lx0;
-                let dy = ly1 - ly0;
-                let len = dx.hypot(dy).max(1.0);
-                let ux = dx / len;
-                let uy = dy / len;
-                let head_len = (stroke_w * 3.8).clamp(8.0, 22.0);
                 let head_w = head_len * 0.45;
                 let bx = lx1 - ux * head_len;
                 let by = ly1 - uy * head_len;
@@ -1514,7 +1709,7 @@ fn apply_annotation(
             let ap_id = add_form_xobject(
                 doc,
                 [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1563,24 +1758,45 @@ fn apply_annotation(
                 rgb[0], rgb[1], rgb[2], stroke_w
             );
             if let Some(&(first_x, first_y)) = pdf_pts.first() {
-                let lx = first_x - rect[0];
-                let ly = first_y - rect[1];
-                stream.push_str(&format!("{lx:.3} {ly:.3} m "));
+                let mut cur = (first_x - rect[0], first_y - rect[1]);
+                stream.push_str(&format!("{:.3} {:.3} m ", cur.0, cur.1));
                 if pdf_pts.len() == 1 {
-                    stream.push_str(&format!("{:.3} {ly:.3} l ", lx + 0.5));
+                    stream.push_str(&format!("{:.3} {:.3} l ", cur.0 + 0.5, cur.1));
+                } else if pdf_pts.len() == 2 {
+                    let end = (pdf_pts[1].0 - rect[0], pdf_pts[1].1 - rect[1]);
+                    stream.push_str(&format!("{:.3} {:.3} l ", end.0, end.1));
                 } else {
-                    for &(px, py) in pdf_pts.iter().skip(1) {
-                        let lx = px - rect[0];
-                        let ly = py - rect[1];
-                        stream.push_str(&format!("{lx:.3} {ly:.3} l "));
+                    // Smooth midpoint quadratic-to-cubic Bezier curve through all interior points.
+                    for i in 1..pdf_pts.len() - 1 {
+                        let ctrl = (pdf_pts[i].0 - rect[0], pdf_pts[i].1 - rect[1]);
+                        let next = (pdf_pts[i + 1].0 - rect[0], pdf_pts[i + 1].1 - rect[1]);
+                        let mid = ((ctrl.0 + next.0) * 0.5, (ctrl.1 + next.1) * 0.5);
+                        let c1 = (
+                            cur.0 + (2.0 / 3.0) * (ctrl.0 - cur.0),
+                            cur.1 + (2.0 / 3.0) * (ctrl.1 - cur.1),
+                        );
+                        let c2 = (
+                            mid.0 + (2.0 / 3.0) * (ctrl.0 - mid.0),
+                            mid.1 + (2.0 / 3.0) * (ctrl.1 - mid.1),
+                        );
+                        stream.push_str(&format!(
+                            "{:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c ",
+                            c1.0, c1.1, c2.0, c2.1, mid.0, mid.1
+                        ));
+                        cur = mid;
                     }
+                    let last = (
+                        pdf_pts[pdf_pts.len() - 1].0 - rect[0],
+                        pdf_pts[pdf_pts.len() - 1].1 - rect[1],
+                    );
+                    stream.push_str(&format!("{:.3} {:.3} l ", last.0, last.1));
                 }
             }
             stream.push_str("S Q\n");
             let ap_id = add_form_xobject(
                 doc,
                 [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
@@ -1595,8 +1811,7 @@ fn apply_annotation(
                 (px + size).clamp(page_box[0] + size, page_box[2]),
                 py.clamp(page_box[1] + size, page_box[3]),
             ];
-            let w = (rect[2] - rect[0]).max(16.0);
-            let h = (rect[3] - rect[1]).max(16.0);
+            let (w, h) = display_size_for_pdf_rect(rect, rot_deg);
             annot.set("Subtype", Object::Name(b"Text".to_vec()));
             annot.set("Rect", rect_array(rect));
             annot.set("Name", Object::Name(b"Comment".to_vec()));
@@ -1625,23 +1840,29 @@ fn apply_annotation(
                 w * 0.65,
                 h * 0.28
             );
-            let ap_id = add_form_xobject(
+            let ap_id = add_rotated_form_xobject(
                 doc,
-                [0.0, 0.0, w, h],
-                build_ext_gstate_resources(opacity),
+                w,
+                h,
+                rot_deg,
+                build_ext_gstate_resources(opacity, None),
                 stream.into_bytes(),
             );
             annot.set("AP", build_ap_dict(ap_id));
         }
         PdfAnnotationKind::FreeText => {
-            let norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.08]);
-            let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(8.0);
-            let h = (rect[3] - rect[1]).max(8.0);
+            let mut norm = ann.rect.unwrap_or([0.1, 0.1, 0.3, 0.08]);
+            let mut rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+            let (mut disp_w, mut disp_h) = display_size_for_pdf_rect(rect, rot_deg);
             let font_size = ann.font_size.unwrap_or(14.0).clamp(6.0, 96.0);
+            let border_rgb = ann
+                .border_color
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("transparent") && !s.eq_ignore_ascii_case("none"))
+                .map(parse_hex_color);
 
             annot.set("Subtype", Object::Name(b"FreeText".to_vec()));
-            annot.set("Rect", rect_array(rect));
             annot.set(
                 "DA",
                 Object::String(
@@ -1659,7 +1880,7 @@ fn apply_annotation(
             {
                 let mut f_seq = 0usize;
                 let mut g_seq = 0usize;
-                let spec = vector_text::VectorTextSpec {
+                let make_spec = |dw: f64, dh: f64| vector_text::VectorTextSpec {
                     text,
                     font_family: ann.font_family.as_deref().unwrap_or("Segoe UI"),
                     orig_font_name: None,
@@ -1670,17 +1891,46 @@ fn apply_annotation(
                     strikethrough: ann.strikethrough.unwrap_or(false),
                     color_rgb: rgb,
                     fill_rgb,
+                    border_rgb,
+                    border_width_pt: stroke_w.clamp(0.5, 8.0),
                     opacity,
                     align: ann.align.as_deref().unwrap_or("left"),
                     direction: ann.direction.as_deref().unwrap_or("auto"),
                     line_height: ann.line_height.unwrap_or(1.35),
-                    target_rect: [0.0, 0.0, w, h],
-                    page_box: [0.0, 0.0, w, h],
+                    target_rect: [0.0, 0.0, dw, dh],
+                    page_box: [0.0, 0.0, dw, dh],
                     exact_anchor: None,
                 };
-                if let Ok(vec_out) =
-                    vector_text::build_vector_text_ops(doc, &spec, &mut f_seq, &mut g_seq)
+                let first_spec = make_spec(disp_w, disp_h);
+                if let Ok(mut vec_out) =
+                    vector_text::build_vector_text_ops(doc, &first_spec, &mut f_seq, &mut g_seq)
                 {
+                    // Auto-expand FreeText height downward when wrapped lines exceed box height so
+                    // multi-line text is never clipped by the Form XObject /BBox!
+                    if vec_out.content_height_pt > disp_h + 0.5 {
+                        let disp_page_h = if matches!(rot_deg.rem_euclid(360), 90 | 270) {
+                            (page_box[2] - page_box[0]).max(72.0)
+                        } else {
+                            (page_box[3] - page_box[1]).max(72.0)
+                        };
+                        let needed_norm_h = (vec_out.content_height_pt / disp_page_h).min(1.0 - norm[1]);
+                        if needed_norm_h > norm[3] {
+                            norm[3] = needed_norm_h;
+                            rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
+                            let (nw, nh) = display_size_for_pdf_rect(rect, rot_deg);
+                            disp_w = nw;
+                            disp_h = nh;
+                            let expanded_spec = make_spec(disp_w, disp_h);
+                            if let Ok(rebuilt) = vector_text::build_vector_text_ops(
+                                doc,
+                                &expanded_spec,
+                                &mut f_seq,
+                                &mut g_seq,
+                            ) {
+                                vec_out = rebuilt;
+                            }
+                        }
+                    }
                     let mut font_map = Dictionary::new();
                     font_map.set(
                         vec_out.font_res_name.as_bytes().to_vec(),
@@ -1693,29 +1943,38 @@ fn apply_annotation(
                         gs_map.set(gs_name.as_bytes().to_vec(), Object::Reference(gs_obj));
                         resources.set("ExtGState", Object::Dictionary(gs_map));
                     }
-                    add_form_xobject(doc, [0.0, 0.0, w, h], resources, vec_out.ops.into_bytes())
+                    add_rotated_form_xobject(
+                        doc,
+                        disp_w,
+                        disp_h,
+                        rot_deg,
+                        resources,
+                        vec_out.ops.into_bytes(),
+                    )
                 } else if let Some(ref b64) = ann.stamp_png_base64
                     && !b64.trim().is_empty()
                 {
-                    build_png_stamp_ap(doc, b64, w, h, opacity)?
+                    build_png_stamp_ap(doc, b64, disp_w, disp_h, rot_deg, opacity)?
                 } else {
-                    build_helvetica_freetext_ap(doc, text, w, h, font_size, rgb, opacity)
+                    build_helvetica_freetext_ap(doc, text, disp_w, disp_h, rot_deg, font_size, rgb, opacity)
                 }
             } else if let Some(ref b64) = ann.stamp_png_base64
                 && !b64.trim().is_empty()
             {
-                build_png_stamp_ap(doc, b64, w, h, opacity)?
+                build_png_stamp_ap(doc, b64, disp_w, disp_h, rot_deg, opacity)?
             } else {
                 build_helvetica_freetext_ap(
                     doc,
                     ann.text.as_deref().unwrap_or(""),
-                    w,
-                    h,
+                    disp_w,
+                    disp_h,
+                    rot_deg,
                     font_size,
                     rgb,
                     opacity,
                 )
             };
+            annot.set("Rect", rect_array(rect));
             annot.set("AP", build_ap_dict(ap_id));
         }
         PdfAnnotationKind::Image => {
@@ -1727,12 +1986,11 @@ fn apply_annotation(
             }
             let norm = ann.rect.unwrap_or([0.2, 0.2, 0.25, 0.15]);
             let rect = display_norm_rect_to_pdf(norm, page_box, rot_deg);
-            let w = (rect[2] - rect[0]).max(8.0);
-            let h = (rect[3] - rect[1]).max(8.0);
+            let (disp_w, disp_h) = display_size_for_pdf_rect(rect, rot_deg);
             annot.set("Subtype", Object::Name(b"Stamp".to_vec()));
             annot.set("Rect", rect_array(rect));
             annot.set("Name", Object::Name(b"Draft".to_vec()));
-            let ap_id = build_png_stamp_ap(doc, b64, w, h, opacity)?;
+            let ap_id = build_png_stamp_ap(doc, b64, disp_w, disp_h, rot_deg, opacity)?;
             annot.set("AP", build_ap_dict(ap_id));
         }
         PdfAnnotationKind::Redact => {
@@ -1797,28 +2055,33 @@ fn build_png_stamp_ap(
     b64: &str,
     w: f64,
     h: f64,
+    rot_deg: i64,
     opacity: f32,
 ) -> Result<ObjectId, String> {
     let img_id = embed_rgba_png_xobject(doc, b64)?;
     let mut xobj_map = Dictionary::new();
     xobj_map.set("Im1", Object::Reference(img_id));
-    let mut resources = build_ext_gstate_resources(opacity);
+    let mut resources = build_ext_gstate_resources(opacity, None);
     resources.set("XObject", Object::Dictionary(xobj_map));
 
     let stream = format!("q /GS1 gs {w:.3} 0 0 {h:.3} 0 0 cm /Im1 Do Q\n");
-    Ok(add_form_xobject(
+    Ok(add_rotated_form_xobject(
         doc,
-        [0.0, 0.0, w, h],
+        w,
+        h,
+        rot_deg,
         resources,
         stream.into_bytes(),
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_helvetica_freetext_ap(
     doc: &mut Document,
     text: &str,
     w: f64,
     h: f64,
+    rot_deg: i64,
     font_size: f64,
     rgb: [f32; 3],
     opacity: f32,
@@ -1831,7 +2094,7 @@ fn build_helvetica_freetext_ap(
 
     let mut font_map = Dictionary::new();
     font_map.set("F1", Object::Reference(font_id));
-    let mut resources = build_ext_gstate_resources(opacity);
+    let mut resources = build_ext_gstate_resources(opacity, None);
     resources.set("Font", Object::Dictionary(font_map));
 
     let escaped = escape_pdf_ascii(text);
@@ -1840,7 +2103,7 @@ fn build_helvetica_freetext_ap(
         "q /GS1 gs BT /F1 {font_size:.2} Tf {:.4} {:.4} {:.4} rg 2 {baseline_y:.2} Td ({escaped}) Tj ET Q\n",
         rgb[0], rgb[1], rgb[2]
     );
-    add_form_xobject(doc, [0.0, 0.0, w, h], resources, stream.into_bytes())
+    add_rotated_form_xobject(doc, w, h, rot_deg, resources, stream.into_bytes())
 }
 
 fn append_page_annot(
@@ -2046,6 +2309,7 @@ mod tests {
                 PdfPageOp::Reorder { order: vec![1, 0] },
             ],
             annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
             expected_baseline: None,
@@ -2081,6 +2345,7 @@ mod tests {
             target_path: single,
             page_ops: vec![PdfPageOp::Delete { page_index: 0 }],
             annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
             expected_baseline: None,
@@ -2117,6 +2382,7 @@ mod tests {
                 },
             ],
             annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
             expected_baseline: None,
@@ -2241,6 +2507,7 @@ mod tests {
             target_path: dst.clone(),
             page_ops: Vec::new(),
             annotations: vec![hl, sq, ink, note, ft, ft_ascii, ul, so, el, arrow, pic, redact],
+            remove_annot_indices: Vec::new(),
             text_replacements: vec![PdfTextReplacement {
                 id: "rep-1".to_owned(),
                 page_index: 0,
@@ -2356,6 +2623,7 @@ mod tests {
                 delta_deg: 90,
             }],
             annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
             expected_baseline: Some(baseline.clone()),
@@ -2377,6 +2645,7 @@ mod tests {
                 delta_deg: 90,
             }],
             annotations: Vec::new(),
+            remove_annot_indices: Vec::new(),
             text_replacements: Vec::new(),
             ocr_text_layers: Vec::new(),
             expected_baseline: Some(baseline),
@@ -2387,6 +2656,127 @@ mod tests {
         let res_conflict = apply_pdf_edits(&plan_conflict)?;
         assert_eq!(res_conflict.status, PdfApplyStatus::ExternalConflict);
         assert!(!res_conflict.backup_created);
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v052_multiply_highlight_bezier_ink_rotated_matrix_bidi_and_annot_removal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Mixed Arabic + English + Numbers BiDi visual order keeps LTR tokens intact.
+        let visual = to_pdf_visual_order("اختبار طبقة OCR السرية — SecretOCRToken2026");
+        assert!(
+            visual.contains("SecretOCRToken2026"),
+            "LTR alphanumeric token must stay forward: {visual}"
+        );
+        assert!(visual.contains("OCR"), "embedded OCR token must stay forward");
+
+        // 2. Highlight Multiply, Ink cubic Bezier, rotated 90-deg FreeText /Matrix, and remove_annot_indices.
+        let dir = make_temp_dir("v052_polish")?;
+        let src = dir.join("base.pdf");
+        let dst1 = dir.join("step1.pdf");
+        let dst2 = dir.join("step2.pdf");
+        create_sample_pdf(&src, 1)?;
+
+        let mut hl = empty_ann("hl-m", PdfAnnotationKind::Highlight, "#fde047");
+        hl.opacity = 0.4;
+        hl.rect = Some([0.1, 0.1, 0.4, 0.04]);
+
+        let mut ink = empty_ann("ink-b", PdfAnnotationKind::Ink, "#2563eb");
+        ink.points = vec![
+            PdfPoint { x: 0.1, y: 0.3 },
+            PdfPoint { x: 0.2, y: 0.35 },
+            PdfPoint { x: 0.3, y: 0.28 },
+            PdfPoint { x: 0.4, y: 0.36 },
+        ];
+
+        let mut ft = empty_ann("ft-rot", PdfAnnotationKind::FreeText, "#dc2626");
+        ft.rect = Some([0.15, 0.5, 0.3, 0.08]);
+        ft.text = Some("Rotated Upright".to_owned());
+        ft.font_size = Some(14.0);
+
+        let plan1 = PdfEditPlan {
+            source_path: src,
+            target_path: dst1.clone(),
+            page_ops: vec![PdfPageOp::Rotate {
+                page_index: 0,
+                delta_deg: 90,
+            }],
+            annotations: vec![hl, ink, ft],
+            remove_annot_indices: Vec::new(),
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
+            expected_baseline: None,
+            create_backup: false,
+            backup_policy: "disabled".to_owned(),
+            force_overwrite: true,
+        };
+        assert_eq!(apply_pdf_edits(&plan1)?.status, PdfApplyStatus::Saved);
+
+        let doc1 = Document::load(&dst1)?;
+        let p0 = ordered_page_ids(&doc1)[0];
+        let annots1 = doc1.get_dictionary(p0)?.get(b"Annots")?.as_array()?;
+        assert_eq!(annots1.len(), 3);
+
+        // Check Highlight has /BM /Multiply
+        let hl_dict = doc1.get_dictionary(annots1[0].as_reference()?)?;
+        let hl_ap_id = hl_dict.get(b"AP")?.as_dict()?.get(b"N")?.as_reference()?;
+        let Object::Stream(hl_stream) = doc1.get_object(hl_ap_id)? else {
+            return Err("Highlight AP not a stream".into());
+        };
+        let gs1 = hl_stream
+            .dict
+            .get(b"Resources")?
+            .as_dict()?
+            .get(b"ExtGState")?
+            .as_dict()?
+            .get(b"GS1")?
+            .as_dict()?;
+        assert_eq!(gs1.get(b"BM")?.as_name()?, b"Multiply");
+
+        // Check Ink AP emits cubic Bezier `c` operator
+        let ink_dict = doc1.get_dictionary(annots1[1].as_reference()?)?;
+        let ink_ap_id = ink_dict.get(b"AP")?.as_dict()?.get(b"N")?.as_reference()?;
+        let Object::Stream(ink_stream) = doc1.get_object(ink_ap_id)? else {
+            return Err("Ink AP not a stream".into());
+        };
+        let ink_ops = String::from_utf8_lossy(&ink_stream.content);
+        assert!(ink_ops.contains(" c "), "Ink must emit cubic Bezier curves: {ink_ops}");
+
+        // Check rotated 90-deg FreeText AP carries /Matrix
+        let ft_dict = doc1.get_dictionary(annots1[2].as_reference()?)?;
+        let ft_ap_id = ft_dict.get(b"AP")?.as_dict()?.get(b"N")?.as_reference()?;
+        let Object::Stream(ft_stream) = doc1.get_object(ft_ap_id)? else {
+            return Err("FreeText AP not a stream".into());
+        };
+        assert!(
+            ft_stream.dict.has(b"Matrix"),
+            "Rotated 90-deg FreeText /AP must carry counter-rotation /Matrix"
+        );
+
+        // Remove index 1 (Ink) cleanly, leaving Highlight + FreeText intact
+        let plan2 = PdfEditPlan {
+            source_path: dst1,
+            target_path: dst2.clone(),
+            page_ops: Vec::new(),
+            annotations: Vec::new(),
+            remove_annot_indices: vec![pack_sdk::PdfAnnotRemoval {
+                page_index: 0,
+                annot_index: 1,
+            }],
+            text_replacements: Vec::new(),
+            ocr_text_layers: Vec::new(),
+            expected_baseline: None,
+            create_backup: false,
+            backup_policy: "disabled".to_owned(),
+            force_overwrite: true,
+        };
+        assert_eq!(apply_pdf_edits(&plan2)?.status, PdfApplyStatus::Saved);
+        let doc2 = Document::load(&dst2)?;
+        let p0_2 = ordered_page_ids(&doc2)[0];
+        let annots2 = doc2.get_dictionary(p0_2)?.get(b"Annots")?.as_array()?;
+        assert_eq!(annots2.len(), 2);
 
         fs::remove_dir_all(&dir)?;
         Ok(())

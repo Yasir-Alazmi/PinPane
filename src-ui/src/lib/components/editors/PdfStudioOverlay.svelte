@@ -3,6 +3,7 @@
   import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
   import {
     getOcrCapabilities,
+    inspectPdfPageAnnotations,
     inspectPdfPageText,
     ocrPdfPage,
     savePdfEdits,
@@ -39,6 +40,7 @@
     OcrCapabilities,
     OpenTab,
     PdfAnnotation,
+    PdfAnnotRemoval,
     PdfPageOp,
     PdfPageTextInspection,
     PdfPoint,
@@ -89,6 +91,7 @@
     pageSlots: PdfPageSlot[];
     mergedFiles: MergedEntry[];
     annotations: PdfStudioAnnotation[];
+    removedExistingAnnots: Array<{ origPageIndex: number; annotIndex: number }>;
     textEdits: PdfActiveTextEdit[];
     ocrSearchablePages: Record<number, boolean>;
   }
@@ -147,6 +150,9 @@
   let pageSlots = $state<PdfPageSlot[]>([]);
   let mergedFiles = $state<MergedEntry[]>([]);
   let annotations = $state<PdfStudioAnnotation[]>([]);
+  let removedExistingAnnots = $state<Array<{ origPageIndex: number; annotIndex: number }>>([]);
+  let loadedAnnotPages = new Set<number>();
+  let hideNativeAnnotsPages = $state<Record<number, boolean>>({});
   let draftAnnotation = $state<PdfStudioAnnotation | null>(null);
   let textEdits = $state<PdfActiveTextEdit[]>([]);
   let selectedItem = $state<PdfSelectedItem | null>(null);
@@ -300,6 +306,7 @@
         rect: a.rect ? ([...a.rect] as [number, number, number, number]) : null,
         points: a.points ? a.points.map((p) => ({ ...p })) : undefined,
       })),
+      removedExistingAnnots: removedExistingAnnots.map((r) => ({ ...r })),
       textEdits: textEdits.map((te) => ({
         ...te,
         origRect: [...te.origRect] as [number, number, number, number],
@@ -314,7 +321,14 @@
   }
 
   function hasPendingChanges(): boolean {
-    if (annotations.length > 0 || mergedFiles.length > 0 || textEdits.some(isTextEditModified)) return true;
+    if (
+      annotations.some((a) => a.existingAnnotIndex == null || a.modified) ||
+      removedExistingAnnots.length > 0 ||
+      mergedFiles.length > 0 ||
+      textEdits.some(isTextEditModified)
+    ) {
+      return true;
+    }
     if (Object.values(ocrSearchablePages).some(Boolean)) return true;
     if (pageSlots.length !== baselinePageCount) return true;
     for (let i = 0; i < pageSlots.length; i++) {
@@ -349,6 +363,7 @@
     pageSlots = snap.pageSlots;
     mergedFiles = snap.mergedFiles;
     annotations = snap.annotations;
+    removedExistingAnnots = snap.removedExistingAnnots;
     textEdits = snap.textEdits;
     ocrSearchablePages = snap.ocrSearchablePages;
     selectedItem = null;
@@ -381,17 +396,54 @@
 
   async function ensurePageInspected(origPageIndex: number) {
     const docId = mountedDocId || tab.meta.id;
-    if (!docId || inspectedPages[origPageIndex] || inspectingPages.has(origPageIndex)) return;
-    inspectingPages.add(origPageIndex);
+    if (!docId) return;
+
+    const needText = !inspectedPages[origPageIndex] && !inspectingPages.has(origPageIndex);
+    const needAnnots = !loadedAnnotPages.has(origPageIndex);
+    if (!needText && !needAnnots) return;
+
+    if (needText) inspectingPages.add(origPageIndex);
+    if (needAnnots) loadedAnnotPages.add(origPageIndex);
+
     try {
-      const res = await inspectPdfPageText(docId, origPageIndex);
-      if (isTabActivelyEditing(docId)) {
-        inspectedPages = { ...inspectedPages, [origPageIndex]: res };
+      const [textRes, annotRes] = await Promise.all([
+        needText ? inspectPdfPageText(docId, origPageIndex).catch(() => null) : Promise.resolve(null),
+        needAnnots
+          ? inspectPdfPageAnnotations(docId, origPageIndex).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (!isTabActivelyEditing(docId)) return;
+      if (textRes) {
+        inspectedPages = { ...inspectedPages, [origPageIndex]: textRes };
       }
-    } catch {
-      // ignore transient inspection failures
+      if (annotRes) {
+        if (annotRes.annotations.length > 0) {
+          const existingKeys = new Set(
+            annotations
+              .filter((a) => a.origPageIndex === origPageIndex && a.existingAnnotIndex != null)
+              .map((a) => a.existingAnnotIndex as number),
+          );
+          const loaded: PdfStudioAnnotation[] = annotRes.annotations
+            .filter(
+              (a) => a.existingAnnotIndex != null && !existingKeys.has(a.existingAnnotIndex),
+            )
+            .map((a) => ({
+              ...a,
+              origPageIndex,
+              existingAnnotIndex: a.existingAnnotIndex ?? null,
+              modified: false,
+            }));
+          if (loaded.length > 0) {
+            annotations = [...annotations, ...loaded];
+          }
+          hideNativeAnnotsPages = {
+            ...hideNativeAnnotsPages,
+            [origPageIndex]: annotRes.allSupported,
+          };
+        }
+      }
     } finally {
-      inspectingPages.delete(origPageIndex);
+      if (needText) inspectingPages.delete(origPageIndex);
     }
   }
 
@@ -518,6 +570,7 @@
               direction: textDir,
               lineHeight,
               stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64,
+              modified: true,
             }
           : a,
       );
@@ -539,6 +592,10 @@
     if (tool === 'highlight') {
       activeColor = '#f59e0b';
       activeOpacity = 0.35;
+      void ensurePageInspected(currentOrigPageIndex());
+    } else if (tool === 'underline' || tool === 'strikeOut') {
+      activeOpacity = 1.0;
+      void ensurePageInspected(currentOrigPageIndex());
     } else if (tool === 'redact') {
       activeColor = '#000000';
       activeOpacity = 1.0;
@@ -765,6 +822,12 @@
     if (ann && (ann.kind === 'freeText' || ann.kind === 'note') && ann.rect) {
       // Re-open pending text input to edit existing FreeText/Note cleanly
       pushUndo();
+      if (ann.existingAnnotIndex != null) {
+        removedExistingAnnots = [
+          ...removedExistingAnnots,
+          { origPageIndex: ann.origPageIndex, annotIndex: ann.existingAnnotIndex },
+        ];
+      }
       annotations = annotations.filter((a) => a.id !== ann.id);
       selectedItem = null;
       pendingTextInput = {
@@ -969,6 +1032,7 @@
                   ...a,
                   rect: a.rect ? nextRect : a.rect,
                   points: nextPts ?? a.points,
+                  modified: true,
                 }
               : a,
           );
@@ -992,7 +1056,12 @@
           const aid = transformDrag.item.id;
           annotations = annotations.map((a) =>
             a.id === aid
-              ? { ...a, rect: nextRect, stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64 }
+              ? {
+                  ...a,
+                  rect: nextRect,
+                  stampPngBase64: a.kind === 'freeText' ? null : a.stampPngBase64,
+                  modified: true,
+                }
               : a,
           );
         }
@@ -1043,6 +1112,56 @@
     dragOrigin = null;
     draftAnnotation = null;
 
+    // Smart Text-Snap for Highlight, Underline, and StrikeOut: snap cleanly to overlapped
+    // digital text lines (multi-line drag emits one snapped markup per line in a single undo step).
+    if (
+      (finalAnn.kind === 'highlight' ||
+        finalAnn.kind === 'underline' ||
+        finalAnn.kind === 'strikeOut') &&
+      finalAnn.rect
+    ) {
+      const [rx, ry, rw, rh] = finalAnn.rect;
+      const blocks = inspectedPages[origPageIndex]?.blocks ?? [];
+      const rx1 = rx + rw;
+      const ry1 = ry + rh;
+      const isClickSnap = rw < 0.015 && rh < 0.015;
+      const hits = blocks
+        .filter((blk) => {
+          const [bx, by, bw, bh] = blk.rect;
+          const bx1 = bx + bw;
+          const by1 = by + bh;
+          if (isClickSnap) {
+            return rx >= bx - 0.004 && rx <= bx1 + 0.004 && ry >= by - 0.004 && ry <= by1 + 0.004;
+          }
+          const ix = Math.min(rx1, bx1) - Math.max(rx, bx);
+          const iy = Math.min(ry1, by1) - Math.max(ry, by);
+          const cy = by + bh * 0.5;
+          const vertMatch = (cy >= ry && cy <= ry1) || (iy > 0 && iy >= bh * 0.3);
+          return ix > 0.003 && vertMatch;
+        })
+        .sort((a, b) => a.rect[1] - b.rect[1]);
+
+      if (hits.length > 0) {
+        pushUndo();
+        const snapped: PdfStudioAnnotation[] = hits.map((blk, i) => {
+          const [bx, by, bw, bh] = blk.rect;
+          const sx0 = isClickSnap ? bx : Math.max(bx, rx);
+          const sx1 = isClickSnap ? bx + bw : Math.min(bx + bw, rx1);
+          const sy0 = Math.max(0, by - 0.001);
+          const sh = Math.min(1 - sy0, bh + 0.002);
+          return {
+            ...finalAnn,
+            id: i === 0 ? finalAnn.id : `ann-${Date.now()}-${nextSeq++}`,
+            rect: [sx0, sy0, Math.max(0.006, sx1 - sx0), sh],
+          };
+        });
+        annotations = [...annotations, ...snapped];
+        selectedItem = { kind: 'annotation', id: snapped[snapped.length - 1].id };
+        syncDirtyState();
+        return;
+      }
+    }
+
     if (finalAnn.kind === 'ink') {
       if (!finalAnn.points || finalAnn.points.length < 2) return;
     } else if (finalAnn.kind === 'line') {
@@ -1083,8 +1202,15 @@
       syncDirtyState();
       return;
     }
-    if (!annotations.some((a) => a.id === item.id)) return;
+    const target = annotations.find((a) => a.id === item.id);
+    if (!target) return;
     pushUndo();
+    if (target.existingAnnotIndex != null) {
+      removedExistingAnnots = [
+        ...removedExistingAnnots,
+        { origPageIndex: target.origPageIndex, annotIndex: target.existingAnnotIndex },
+      ];
+    }
     annotations = annotations.filter((a) => a.id !== item.id);
     if (selectedItem?.id === item.id) selectedItem = null;
     syncDirtyState();
@@ -1099,6 +1225,8 @@
     const cloned: PdfStudioAnnotation = {
       ...orig,
       id,
+      existingAnnotIndex: null,
+      modified: true,
       rect: orig.rect
         ? ([
             Math.min(0.95, orig.rect[0] + 0.025),
@@ -1189,6 +1317,7 @@
   function compileEditPlan(): {
     pageOps: PdfPageOp[];
     compiledAnnotations: PdfAnnotation[];
+    removeAnnotIndices: PdfAnnotRemoval[];
     compiledReplacements: PdfTextReplacement[];
     compiledOcrLayers: PdfSearchableOcrLine[];
   } {
@@ -1226,9 +1355,23 @@
     }
 
     const compiledAnnotations: PdfAnnotation[] = [];
+    const removeAnnotIndices: PdfAnnotRemoval[] = [];
+    for (const rem of removedExistingAnnots) {
+      const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === rem.origPageIndex);
+      if (finalIdx >= 0) {
+        removeAnnotIndices.push({ pageIndex: finalIdx, annotIndex: rem.annotIndex });
+      }
+    }
     for (const ann of annotations) {
       const finalIdx = pageSlots.findIndex((s) => s.origPageIndex === ann.origPageIndex);
       if (finalIdx < 0) continue;
+      // Zero-destruction round-trip: leave untouched loaded PDF annotations byte-for-byte intact.
+      if (ann.existingAnnotIndex != null && !ann.modified) {
+        continue;
+      }
+      if (ann.existingAnnotIndex != null && ann.modified) {
+        removeAnnotIndices.push({ pageIndex: finalIdx, annotIndex: ann.existingAnnotIndex });
+      }
       let stamp = ann.stampPngBase64 ?? null;
       if (ann.kind === 'freeText' && ann.text) {
         // pack-pdf v0.5.1 renders FreeText as crisp vector TrueType outlines inside /AP Form XObjects.
@@ -1325,7 +1468,13 @@
       }
     }
 
-    return { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers };
+    return {
+      pageOps,
+      compiledAnnotations,
+      removeAnnotIndices,
+      compiledReplacements,
+      compiledOcrLayers,
+    };
   }
 
   function resetAfterSave(nextPageCount: number) {
@@ -1333,6 +1482,9 @@
     pageSlots = initialSlotsForCount(baselinePageCount);
     mergedFiles = [];
     annotations = [];
+    removedExistingAnnots = [];
+    loadedAnnotPages.clear();
+    hideNativeAnnotsPages = {};
     textEdits = [];
     inspectedPages = {};
     inspectingPages.clear();
@@ -1360,8 +1512,13 @@
 
   async function performReplaceOriginal(forceOverwrite = false): Promise<boolean> {
     const docId = mountedDocId || tab.meta.id;
-    const { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers } =
-      compileEditPlan();
+    const {
+      pageOps,
+      compiledAnnotations,
+      removeAnnotIndices,
+      compiledReplacements,
+      compiledOcrLayers,
+    } = compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
     try {
@@ -1372,6 +1529,7 @@
         forceOverwrite,
         compiledReplacements,
         compiledOcrLayers,
+        removeAnnotIndices,
       );
       if (!isTabActivelyEditing(docId)) return false;
 
@@ -1428,8 +1586,13 @@
     if (!chosen || typeof chosen !== 'string') return false;
     if (!isTabActivelyEditing(docId)) return false;
 
-    const { pageOps, compiledAnnotations, compiledReplacements, compiledOcrLayers } =
-      compileEditPlan();
+    const {
+      pageOps,
+      compiledAnnotations,
+      removeAnnotIndices,
+      compiledReplacements,
+      compiledOcrLayers,
+    } = compileEditPlan();
     saveDecisionBusy = true;
     patchTabEdit(docId, { saving: true });
     try {
@@ -1441,6 +1604,7 @@
         rebindTab,
         compiledReplacements,
         compiledOcrLayers,
+        removeAnnotIndices,
       );
       if (!isTabActivelyEditing(docId)) return false;
 
@@ -1531,6 +1695,7 @@
       textEdits,
       pageBlocks: pageBlocksMap,
       pageScannedHints: pageScannedMap,
+      hideNativeAnnotsPages,
       selectedItem,
       activeInlineEditId,
       pendingTextInput,

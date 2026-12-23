@@ -66,7 +66,8 @@ pub fn handle_protocol_request(
 }
 
 fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
-    let Some((doc_id, page_index, width_px, generation, rotation_deg)) = parse_frame_route(uri)
+    let Some((doc_id, page_index, width_px, generation, rotation_deg, hide_annots)) =
+        parse_frame_route(uri)
     else {
         return error_response(StatusCode::BAD_REQUEST, "invalid frame URI");
     };
@@ -89,10 +90,14 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
     }
 
     let effective_gen = generation.max(state.pdf_actor.current_generation());
-    match state
-        .pdf_actor
-        .render_page(doc_id, page_index, width_px, rotation_deg, effective_gen)
-    {
+    match state.pdf_actor.render_page_with_options(
+        doc_id,
+        page_index,
+        width_px,
+        rotation_deg,
+        effective_gen,
+        !hide_annots,
+    ) {
         Ok(frame) => ok_binary_response(&frame.mime, frame.data.to_vec()),
         Err(doc_core::DocError::RenderCancelled) => {
             error_response(StatusCode::CONFLICT, "render superseded")
@@ -101,7 +106,7 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
     }
 }
 
-fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64, u16)> {
+fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64, u16, bool)> {
     let raw_segments: Vec<&str> = uri
         .path()
         .split('/')
@@ -125,6 +130,7 @@ fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64,
     let width_px = segments[2].parse::<u32>().ok()?;
     let mut generation = 0u64;
     let mut rotation_deg = 0u16;
+    let mut hide_annots = false;
 
     if let Some(q) = uri.query() {
         for pair in q.split('&') {
@@ -136,11 +142,13 @@ fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64,
                 && let Ok(parsed) = val.parse::<u16>()
             {
                 rotation_deg = parsed;
+            } else if let Some(val) = pair.strip_prefix("hideAnnots=") {
+                hide_annots = val == "1" || val.eq_ignore_ascii_case("true");
             }
         }
     }
 
-    Some((doc_id, page_index, width_px, generation, rotation_deg))
+    Some((doc_id, page_index, width_px, generation, rotation_deg, hide_annots))
 }
 
 fn guess_image_mime(path: &std::path::Path) -> &'static str {
@@ -188,20 +196,20 @@ mod tests {
             "http://pinpane.localhost/frame/doc-1/4/1200?gen=9&rot=90".parse()?;
         assert_eq!(
             parse_frame_route(&win_uri),
-            Some(("doc-1".to_owned(), 4, 1200, 9, 90))
+            Some(("doc-1".to_owned(), 4, 1200, 9, 90, false))
         );
 
         let unix_uri: tauri::http::Uri =
-            "pinpane://localhost/frame/doc-2/0/800?gen=3&rot=180".parse()?;
+            "pinpane://localhost/frame/doc-2/0/800?gen=3&rot=180&hideAnnots=1".parse()?;
         assert_eq!(
             parse_frame_route(&unix_uri),
-            Some(("doc-2".to_owned(), 0, 800, 3, 180))
+            Some(("doc-2".to_owned(), 0, 800, 3, 180, true))
         );
 
         let direct_uri: tauri::http::Uri = "pinpane://frame/doc-3/2/960".parse()?;
         assert_eq!(
             parse_frame_route(&direct_uri),
-            Some(("doc-3".to_owned(), 2, 960, 0, 0))
+            Some(("doc-3".to_owned(), 2, 960, 0, 0, false))
         );
         Ok(())
     }

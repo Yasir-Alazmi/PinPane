@@ -10,6 +10,8 @@ import type {
   OverlayState,
   PackStatusInfo,
   PdfAnnotation,
+  PdfAnnotRemoval,
+  PdfPageAnnotationInspection,
   PdfPageOp,
   PdfPageTextInspection,
   PdfSearchableOcrLine,
@@ -46,10 +48,12 @@ export function buildFrameUrl(
   widthPx: number,
   generation: number,
   rotationDeg = 0,
+  hideAnnots = false,
 ): string {
   const rot = ((rotationDeg % 360) + 360) % 360;
   const clampedWidth = Math.max(120, Math.min(3840, Math.round(widthPx)));
-  const path = `frame/${encodeURIComponent(docId)}/${pageIndex}/${clampedWidth}?gen=${generation}&rot=${rot}`;
+  const extra = hideAnnots ? '&hideAnnots=1' : '';
+  const path = `frame/${encodeURIComponent(docId)}/${pageIndex}/${clampedWidth}?gen=${generation}&rot=${rot}${extra}`;
   return isWindowsWebView() ? `http://pinpane.localhost/${path}` : `pinpane://localhost/${path}`;
 }
 
@@ -321,6 +325,16 @@ export async function inspectPdfPageText(
   });
 }
 
+export async function inspectPdfPageAnnotations(
+  docId: string,
+  pageIndex: number,
+): Promise<PdfPageAnnotationInspection> {
+  return invoke<PdfPageAnnotationInspection>('inspect_pdf_page_annotations', {
+    docId,
+    pageIndex,
+  });
+}
+
 export async function getOcrCapabilities(): Promise<OcrCapabilities> {
   return invoke<OcrCapabilities>('get_ocr_capabilities');
 }
@@ -344,11 +358,13 @@ export async function savePdfEdits(
   forceOverwrite = false,
   textReplacements: PdfTextReplacement[] = [],
   ocrTextLayers: PdfSearchableOcrLine[] = [],
+  removeAnnotIndices: PdfAnnotRemoval[] = [],
 ): Promise<SavePdfResult> {
   return invoke<SavePdfResult>('save_pdf_edits', {
     docId,
     pageOps,
     annotations,
+    removeAnnotIndices,
     textReplacements,
     ocrTextLayers,
     forceOverwrite,
@@ -363,12 +379,14 @@ export async function savePdfEditsAs(
   rebindTab = true,
   textReplacements: PdfTextReplacement[] = [],
   ocrTextLayers: PdfSearchableOcrLine[] = [],
+  removeAnnotIndices: PdfAnnotRemoval[] = [],
 ): Promise<SaveAsPdfResult> {
   return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
     docId,
     targetPath,
     pageOps,
     annotations,
+    removeAnnotIndices,
     textReplacements,
     ocrTextLayers,
     rebindTab,

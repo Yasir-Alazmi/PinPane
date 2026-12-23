@@ -56,7 +56,58 @@ pub struct TargetStripRegion {
     pub font_size_pt: Option<f64>,
 }
 
-fn region_matches_origin(region: &TargetStripRegion, px: f64, py: f64) -> bool {
+fn estimate_text_op_width_pt(op: &Operation, cur_fs: f64, trm: Mat) -> f64 {
+    let mut glyph_count = 0usize;
+    let mut kern_units = 0.0f64;
+    let count_str = |bytes: &[u8]| -> usize {
+        if bytes.is_empty() {
+            return 0;
+        }
+        // Heuristic: 2-byte CID/Identity-H hex strings typically contain NULs or high bytes in even pairs.
+        let looks_cid16 = bytes.len() >= 2
+            && bytes.len().is_multiple_of(2)
+            && bytes.iter().step_by(2).any(|&b| b == 0 || b > 0x7E);
+        if looks_cid16 {
+            bytes.len() / 2
+        } else {
+            bytes.len()
+        }
+    };
+    match op.operator.as_str() {
+        "Tj" | "'" => {
+            if let Some(Object::String(bytes, _)) = op.operands.first() {
+                glyph_count = count_str(bytes);
+            }
+        }
+        "\"" => {
+            if let Some(Object::String(bytes, _)) = op.operands.get(2) {
+                glyph_count = count_str(bytes);
+            }
+        }
+        "TJ" => {
+            if let Some(Object::Array(items)) = op.operands.first() {
+                for item in items {
+                    match item {
+                        Object::String(bytes, _) => glyph_count += count_str(bytes),
+                        _ => {
+                            if let Some(adj) = obj_num(item) {
+                                kern_units -= adj;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let scale_x = trm.0[0].hypot(trm.0[1]).max(0.1);
+    let eff_fs = cur_fs.clamp(4.0, 96.0) * scale_x;
+    let base_w = (glyph_count as f64) * eff_fs * 0.48;
+    let kern_w = (kern_units / 1000.0) * eff_fs;
+    (base_w + kern_w).max(eff_fs * 0.35)
+}
+
+fn region_matches_op(region: &TargetStripRegion, px: f64, py: f64, est_w: f64) -> bool {
     let r = region.pdf_rect;
     if let Some(by) = region.baseline_y_pt {
         let fs = region.font_size_pt.unwrap_or(12.0).clamp(5.0, 96.0);
@@ -65,7 +116,9 @@ fn region_matches_origin(region: &TargetStripRegion, px: f64, py: f64) -> bool {
         let right_edge = if rw > 6.0 { r[2] - 1.5 } else { r[2] - 0.2 };
         (py - by).abs() <= y_tol && px >= r[0] - 2.5 && px <= right_edge
     } else {
-        px >= r[0] - 4.0 && px <= r[2] + 4.0 && py >= r[1] - 6.0 && py <= r[3] + 6.0
+        // Redaction fallback: match if the text operator's horizontal span overlaps the redaction box.
+        let op_end = (px + est_w).max(px + 2.0);
+        py >= r[1] - 4.5 && py <= r[3] + 4.5 && px <= r[2] + 2.0 && op_end >= r[0] - 2.0
     }
 }
 
@@ -85,6 +138,7 @@ fn strip_ops_stream(
     let mut tm = Mat::ID;
     let mut tlm = Mat::ID;
     let mut leading = 0.0f64;
+    let mut cur_fs = 12.0f64;
     let mut in_text = false;
     let mut removed_here = 0usize;
 
@@ -126,6 +180,12 @@ fn strip_ops_stream(
             "TL" if !op.operands.is_empty() => {
                 if let Some(v) = obj_num(&op.operands[0]) {
                     leading = v;
+                }
+                new_ops.push(op);
+            }
+            "Tf" if op.operands.len() >= 2 => {
+                if let Some(v) = obj_num(&op.operands[1]) {
+                    cur_fs = v.abs().clamp(4.0, 96.0);
                 }
                 new_ops.push(op);
             }
@@ -178,9 +238,10 @@ fn strip_ops_stream(
                 }
                 let trm = tm.mul(ctm);
                 let (px, py) = trm.apply(0.0, 0.0);
+                let est_w = estimate_text_op_width_pt(&op, cur_fs, trm);
                 let mut matched = false;
                 for (ri, region) in regions.iter().enumerate() {
-                    if region_matches_origin(region, px, py) {
+                    if region_matches_op(region, px, py, est_w) {
                         hits[ri] = hits[ri].saturating_add(1);
                         matched = true;
                     }
@@ -892,6 +953,8 @@ pub struct VectorTextSpec<'a> {
     pub strikethrough: bool,
     pub color_rgb: [f32; 3],
     pub fill_rgb: Option<[f32; 3]>,
+    pub border_rgb: Option<[f32; 3]>,
+    pub border_width_pt: f64,
     pub opacity: f32,
     pub align: &'a str,
     pub direction: &'a str,
@@ -918,6 +981,7 @@ pub struct VectorRenderOutput {
     pub font_res_name: String,
     pub gs_id: Option<(String, ObjectId)>,
     pub ops: String,
+    pub content_height_pt: f64,
 }
 
 /// Renders `spec` into 100% vector PDF operators + a subsetted Type0 `CIDFontType2` object.
@@ -957,14 +1021,34 @@ pub fn build_vector_text_ops(
     };
 
     let page_w = (spec.page_box[2] - spec.page_box[0]).max(72.0);
-    let max_wrap_w = if let Some((ox, rx, _)) = spec.exact_anchor {
-        if base_rtl || spec.align == "right" {
-            (rx - (spec.page_box[0] + 18.0)).max(rx - ox).max(48.0)
+    let box_pad = if spec.exact_anchor.is_none() {
+        if spec.fill_rgb.is_some() || spec.border_rgb.is_some() {
+            3.5
         } else {
-            ((spec.page_box[2] - 18.0) - ox).max(rx - ox).max(48.0)
+            1.5
         }
     } else {
-        (spec.target_rect[2] - spec.target_rect[0]).clamp(36.0, page_w - 24.0)
+        0.0
+    };
+    let max_wrap_w = if let Some((ox, rx, _)) = spec.exact_anchor {
+        let orig_w = (rx - ox).max(24.0);
+        let page_inner_w = (page_w - 36.0).max(72.0);
+        if orig_w < page_inner_w * 0.52 {
+            // Multi-column or narrow table cell: wrap strictly inside column boundary (+ small slack).
+            let col_cap = orig_w + fs * 1.25;
+            if base_rtl || spec.align == "right" {
+                col_cap.min(rx - (spec.page_box[0] + 18.0)).max(orig_w)
+            } else {
+                col_cap.min((spec.page_box[2] - 18.0) - ox).max(orig_w)
+            }
+        } else if base_rtl || spec.align == "right" {
+            (rx - (spec.page_box[0] + 18.0)).max(orig_w).max(48.0)
+        } else {
+            ((spec.page_box[2] - 18.0) - ox).max(orig_w).max(48.0)
+        }
+    } else {
+        (spec.target_rect[2] - spec.target_rect[0] - box_pad * 2.0)
+            .clamp(24.0, (page_w - 24.0).max(24.0))
     };
 
     let lines = wrap_and_shape_lines(&rb, upem, fs, trimmed, max_wrap_w, base_rtl);
@@ -995,26 +1079,64 @@ pub fn build_vector_text_ops(
     }
 
     let ascent_pt = (f64::from(ttf.ascender()) / f64::from(upem)) * fs;
-    let descent_pt = (f64::from(ttf.descender()) / f64::from(upem)) * fs; // negative
+    let needed_h = (lines.len() as f64) * line_step + box_pad * 2.0 + (fs * 0.25);
+    let orig_box_h = (spec.target_rect[3] - spec.target_rect[1]).max(fs);
+    let content_height_pt = if spec.exact_anchor.is_none() {
+        orig_box_h.max(needed_h)
+    } else {
+        needed_h
+    };
 
     let mut ops = format!("q {gs_prefix}");
 
-    // Optional background fill rectangle
-    if let Some(bg) = spec.fill_rgb {
+    // Optional background fill and/or border rectangle
+    if spec.fill_rgb.is_some() || spec.border_rgb.is_some() {
         let r = spec.target_rect;
         let rw = (r[2] - r[0]).max(4.0);
-        let rh = (r[3] - r[1]).max(fs);
-        ops.push_str(&format!(
-            "{:.4} {:.4} {:.4} rg {:.2} {:.2} {rw:.2} {rh:.2} re f ",
-            bg[0], bg[1], bg[2], r[0], r[1]
-        ));
+        let rh = if spec.exact_anchor.is_none() {
+            content_height_pt
+        } else {
+            orig_box_h
+        };
+        let rect_y0 = r[3] - rh;
+        let bw = spec.border_width_pt.clamp(0.5, 8.0);
+        let inset = if spec.border_rgb.is_some() {
+            (bw * 0.5).min(rw * 0.25).min(rh * 0.25)
+        } else {
+            0.0
+        };
+        let rx0 = r[0] + inset;
+        let ry0 = rect_y0 + inset;
+        let irw = (rw - 2.0 * inset).max(1.0);
+        let irh = (rh - 2.0 * inset).max(1.0);
+        match (spec.fill_rgb, spec.border_rgb) {
+            (Some(bg), Some(bd)) => {
+                ops.push_str(&format!(
+                    "{:.4} {:.4} {:.4} rg {:.4} {:.4} {:.4} RG {bw:.2} w {rx0:.2} {ry0:.2} {irw:.2} {irh:.2} re B ",
+                    bg[0], bg[1], bg[2], bd[0], bd[1], bd[2]
+                ));
+            }
+            (Some(bg), None) => {
+                ops.push_str(&format!(
+                    "{:.4} {:.4} {:.4} rg {rx0:.2} {ry0:.2} {irw:.2} {irh:.2} re f ",
+                    bg[0], bg[1], bg[2]
+                ));
+            }
+            (None, Some(bd)) => {
+                ops.push_str(&format!(
+                    "{:.4} {:.4} {:.4} RG {bw:.2} w {rx0:.2} {ry0:.2} {irw:.2} {irh:.2} re S ",
+                    bd[0], bd[1], bd[2]
+                ));
+            }
+            (None, None) => {}
+        }
     }
 
     let rgb = spec.color_rgb;
     let first_baseline_y = if let Some((_, _, by)) = spec.exact_anchor {
         by
     } else {
-        (spec.target_rect[3] - ascent_pt.max(fs * 0.8)).max(spec.target_rect[1] - descent_pt)
+        spec.target_rect[3] - box_pad - ascent_pt.max(fs * 0.8)
     };
 
     for (li, line) in lines.iter().enumerate() {
@@ -1030,11 +1152,13 @@ pub fn build_vector_text_ops(
             }
         } else {
             let r = spec.target_rect;
-            let rw = (r[2] - r[0]).max(4.0);
+            let inner_l = r[0] + box_pad;
+            let inner_r = (r[2] - box_pad).max(inner_l + 4.0);
+            let inner_w = inner_r - inner_l;
             match spec.align {
-                "right" => (r[2] - line.width_pt).max(r[0]),
-                "center" => r[0] + (rw - line.width_pt) * 0.5,
-                _ => r[0],
+                "right" => (inner_r - line.width_pt).max(inner_l),
+                "center" => inner_l + (inner_w - line.width_pt) * 0.5,
+                _ => inner_l,
             }
         };
 
@@ -1119,6 +1243,7 @@ pub fn build_vector_text_ops(
         font_res_name,
         gs_id,
         ops,
+        content_height_pt,
     })
 }
 

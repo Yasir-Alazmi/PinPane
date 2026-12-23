@@ -63,6 +63,90 @@ pub struct PdfPageTextInspection {
     pub blocks: Vec<PdfTextBlock>,
 }
 
+/// Normalized top-left point (`0.0..=1.0`) matching `pack-sdk::PdfPoint`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExistingPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Existing PDF annotation loaded from a page's `/Annots` array for Read-Mode Sticky Note popovers
+/// and Edit-Mode round-trip editing / deletion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExistingAnnotation {
+    pub id: String,
+    pub page_index: usize,
+    pub orig_page_index: usize,
+    pub existing_annot_index: usize,
+    pub kind: String,
+    pub color: String,
+    pub opacity: f64,
+    pub stroke_width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[f64; 4]>,
+    #[serde(default)]
+    pub points: Vec<PdfExistingPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_end: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageAnnotationInspection {
+    pub page_index: usize,
+    /// True when every annotation on the page is represented in `annotations` (no Form Widgets or
+    /// external Stamps), so Edit Mode may safely hide PDFium's native `/Annots` layer while editing.
+    pub all_supported: bool,
+    pub annotations: Vec<PdfExistingAnnotation>,
+}
+
+/// Character-level redaction strip or surviving unredacted sub-span planned via PDFium.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfRedactionEdit {
+    pub id: String,
+    pub page_index: usize,
+    pub orig_rect: [f64; 4],
+    pub new_rect: [f64; 4],
+    pub new_text: String,
+    pub font_size_pt: f64,
+    pub orig_pdf_rect: [f64; 4],
+    pub baseline_y_pt: f64,
+    pub origin_x_pt: f64,
+    pub right_x_pt: f64,
+    pub orig_font_name: String,
+    pub font_family: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub color: String,
+    pub is_rtl: bool,
+}
+
 /// Raw RGBA rendered PDF page buffer used for zero-PNG-overhead OCR.
 #[derive(Debug, Clone)]
 pub struct RenderedRgbaFrame {
@@ -328,6 +412,7 @@ struct FrameCacheKey {
     page_index: usize,
     target_width_px: u32,
     rotation_deg: u16,
+    include_annotations: bool,
 }
 
 enum ActorJob {
@@ -347,6 +432,7 @@ enum ActorJob {
         target_width_px: u32,
         rotation_deg: u16,
         generation: u64,
+        include_annotations: bool,
         reply: mpsc::Sender<DocResult<RenderedFrame>>,
     },
     ExtractPageText {
@@ -363,6 +449,16 @@ enum ActorJob {
         doc_id: String,
         page_index: usize,
         reply: mpsc::Sender<DocResult<PdfPageTextInspection>>,
+    },
+    InspectPageAnnotations {
+        doc_id: String,
+        page_index: usize,
+        reply: mpsc::Sender<DocResult<PdfPageAnnotationInspection>>,
+    },
+    PlanRedactionSurvivors {
+        doc_id: String,
+        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
+        reply: mpsc::Sender<DocResult<Vec<PdfRedactionEdit>>>,
     },
     RenderPageRgba {
         doc_id: String,
@@ -463,6 +559,25 @@ impl PdfActorHandle {
         rotation_deg: u16,
         generation: u64,
     ) -> DocResult<RenderedFrame> {
+        self.render_page_with_options(
+            doc_id,
+            page_index,
+            target_width_px,
+            rotation_deg,
+            generation,
+            true,
+        )
+    }
+
+    pub fn render_page_with_options(
+        &self,
+        doc_id: String,
+        page_index: usize,
+        target_width_px: u32,
+        rotation_deg: u16,
+        generation: u64,
+        include_annotations: bool,
+    ) -> DocResult<RenderedFrame> {
         if generation < self.current_generation() {
             return Err(DocError::RenderCancelled);
         }
@@ -475,6 +590,7 @@ impl PdfActorHandle {
                 target_width_px: target_width_px.clamp(120, 3840),
                 rotation_deg: normalize_rotation(rotation_deg),
                 generation,
+                include_annotations,
                 reply: reply_tx,
             })
             .map_err(|_| DocError::EngineFailure {
@@ -542,6 +658,48 @@ impl PdfActorHandle {
 
         reply_rx.recv().map_err(|_| DocError::EngineFailure {
             detail: "PDFium actor dropped text-block inspection reply".to_owned(),
+        })?
+    }
+
+    pub fn inspect_page_annotations(
+        &self,
+        doc_id: String,
+        page_index: usize,
+    ) -> DocResult<PdfPageAnnotationInspection> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::InspectPageAnnotations {
+                doc_id,
+                page_index,
+                reply: reply_tx,
+            })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped annotation inspection reply".to_owned(),
+        })?
+    }
+
+    pub fn plan_redaction_survivors(
+        &self,
+        doc_id: String,
+        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
+    ) -> DocResult<Vec<PdfRedactionEdit>> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::PlanRedactionSurvivors {
+                doc_id,
+                redact_rects_by_page,
+                reply: reply_tx,
+            })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped redaction planner reply".to_owned(),
         })?
     }
 
@@ -665,6 +823,7 @@ fn run_actor_loop(
                 target_width_px,
                 rotation_deg,
                 generation,
+                include_annotations,
                 reply,
             } => {
                 if generation < latest_generation.load(Ordering::SeqCst) {
@@ -684,6 +843,7 @@ fn run_actor_loop(
                     page_index,
                     target_width_px,
                     rotation_deg,
+                    include_annotations,
                 };
                 if let Some(cached) = frame_cache.get(&key) {
                     let _ = reply.send(Ok(cached));
@@ -697,6 +857,7 @@ fn run_actor_loop(
                         page_index,
                         target_width_px,
                         rotation_deg,
+                        include_annotations,
                     )?;
                     let _ = frame_cache.insert(key, frame.clone());
                     // Keep adjacent pages hot during continuous scrolling (`viewport ± 8`).
@@ -742,6 +903,30 @@ fn run_actor_loop(
                     None => Err(DocError::NotFound { id: doc_id }),
                     Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
                         inspect_pdf_page_text_blocks(pdfium, &cached_doc, page_index)
+                    }),
+                };
+                let _ = reply.send(res);
+            }
+            ActorJob::InspectPageAnnotations {
+                doc_id,
+                page_index,
+                reply,
+            } => {
+                let res = match docs.get(&doc_id).cloned() {
+                    None => Err(DocError::NotFound { id: doc_id }),
+                    Some(cached_doc) => inspect_pdf_page_annotations(&cached_doc, page_index),
+                };
+                let _ = reply.send(res);
+            }
+            ActorJob::PlanRedactionSurvivors {
+                doc_id,
+                redact_rects_by_page,
+                reply,
+            } => {
+                let res = match docs.get(&doc_id).cloned() {
+                    None => Err(DocError::NotFound { id: doc_id }),
+                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
+                        plan_pdf_redaction_survivors(pdfium, &cached_doc, &redact_rects_by_page)
                     }),
                 };
                 let _ = reply.send(res);
@@ -848,6 +1033,7 @@ fn render_pdf_page_png(
     page_index: usize,
     target_width_px: u32,
     rotation_deg: u16,
+    include_annotations: bool,
 ) -> DocResult<RenderedFrame> {
     let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed loading PDF: {err}"),
@@ -867,7 +1053,8 @@ fn render_pdf_page_png(
     let width_i32 = i32::try_from(target_width_px).unwrap_or(1600);
     let config = PdfRenderConfig::new()
         .rotate(to_pdfium_rotation(rotation_deg), true)
-        .set_target_width(width_i32);
+        .set_target_width(width_i32)
+        .render_annotations(include_annotations);
     let bitmap = page
         .render_with_config(&config)
         .map_err(|err| DocError::EngineFailure {
@@ -942,11 +1129,22 @@ fn search_all_pdf_pages(
     let count = pages.len();
     let mut matches = Vec::new();
     for idx in 0..count {
-        if let Ok(page) = pages.get(idx)
-            && let Ok(text_page) = page.text()
-            && text_page.all().to_lowercase().contains(&needle)
-        {
-            matches.push(usize::try_from(idx).unwrap_or(0));
+        if let Ok(page) = pages.get(idx) {
+            let page_text_hit = page
+                .text()
+                .ok()
+                .is_some_and(|tp| tp.all().to_lowercase().contains(&needle));
+            let annot_hit = if page_text_hit {
+                true
+            } else {
+                page.annotations().iter().any(|ann| {
+                    ann.contents()
+                        .is_some_and(|c| c.to_lowercase().contains(&needle))
+                })
+            };
+            if annot_hit {
+                matches.push(usize::try_from(idx).unwrap_or(0));
+            }
         }
     }
     Ok(matches)
@@ -1799,6 +1997,637 @@ fn strip_pdf_text_objects(
     Ok(total_removed)
 }
 
+fn char_overlaps_any_redact(ch_norm: [f64; 4], redacts: &[[f64; 4]]) -> bool {
+    let cx0 = ch_norm[0];
+    let cy0 = ch_norm[1];
+    let cx1 = cx0 + ch_norm[2];
+    let cy1 = cy0 + ch_norm[3];
+    let mid_x = (cx0 + cx1) * 0.5;
+    let mid_y = (cy0 + cy1) * 0.5;
+    for r in redacts {
+        let rx0 = r[0];
+        let ry0 = r[1];
+        let rx1 = r[0] + r[2];
+        let ry1 = r[1] + r[3];
+        if mid_x >= rx0 && mid_x <= rx1 && mid_y >= ry0 && mid_y <= ry1 {
+            return true;
+        }
+        let ix = (cx1.min(rx1) - cx0.max(rx0)).max(0.0);
+        let iy = (cy1.min(ry1) - cy0.max(ry0)).max(0.0);
+        let area = (ch_norm[2] * ch_norm[3]).max(1e-7);
+        if (ix * iy) / area >= 0.20 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Character-level permanent redaction planner: strips any baseline span overlapped by a redaction
+/// box and re-emits ONLY the surviving unredacted characters as crisp vector text sub-spans so
+/// zero redacted characters survive behind the black box and surrounding text stays intact.
+fn plan_pdf_redaction_survivors(
+    pdfium: &Pdfium,
+    cached: &CachedPdfDoc,
+    redact_rects_by_page: &HashMap<usize, Vec<[f64; 4]>>,
+) -> DocResult<Vec<PdfRedactionEdit>> {
+    if redact_rects_by_page.is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
+        detail: format!("failed loading PDF for redaction planning: {err}"),
+    })?;
+
+    let mut edits: Vec<PdfRedactionEdit> = Vec::new();
+    let mut seq = 0usize;
+
+    for (&page_index, redacts) in redact_rects_by_page {
+        if redacts.is_empty() {
+            continue;
+        }
+        let Ok(index_i32) = i32::try_from(page_index) else {
+            continue;
+        };
+        let Ok(page) = doc.pages().get(index_i32) else {
+            continue;
+        };
+        let Ok(page_text) = page.text() else {
+            continue;
+        };
+        let crop_box = page_crop_box(&page);
+        let rot_deg = page_inherent_rot_deg(&page);
+
+        let mut all_chars: Vec<CharInfo> = Vec::new();
+        for (obj_idx, obj) in page.objects().iter().enumerate() {
+            let Some(text_obj) = obj.as_text_object() else {
+                continue;
+            };
+            if !text_obj.is_visible() {
+                continue;
+            }
+            let obj_font = text_obj.font();
+            let obj_font_family_raw = obj_font.family();
+            let obj_fill = obj
+                .fill_color()
+                .map(|c| format_hex_rgb(c.red(), c.green(), c.blue()))
+                .unwrap_or_else(|_| "#111827".to_owned());
+            let Ok(obj_chars) = page_text.chars_for_object(text_obj) else {
+                continue;
+            };
+            for ch in obj_chars.iter() {
+                let Some(c) = ch.unicode_char() else {
+                    continue;
+                };
+                if c.is_whitespace() || c.is_control() {
+                    continue;
+                }
+                let angle = f64::from(ch.angle_degrees().unwrap_or(0.0));
+                if angle.abs() > 25.0 {
+                    continue;
+                }
+                let (ox, oy) = ch.origin().unwrap_or((PdfPoints::ZERO, PdfPoints::ZERO));
+                let b = ch
+                    .loose_bounds()
+                    .or_else(|_| ch.tight_bounds())
+                    .unwrap_or(PdfRect::zero());
+                let fs = f64::from(ch.scaled_font_size().value).clamp(5.0, 96.0);
+                let color = ch
+                    .fill_color()
+                    .map(|col| format_hex_rgb(col.red(), col.green(), col.blue()))
+                    .unwrap_or_else(|_| obj_fill.clone());
+                let font_name = ch.font_name();
+                let nl = font_name.to_ascii_lowercase();
+                let weight_bold = matches!(
+                    ch.font_weight(),
+                    Some(
+                        PdfFontWeight::Weight600
+                            | PdfFontWeight::Weight700Bold
+                            | PdfFontWeight::Weight800
+                            | PdfFontWeight::Weight900
+                    )
+                ) || matches!(ch.font_weight(), Some(PdfFontWeight::Custom(w)) if w >= 600);
+                let bold = weight_bold
+                    || ch.font_is_bold_reenforced()
+                    || nl.contains("bold")
+                    || nl.contains("medi")
+                    || nl.contains("semi")
+                    || nl.contains("demi")
+                    || nl.contains("black")
+                    || nl.contains("heavy")
+                    || nl.contains("bx");
+                let italic = ch.font_is_italic()
+                    || nl.contains("ital")
+                    || nl.contains("obli")
+                    || nl.contains("slant")
+                    || nl.contains("cmti");
+                let mapped_family = smart_font_family(
+                    &font_name,
+                    &obj_font_family_raw,
+                    ch.font_is_serif(),
+                    ch.font_is_fixed_pitch(),
+                    is_rtl_char(c),
+                );
+                all_chars.push(CharInfo {
+                    ch: c,
+                    object_index: obj_idx,
+                    ox: f64::from(ox.value),
+                    oy: f64::from(oy.value),
+                    left: f64::from(b.left().value),
+                    bottom: f64::from(b.bottom().value),
+                    right: f64::from(b.right().value),
+                    top: f64::from(b.top().value),
+                    fs,
+                    color,
+                    font_name,
+                    font_family_raw: obj_font_family_raw.clone(),
+                    mapped_family,
+                    bold,
+                    italic,
+                });
+            }
+        }
+
+        // Group into baseline rows & homogeneous spans (identical to inspect_pdf_page_text_blocks).
+        all_chars.sort_by(|a, b| b.oy.total_cmp(&a.oy).then_with(|| a.left.total_cmp(&b.left)));
+        let mut rows: Vec<Vec<CharInfo>> = Vec::new();
+        for c in all_chars {
+            let tol = (c.fs * 0.22).clamp(1.5, 4.0);
+            if let Some(row) = rows.iter_mut().find(|r| (r[0].oy - c.oy).abs() <= tol) {
+                row.push(c);
+            } else {
+                rows.push(vec![c]);
+            }
+        }
+
+        let mut spans: Vec<Vec<CharInfo>> = Vec::new();
+        for mut row in rows {
+            row.sort_by(|a, b| a.left.total_cmp(&b.left));
+            let mut cur: Vec<CharInfo> = Vec::new();
+            for c in row {
+                if let Some(last) = cur.last() {
+                    let gap = c.left - last.right;
+                    let max_gap = (last.fs.max(c.fs) * 1.15).max(10.0);
+                    let same_obj = last.object_index == c.object_index;
+                    let same_style = last.color == c.color
+                        && last.bold == c.bold
+                        && last.italic == c.italic
+                        && (last.fs - c.fs).abs() <= last.fs.max(c.fs) * 0.14
+                        && last.mapped_family == c.mapped_family;
+                    if (gap <= max_gap && same_style) || (same_obj && gap <= max_gap * 1.5) {
+                        cur.push(c);
+                    } else {
+                        if !cur.is_empty() {
+                            spans.push(cur);
+                        }
+                        cur = vec![c];
+                    }
+                } else {
+                    cur.push(c);
+                }
+            }
+            if !cur.is_empty() {
+                spans.push(cur);
+            }
+        }
+
+        for sp in spans {
+            let flags: Vec<bool> = sp
+                .iter()
+                .map(|c| {
+                    let cn = pdf_rect_to_display_norm(
+                        c.left, c.bottom, c.right, c.top, crop_box, rot_deg,
+                    );
+                    char_overlaps_any_redact(cn, redacts)
+                })
+                .collect();
+            if !flags.iter().any(|&hit| hit) {
+                continue;
+            }
+
+            let mut pl = f64::INFINITY;
+            let mut pb = f64::INFINITY;
+            let mut pr = f64::NEG_INFINITY;
+            let mut pt = f64::NEG_INFINITY;
+            let mut oy_list: Vec<f64> = Vec::with_capacity(sp.len());
+            let mut fs_sum = 0.0;
+            for c in &sp {
+                pl = pl.min(c.left);
+                pb = pb.min(c.bottom);
+                pr = pr.max(c.right);
+                pt = pt.max(c.top);
+                oy_list.push(c.oy);
+                fs_sum += c.fs;
+            }
+            oy_list.sort_by(|a, b| a.total_cmp(b));
+            let baseline_y_pt = oy_list[oy_list.len() / 2];
+            let avg_fs = (fs_sum / (sp.len().max(1) as f64)).clamp(5.0, 96.0);
+            let span_norm = pdf_rect_to_display_norm(pl, pb, pr, pt, crop_box, rot_deg);
+            let first = &sp[0];
+            let orig_font_name = strip_subset_prefix(&first.font_name).to_owned();
+
+            // 1. Emit strip-only entry removing the full overlapped span cleanly.
+            seq += 1;
+            edits.push(PdfRedactionEdit {
+                id: format!("redact-strip-p{page_index}-{seq}"),
+                page_index,
+                orig_rect: span_norm,
+                new_rect: span_norm,
+                new_text: String::new(),
+                font_size_pt: avg_fs,
+                orig_pdf_rect: [pl, pb, pr, pt],
+                baseline_y_pt,
+                origin_x_pt: pl,
+                right_x_pt: pr,
+                orig_font_name: orig_font_name.clone(),
+                font_family: first.mapped_family.clone(),
+                bold: first.bold,
+                italic: first.italic,
+                color: first.color.clone(),
+                is_rtl: false,
+            });
+
+            // 2. Partition remaining unredacted characters into surviving vector sub-spans.
+            let mut idx = 0usize;
+            while idx < sp.len() {
+                if flags[idx] {
+                    idx += 1;
+                    continue;
+                }
+                let start = idx;
+                while idx < sp.len() && !flags[idx] {
+                    idx += 1;
+                }
+                let sub = &sp[start..idx];
+                let sub_text = reconstruct_logical_line(sub);
+                if sub_text.trim().is_empty() {
+                    continue;
+                }
+                let mut spl = f64::INFINITY;
+                let mut spb = f64::INFINITY;
+                let mut spr = f64::NEG_INFINITY;
+                let mut spt = f64::NEG_INFINITY;
+                for c in sub {
+                    spl = spl.min(c.left);
+                    spb = spb.min(c.bottom);
+                    spr = spr.max(c.right);
+                    spt = spt.max(c.top);
+                }
+                let sub_norm = pdf_rect_to_display_norm(spl, spb, spr, spt, crop_box, rot_deg);
+                let is_rtl = text_has_rtl(&sub_text);
+                let font_family = smart_font_family(
+                    &sub[0].font_name,
+                    &sub[0].font_family_raw,
+                    false,
+                    false,
+                    is_rtl,
+                );
+                seq += 1;
+                edits.push(PdfRedactionEdit {
+                    id: format!("redact-survivor-p{page_index}-{seq}"),
+                    page_index,
+                    orig_rect: sub_norm,
+                    new_rect: sub_norm,
+                    new_text: sub_text,
+                    font_size_pt: avg_fs,
+                    orig_pdf_rect: [spl, spb, spr, spt],
+                    baseline_y_pt,
+                    origin_x_pt: spl,
+                    right_x_pt: spr,
+                    orig_font_name: orig_font_name.clone(),
+                    font_family,
+                    bold: sub[0].bold,
+                    italic: sub[0].italic,
+                    color: sub[0].color.clone(),
+                    is_rtl,
+                });
+            }
+        }
+    }
+
+    Ok(edits)
+}
+
+fn pdf_point_to_display_norm(px: f64, py: f64, crop_box: [f64; 4], rot_deg: u16) -> (f64, f64) {
+    let [bx0, by0, bx1, by1] = crop_box;
+    let bw = (bx1 - bx0).max(1.0);
+    let bh = (by1 - by0).max(1.0);
+    let ux = ((px - bx0) / bw).clamp(0.0, 1.0);
+    let uy = ((by1 - py) / bh).clamp(0.0, 1.0);
+    match rot_deg % 360 {
+        90 => (1.0 - uy, ux),
+        180 => (1.0 - ux, 1.0 - uy),
+        270 => (uy, 1.0 - ux),
+        _ => (ux, uy),
+    }
+}
+
+fn lopdf_num(obj: &lopdf::Object) -> Option<f64> {
+    match obj {
+        lopdf::Object::Real(v) => Some(f64::from(*v)),
+        lopdf::Object::Integer(v) => Some(*v as f64),
+        _ => None,
+    }
+}
+
+fn lopdf_color_hex(obj: &lopdf::Object) -> Option<String> {
+    let arr = obj.as_array().ok()?;
+    match arr.len() {
+        3 => {
+            let r = (lopdf_num(&arr[0])?.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g = (lopdf_num(&arr[1])?.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b = (lopdf_num(&arr[2])?.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Some(format_hex_rgb(r, g, b))
+        }
+        1 => {
+            let g = (lopdf_num(&arr[0])?.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Some(format_hex_rgb(g, g, g))
+        }
+        _ => None,
+    }
+}
+
+fn decode_pdf_string_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8(bytes.to_vec())
+        .unwrap_or_else(|_| bytes.iter().map(|&b| char::from(b)).collect())
+}
+
+fn lopdf_find_inherited_attr(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+    key: &[u8],
+) -> Option<lopdf::Object> {
+    let mut cur = page_id;
+    for _ in 0..16 {
+        let dict = doc.get_dictionary(cur).ok()?;
+        if let Ok(val) = dict.get(key) {
+            return Some(val.clone());
+        }
+        let parent_ref = dict.get(b"Parent").ok()?.as_reference().ok()?;
+        cur = parent_ref;
+    }
+    None
+}
+
+fn inspect_pdf_page_annotations(
+    cached: &CachedPdfDoc,
+    page_index: usize,
+) -> DocResult<PdfPageAnnotationInspection> {
+    let doc = lopdf::Document::load(&cached.path).map_err(|err| DocError::CorruptedDocument {
+        detail: format!("failed loading PDF annotations via lopdf: {err}"),
+    })?;
+    let pages: std::collections::BTreeMap<u32, lopdf::ObjectId> = doc.get_pages();
+    let page_ids: Vec<lopdf::ObjectId> = pages.into_values().collect();
+    let Some(&page_id) = page_ids.get(page_index) else {
+        return Ok(PdfPageAnnotationInspection {
+            page_index,
+            all_supported: true,
+            annotations: Vec::new(),
+        });
+    };
+
+    let page_box = lopdf_find_inherited_attr(&doc, page_id, b"CropBox")
+        .or_else(|| lopdf_find_inherited_attr(&doc, page_id, b"MediaBox"))
+        .and_then(|o| o.as_array().ok().cloned())
+        .filter(|a| a.len() == 4)
+        .and_then(|a| {
+            Some([
+                lopdf_num(&a[0])?,
+                lopdf_num(&a[1])?,
+                lopdf_num(&a[2])?,
+                lopdf_num(&a[3])?,
+            ])
+        })
+        .unwrap_or([0.0, 0.0, 595.0, 842.0]);
+    let rot_deg = lopdf_find_inherited_attr(&doc, page_id, b"Rotate")
+        .and_then(|o| o.as_i64().ok())
+        .map_or(0u16, |v| u16::try_from(v.rem_euclid(360)).unwrap_or(0));
+
+    let Ok(page_dict) = doc.get_dictionary(page_id) else {
+        return Ok(PdfPageAnnotationInspection {
+            page_index,
+            all_supported: true,
+            annotations: Vec::new(),
+        });
+    };
+    let annots_arr: Vec<lopdf::Object> = match page_dict.get(b"Annots").ok() {
+        Some(lopdf::Object::Array(arr)) => arr.clone(),
+        Some(lopdf::Object::Reference(r)) => doc
+            .get_object(*r)
+            .ok()
+            .and_then(|o| o.as_array().ok().cloned())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    let mut out: Vec<PdfExistingAnnotation> = Vec::new();
+    let mut all_supported = true;
+
+    for (annot_idx, item) in annots_arr.iter().enumerate() {
+        let dict = match item {
+            lopdf::Object::Reference(r) => match doc.get_dictionary(*r) {
+                Ok(d) => d,
+                Err(_) => continue,
+            },
+            lopdf::Object::Dictionary(d) => d,
+            _ => continue,
+        };
+        let subtype = dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .map(|n| String::from_utf8_lossy(n).into_owned())
+            .unwrap_or_default();
+
+        let kind = match subtype.as_str() {
+            "Highlight" => "highlight",
+            "Underline" => "underline",
+            "StrikeOut" => "strikeOut",
+            "Square" => "rect",
+            "Circle" => "ellipse",
+            "Line" => "line",
+            "Ink" => "ink",
+            "FreeText" => "freeText",
+            "Text" => "note",
+            _ => {
+                // Keep PDFium rendering for Form Widgets, Links, external Stamps, etc.
+                all_supported = false;
+                continue;
+            }
+        };
+
+        let pdf_rect = dict
+            .get(b"Rect")
+            .ok()
+            .and_then(|o| o.as_array().ok())
+            .filter(|a| a.len() == 4)
+            .and_then(|a| {
+                Some([
+                    lopdf_num(&a[0])?,
+                    lopdf_num(&a[1])?,
+                    lopdf_num(&a[2])?,
+                    lopdf_num(&a[3])?,
+                ])
+            });
+        let norm_rect = pdf_rect.map(|r| {
+            pdf_rect_to_display_norm(r[0], r[1], r[2], r[3], page_box, rot_deg)
+        });
+
+        let color = dict
+            .get(b"C")
+            .ok()
+            .and_then(lopdf_color_hex)
+            .unwrap_or_else(|| {
+                if kind == "highlight" || kind == "note" {
+                    "#f59e0b".to_owned()
+                } else {
+                    "#111827".to_owned()
+                }
+            });
+        let fill_color = dict.get(b"IC").ok().and_then(lopdf_color_hex);
+        let opacity = dict
+            .get(b"CA")
+            .ok()
+            .and_then(lopdf_num)
+            .unwrap_or(if kind == "highlight" { 0.35 } else { 1.0 })
+            .clamp(0.05, 1.0);
+        let stroke_width = dict
+            .get(b"BS")
+            .ok()
+            .and_then(|o| match o {
+                lopdf::Object::Dictionary(d) => Some(d),
+                lopdf::Object::Reference(r) => doc.get_dictionary(*r).ok(),
+                _ => None,
+            })
+            .and_then(|bs| bs.get(b"W").ok().and_then(lopdf_num))
+            .unwrap_or(2.0)
+            .clamp(0.5, 16.0);
+
+        let id = dict
+            .get(b"NM")
+            .ok()
+            .and_then(|o| match o {
+                lopdf::Object::String(b, _) => Some(decode_pdf_string_bytes(b)),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("existing-p{page_index}-a{annot_idx}"));
+
+        let text = dict.get(b"Contents").ok().and_then(|o| match o {
+            lopdf::Object::String(b, _) => Some(decode_pdf_string_bytes(b)),
+            _ => None,
+        });
+
+        let mut points: Vec<PdfExistingPoint> = Vec::new();
+        let mut arrow_end: Option<bool> = None;
+        if kind == "line" {
+            if let Some(arr) = dict.get(b"L").ok().and_then(|o| o.as_array().ok())
+                && arr.len() >= 4
+                && let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                    lopdf_num(&arr[0]),
+                    lopdf_num(&arr[1]),
+                    lopdf_num(&arr[2]),
+                    lopdf_num(&arr[3]),
+                )
+            {
+                let p0 = pdf_point_to_display_norm(x0, y0, page_box, rot_deg);
+                let p1 = pdf_point_to_display_norm(x1, y1, page_box, rot_deg);
+                points.push(PdfExistingPoint { x: p0.0, y: p0.1 });
+                points.push(PdfExistingPoint { x: p1.0, y: p1.1 });
+            }
+            if let Some(le) = dict.get(b"LE").ok().and_then(|o| o.as_array().ok())
+                && le.len() >= 2
+                && let Ok(name) = le[1].as_name()
+            {
+                arrow_end = Some(name != b"None");
+            }
+        } else if kind == "ink"
+            && let Some(ink_list) = dict.get(b"InkList").ok().and_then(|o| o.as_array().ok())
+            && let Some(first_stroke) = ink_list.first().and_then(|o| o.as_array().ok())
+        {
+            for pair in first_stroke.as_chunks::<2>().0 {
+                if let (Some(px), Some(py)) = (lopdf_num(&pair[0]), lopdf_num(&pair[1])) {
+                    let dp = pdf_point_to_display_norm(px, py, page_box, rot_deg);
+                    points.push(PdfExistingPoint { x: dp.0, y: dp.1 });
+                }
+            }
+        }
+
+        // Parse optional lossless PinPaneMeta JSON if saved by PinPane v0.5.2+.
+        let meta_obj: Option<serde_json::Map<String, serde_json::Value>> = dict
+            .get(b"PinPaneMeta")
+            .ok()
+            .and_then(|o| match o {
+                lopdf::Object::String(b, _) => serde_json::from_slice::<serde_json::Value>(b).ok(),
+                _ => None,
+            })
+            .and_then(|v| v.as_object().cloned());
+
+        let meta_str = |k: &str| -> Option<String> {
+            meta_obj
+                .as_ref()
+                .and_then(|m| m.get(k))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        };
+        let meta_f64 = |k: &str| -> Option<f64> {
+            meta_obj
+                .as_ref()
+                .and_then(|m| m.get(k))
+                .and_then(serde_json::Value::as_f64)
+        };
+        let meta_bool = |k: &str| -> Option<bool> {
+            meta_obj
+                .as_ref()
+                .and_then(|m| m.get(k))
+                .and_then(serde_json::Value::as_bool)
+        };
+
+        out.push(PdfExistingAnnotation {
+            id,
+            page_index,
+            orig_page_index: page_index,
+            existing_annot_index: annot_idx,
+            kind: kind.to_owned(),
+            color,
+            opacity,
+            stroke_width,
+            rect: if kind == "line" || kind == "ink" {
+                None
+            } else {
+                norm_rect
+            },
+            points,
+            text,
+            font_size: meta_f64("fontSize").or(if kind == "freeText" { Some(14.0) } else { None }),
+            fill_color: meta_str("fillColor").or(fill_color),
+            border_color: meta_str("borderColor"),
+            font_family: meta_str("fontFamily"),
+            bold: meta_bool("bold"),
+            italic: meta_bool("italic"),
+            underline: meta_bool("underline"),
+            strikethrough: meta_bool("strikethrough"),
+            align: meta_str("align"),
+            direction: meta_str("direction"),
+            line_height: meta_f64("lineHeight"),
+            arrow_end: meta_bool("arrowEnd").or(arrow_end),
+        });
+    }
+
+    Ok(PdfPageAnnotationInspection {
+        page_index,
+        all_supported,
+        annotations: out,
+    })
+}
+
 /// Surgical PDF page deletion (M5) backed by `lopdf` and crash-safe `AtomicFileWriter`.
 pub fn delete_pages_atomic(path: &Path, one_based_pages: &[u32], create_backup: bool) -> DocResult<()> {
     let mut doc = lopdf::Document::load(path).map_err(|err| DocError::CorruptedDocument {
@@ -2139,6 +2968,168 @@ mod tests {
         assert_eq!(hits, vec![0]);
 
         actor.close_document("uni-doc".to_owned());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn v052_annot_search_inspect_and_redaction_survivors() -> Result<(), Box<dyn std::error::Error>> {
+        use lopdf::{Dictionary, Document, Object, Stream, StringFormat, dictionary};
+
+        let Some(actor) = shared_test_actor()? else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "pinpane-engine-pdf-v052-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let pdf_path = dir.join("v052_test.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 72 700 Td (Alpha SECRET Omega) Tj ET\n".to_vec(),
+        ));
+
+        let hl_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![72.into(), 695.into(), 200.into(), 715.into()],
+            "C" => vec![Object::Real(1.0), Object::Real(0.88), Object::Real(0.28)],
+            "CA" => Object::Real(0.42),
+        });
+        let ft_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "Rect" => vec![72.into(), 580.into(), 280.into(), 640.into()],
+            "Contents" => Object::String(b"UniqueFreeTextNeedle42".to_vec(), StringFormat::Literal),
+            "PinPaneMeta" => Object::String(
+                br##"{"fontFamily":"sans","fontSize":13,"borderColor":"#f59e0b","fillColor":"#fef3c7"}"##.to_vec(),
+                StringFormat::Literal,
+            ),
+        });
+        let mut utf16_note = vec![0xFEu8, 0xFFu8];
+        for u in "ملاحظة لاصقة PinNote99".encode_utf16() {
+            utf16_note.extend_from_slice(&u.to_be_bytes());
+        }
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![300.into(), 580.into(), 320.into(), 600.into()],
+            "Contents" => Object::String(utf16_note, StringFormat::Literal),
+        });
+        let ink_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Ink",
+            "Rect" => vec![72.into(), 480.into(), 200.into(), 520.into()],
+            "InkList" => vec![Object::Array(vec![
+                Object::Real(80.0),
+                Object::Real(490.0),
+                Object::Real(140.0),
+                Object::Real(510.0),
+                Object::Real(190.0),
+                Object::Real(495.0),
+            ])],
+        });
+
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            "Contents" => content_id,
+            "Annots" => vec![
+                Object::Reference(hl_id),
+                Object::Reference(ft_id),
+                Object::Reference(note_id),
+                Object::Reference(ink_id),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => 1,
+                "Kids" => vec![Object::Reference(page_id)],
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        doc.save(&pdf_path)?;
+
+        let _ = actor.open_document("v052-doc".to_owned(), pdf_path)?;
+
+        // 1. Ctrl+F searches /Annots /Contents (both ASCII FreeText & UTF-16BE Arabic/English Note)
+        assert_eq!(
+            actor.search_document_pages("v052-doc".to_owned(), "uniquefreetextneedle42".to_owned())?,
+            vec![0]
+        );
+        assert_eq!(
+            actor.search_document_pages("v052-doc".to_owned(), "ملاحظة لاصقة".to_owned())?,
+            vec![0]
+        );
+
+        // 2. inspect_page_annotations round-trips Highlight, FreeText (+ /PinPaneMeta), Note, Ink
+        let inspected = actor.inspect_page_annotations("v052-doc".to_owned(), 0)?;
+        assert!(inspected.all_supported);
+        assert_eq!(inspected.annotations.len(), 4);
+        assert_eq!(inspected.annotations[0].kind, "highlight");
+        assert_eq!(inspected.annotations[1].kind, "freeText");
+        assert_eq!(
+            inspected.annotations[1].border_color.as_deref(),
+            Some("#f59e0b")
+        );
+        assert_eq!(
+            inspected.annotations[1].text.as_deref(),
+            Some("UniqueFreeTextNeedle42")
+        );
+        assert_eq!(inspected.annotations[2].kind, "note");
+        assert_eq!(
+            inspected.annotations[2].text.as_deref(),
+            Some("ملاحظة لاصقة PinNote99")
+        );
+        assert_eq!(inspected.annotations[3].kind, "ink");
+        assert_eq!(inspected.annotations[3].points.len(), 3);
+
+        // 3. plan_redaction_survivors strips middle "SECRET" while keeping "Alpha" and "Omega"
+        let blocks = actor.inspect_page_text_blocks("v052-doc".to_owned(), 0)?;
+        let blk = blocks.blocks.first().ok_or("expected text block")?;
+        let mid_rect = [
+            blk.rect[0] + blk.rect[2] * 0.30,
+            blk.rect[1] - 0.004,
+            blk.rect[2] * 0.36,
+            blk.rect[3] + 0.008,
+        ];
+        let mut redact_map = HashMap::new();
+        redact_map.insert(0usize, vec![mid_rect]);
+        let edits = actor.plan_redaction_survivors("v052-doc".to_owned(), redact_map)?;
+        assert!(
+            edits.iter().any(|e| e.id.starts_with("redact-strip-") && e.new_text.is_empty()),
+            "Expected strip-only edit for overlapped span: {edits:?}"
+        );
+        let survivors: String = edits
+            .iter()
+            .filter(|e| e.id.starts_with("redact-survivor-"))
+            .map(|e| e.new_text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            survivors.contains("Alpha") && survivors.contains("Omega"),
+            "Expected surviving unredacted words Alpha & Omega, got: {survivors:?}"
+        );
+        assert!(
+            !survivors.contains("SECRET"),
+            "Redacted word SECRET must NOT appear in survivors: {survivors:?}"
+        );
+
+        actor.close_document("v052-doc".to_owned());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

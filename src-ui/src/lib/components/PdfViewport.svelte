@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack, type Component } from 'svelte';
-  import { buildFrameUrl } from '../ipc';
+  import { buildFrameUrl, inspectPdfPageAnnotations } from '../ipc';
   import type { UiStrings } from '../i18n';
   import type {
     PdfActiveTextEdit,
@@ -17,6 +17,7 @@
     EditSessionMeta,
     OpenTab,
     PaperCareMode,
+    PdfAnnotation,
     PdfViewMode,
     PdfZoomMode,
   } from '../types';
@@ -194,19 +195,28 @@
     return 'none';
   }
 
-  function arrowPolygonPoints(x0: number, y0: number, x1: number, y1: number, strokeW: number): string {
+  function arrowGeometry(x0: number, y0: number, x1: number, y1: number, strokeW: number): {
+    shaftX1: number;
+    shaftY1: number;
+    headPoints: string;
+  } {
     const dx = x1 - x0;
     const dy = y1 - y0;
     const len = Math.hypot(dx, dy) || 1;
     const ux = dx / len;
     const uy = dy / len;
-    const headLen = Math.max(14, Math.min(34, strokeW * 5));
+    const headLen = Math.max(8, Math.min(22, strokeW * 3.8));
     const headW = headLen * 0.45;
     const bx = x1 - ux * headLen;
     const by = y1 - uy * headLen;
     const px = -uy * headW;
     const py = ux * headW;
-    return `${x1.toFixed(1)},${y1.toFixed(1)} ${(bx + px).toFixed(1)},${(by + py).toFixed(1)} ${(bx - px).toFixed(1)},${(by - py).toFixed(1)}`;
+    const shorten = len > headLen * 0.8 ? headLen * 0.72 : 0;
+    return {
+      shaftX1: x1 - ux * shorten,
+      shaftY1: y1 - uy * shorten,
+      headPoints: `${x1.toFixed(2)},${y1.toFixed(2)} ${(bx + px).toFixed(2)},${(by + py).toFixed(2)} ${(bx - px).toFixed(2)},${(by - py).toFixed(2)}`,
+    };
   }
 
   function autofocusNode(node: HTMLElement) {
@@ -224,10 +234,67 @@
     { id: 'e', style: 'right: -4px; top: calc(50% - 4px);', cursor: 'ew-resize' },
   ];
 
-  function inkPointsToAttr(points: Array<{ x: number; y: number }> | undefined): string {
+  function inkPointsToSmoothPath(
+    points: Array<{ x: number; y: number }> | undefined,
+    pageW: number,
+    pageH: number,
+  ): string {
     if (!points || points.length === 0) return '';
-    return points.map((p) => `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`).join(' ');
+    const p0x = points[0].x * pageW;
+    const p0y = points[0].y * pageH;
+    if (points.length === 1) {
+      return `M ${p0x.toFixed(2)} ${p0y.toFixed(2)} L ${(p0x + 0.5).toFixed(2)} ${p0y.toFixed(2)}`;
+    }
+    if (points.length === 2) {
+      return `M ${p0x.toFixed(2)} ${p0y.toFixed(2)} L ${(points[1].x * pageW).toFixed(2)} ${(points[1].y * pageH).toFixed(2)}`;
+    }
+    let d = `M ${p0x.toFixed(2)} ${p0y.toFixed(2)}`;
+    for (let i = 1; i < points.length - 1; i++) {
+      const cx = points[i].x * pageW;
+      const cy = points[i].y * pageH;
+      const nx = points[i + 1].x * pageW;
+      const ny = points[i + 1].y * pageH;
+      const mx = (cx + nx) * 0.5;
+      const my = (cy + ny) * 0.5;
+      d += ` Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`;
+    }
+    const last = points[points.length - 1];
+    d += ` L ${(last.x * pageW).toFixed(2)} ${(last.y * pageH).toFixed(2)}`;
+    return d;
   }
+
+  // Read-Mode Sticky Note Reader Popover state (zero Edit-Mode JS loaded)
+  let readModeNotes = $state<Record<string, PdfAnnotation[]>>({});
+  let openReadNote = $state<{ key: string; note: PdfAnnotation } | null>(null);
+  let fetchingReadNotes = new Set<string>();
+
+  function readNoteCacheKey(pageIdx: number): string {
+    return `${tab.meta.id}:${tab.generation}:${pageIdx}`;
+  }
+
+  async function ensureReadNotesForPage(pageIdx: number) {
+    if (!isPdfFormat || isEditingPdf) return;
+    const key = readNoteCacheKey(pageIdx);
+    if (readModeNotes[key] || fetchingReadNotes.has(key)) return;
+    fetchingReadNotes.add(key);
+    try {
+      const res = await inspectPdfPageAnnotations(tab.meta.id, pageIdx);
+      const notes = res.annotations.filter((a) => a.kind === 'note' && a.rect && (a.text ?? '').trim().length > 0);
+      readModeNotes = { ...readModeNotes, [key]: notes };
+    } catch {
+      // ignore transient inspection error
+    } finally {
+      fetchingReadNotes.delete(key);
+    }
+  }
+
+  $effect(() => {
+    if (!isPdfFormat || isEditingPdf) {
+      openReadNote = null;
+      return;
+    }
+    void ensureReadNotesForPage(tab.currentPage);
+  });
 
   $effect(() => {
     const tabId = tab.meta.id;
@@ -1090,6 +1157,8 @@
         (b) => !editedBlockIds.has(b.id),
       )}
       {@const ptToPx = displayW / Math.max(1, dims.widthPt)}
+      {@const pw = Math.max(1, dims.widthPt)}
+      {@const ph = Math.max(1, dims.heightPt)}
       {@const interactiveDraw =
         studioBridge.activeTool !== 'select' && studioBridge.activeTool !== 'editText'}
       {@const pendingText =
@@ -1160,9 +1229,13 @@
           {@const scaledFontPx = Math.max(8, te.style.fontSizePt * ptToPx)}
           {@const lineCount = Math.max(1, te.text.split(/\r?\n/).length)}
           {@const longestLine = Math.max(1, ...te.text.split(/\r?\n/).map((l) => l.length))}
+          {@const isNarrowCol = te.origRect[2] < 0.52}
+          {@const colMaxPct = isNarrowCol
+            ? Math.min(100 - te.rect[0] * 100, te.origRect[2] * 100 + 3)
+            : Math.min(100 - te.rect[0] * 100, 92)}
           {@const autoWidthPct = Math.min(
-            100 - te.rect[0] * 100,
-            Math.max(te.rect[2] * 100, Math.min(92, (longestLine * scaledFontPx * 0.62) / Math.max(1, displayW) * 100 + 2)),
+            colMaxPct,
+            Math.max(te.rect[2] * 100, (longestLine * scaledFontPx * 0.62) / Math.max(1, displayW) * 100 + 2),
           )}
           <!-- Opaque paper cover hiding original text only when actively editing or modified -->
           {#if inlineEditing || modified}
@@ -1250,10 +1323,9 @@
           {/if}
         {/each}
 
-        <!-- Layer 3: SVG Vector Annotations (Highlight, Underline, StrikeOut, Rect, Ellipse, Line/Arrow, Ink, Redact) -->
+        <!-- Layer 3: SVG Vector Annotations (Exact PDF-point viewBox: 1:1 aspect & stroke parity) -->
         <svg
-          viewBox="0 0 1000 1000"
-          preserveAspectRatio="none"
+          viewBox={`0 0 ${pw} ${ph}`}
           class="w-full h-full block overflow-visible pointer-events-none"
         >
           {#each anns as ann (ann.id)}
@@ -1262,14 +1334,15 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <rect
                 data-pdf-ann-interactive
-                x={ann.rect[0] * 1000}
-                y={ann.rect[1] * 1000}
-                width={ann.rect[2] * 1000}
-                height={ann.rect[3] * 1000}
+                x={ann.rect[0] * pw}
+                y={ann.rect[1] * ph}
+                width={ann.rect[2] * pw}
+                height={ann.rect[3] * ph}
                 fill={ann.color}
                 fill-opacity={ann.opacity}
                 stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                stroke-width={isSelected ? 4 : 0}
+                stroke-width={isSelected ? 1.5 : 0}
+                style="mix-blend-mode: multiply;"
                 class="pointer-events-auto cursor-move"
                 onpointerdown={(e) => {
                   if (e.button !== 0) return;
@@ -1297,23 +1370,23 @@
                 }}
               >
                 <rect
-                  x={ann.rect[0] * 1000}
-                  y={ann.rect[1] * 1000}
-                  width={ann.rect[2] * 1000}
-                  height={Math.max(8, ann.rect[3] * 1000)}
+                  x={ann.rect[0] * pw}
+                  y={ann.rect[1] * ph}
+                  width={ann.rect[2] * pw}
+                  height={Math.max(4, ann.rect[3] * ph)}
                   fill="transparent"
                   stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                  stroke-dasharray="6 3"
-                  stroke-width={isSelected ? 2 : 0}
+                  stroke-dasharray="4 2"
+                  stroke-width={isSelected ? 1 : 0}
                 />
                 <line
-                  x1={ann.rect[0] * 1000}
-                  y1={(ann.rect[1] + ann.rect[3]) * 1000}
-                  x2={(ann.rect[0] + ann.rect[2]) * 1000}
-                  y2={(ann.rect[1] + ann.rect[3]) * 1000}
+                  x1={ann.rect[0] * pw}
+                  y1={(ann.rect[1] + ann.rect[3]) * ph}
+                  x2={(ann.rect[0] + ann.rect[2]) * pw}
+                  y2={(ann.rect[1] + ann.rect[3]) * ph}
                   stroke={ann.color}
                   stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                  stroke-width={Math.max(1, Math.min(6, ann.strokeWidth))}
                 />
               </g>
             {:else if ann.kind === 'strikeOut' && ann.rect}
@@ -1332,39 +1405,39 @@
                 }}
               >
                 <rect
-                  x={ann.rect[0] * 1000}
-                  y={ann.rect[1] * 1000}
-                  width={ann.rect[2] * 1000}
-                  height={Math.max(8, ann.rect[3] * 1000)}
+                  x={ann.rect[0] * pw}
+                  y={ann.rect[1] * ph}
+                  width={ann.rect[2] * pw}
+                  height={Math.max(4, ann.rect[3] * ph)}
                   fill="transparent"
                   stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                  stroke-dasharray="6 3"
-                  stroke-width={isSelected ? 2 : 0}
+                  stroke-dasharray="4 2"
+                  stroke-width={isSelected ? 1 : 0}
                 />
                 <line
-                  x1={ann.rect[0] * 1000}
-                  y1={(ann.rect[1] + ann.rect[3] * 0.5) * 1000}
-                  x2={(ann.rect[0] + ann.rect[2]) * 1000}
-                  y2={(ann.rect[1] + ann.rect[3] * 0.5) * 1000}
+                  x1={ann.rect[0] * pw}
+                  y1={(ann.rect[1] + ann.rect[3] * 0.5) * ph}
+                  x2={(ann.rect[0] + ann.rect[2]) * pw}
+                  y2={(ann.rect[1] + ann.rect[3] * 0.5) * ph}
                   stroke={ann.color}
                   stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                  stroke-width={Math.max(1, Math.min(6, ann.strokeWidth))}
                 />
               </g>
             {:else if ann.kind === 'rect' && ann.rect}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <rect
                 data-pdf-ann-interactive
-                x={ann.rect[0] * 1000}
-                y={ann.rect[1] * 1000}
-                width={ann.rect[2] * 1000}
-                height={ann.rect[3] * 1000}
+                x={ann.rect[0] * pw}
+                y={ann.rect[1] * ph}
+                width={ann.rect[2] * pw}
+                height={ann.rect[3] * ph}
                 fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
                 fill-opacity={ann.opacity}
                 stroke={ann.color}
                 stroke-opacity={ann.opacity}
-                stroke-width={Math.max(2, ann.strokeWidth * 2)}
-                stroke-dasharray={isSelected ? '8 4' : undefined}
+                stroke-width={Math.max(1, ann.strokeWidth)}
+                stroke-dasharray={isSelected ? '5 3' : undefined}
                 class="pointer-events-auto cursor-move"
                 onpointerdown={(e) => {
                   if (e.button !== 0) return;
@@ -1380,16 +1453,16 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <ellipse
                 data-pdf-ann-interactive
-                cx={(ann.rect[0] + ann.rect[2] / 2) * 1000}
-                cy={(ann.rect[1] + ann.rect[3] / 2) * 1000}
-                rx={(ann.rect[2] / 2) * 1000}
-                ry={(ann.rect[3] / 2) * 1000}
+                cx={(ann.rect[0] + ann.rect[2] / 2) * pw}
+                cy={(ann.rect[1] + ann.rect[3] / 2) * ph}
+                rx={(ann.rect[2] / 2) * pw}
+                ry={(ann.rect[3] / 2) * ph}
                 fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
                 fill-opacity={ann.opacity}
                 stroke={ann.color}
                 stroke-opacity={ann.opacity}
-                stroke-width={Math.max(2, ann.strokeWidth * 2)}
-                stroke-dasharray={isSelected ? '8 4' : undefined}
+                stroke-width={Math.max(1, ann.strokeWidth)}
+                stroke-dasharray={isSelected ? '5 3' : undefined}
                 class="pointer-events-auto cursor-move"
                 onpointerdown={(e) => {
                   if (e.button !== 0) return;
@@ -1402,10 +1475,11 @@
                 }}
               />
             {:else if ann.kind === 'line' && ann.points && ann.points.length >= 2}
-              {@const x0 = ann.points[0].x * 1000}
-              {@const y0 = ann.points[0].y * 1000}
-              {@const x1 = ann.points[1].x * 1000}
-              {@const y1 = ann.points[1].y * 1000}
+              {@const x0 = ann.points[0].x * pw}
+              {@const y0 = ann.points[0].y * ph}
+              {@const x1 = ann.points[1].x * pw}
+              {@const y1 = ann.points[1].y * ph}
+              {@const ag = ann.arrowEnd ? arrowGeometry(x0, y0, x1, y1, ann.strokeWidth) : null}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <g
                 data-pdf-ann-interactive
@@ -1423,17 +1497,17 @@
                 <line
                   x1={x0}
                   y1={y0}
-                  x2={x1}
-                  y2={y1}
+                  x2={ag ? ag.shaftX1 : x1}
+                  y2={ag ? ag.shaftY1 : y1}
                   stroke={ann.color}
                   stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(2.5, ann.strokeWidth * 2)}
+                  stroke-width={Math.max(1, ann.strokeWidth)}
                   stroke-linecap="round"
-                  stroke-dasharray={isSelected ? '8 4' : undefined}
+                  stroke-dasharray={isSelected ? '5 3' : undefined}
                 />
-                {#if ann.arrowEnd}
+                {#if ag}
                   <polygon
-                    points={arrowPolygonPoints(x0, y0, x1, y1, ann.strokeWidth)}
+                    points={ag.headPoints}
                     fill={ann.color}
                     fill-opacity={ann.opacity}
                   />
@@ -1441,13 +1515,13 @@
               </g>
             {:else if ann.kind === 'ink' && ann.points && ann.points.length > 1}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <polyline
+              <path
                 data-pdf-ann-interactive
-                points={inkPointsToAttr(ann.points)}
+                d={inkPointsToSmoothPath(ann.points, pw, ph)}
                 fill="none"
                 stroke={ann.color}
                 stroke-opacity={ann.opacity}
-                stroke-width={Math.max(2, ann.strokeWidth * 2)}
+                stroke-width={Math.max(1, ann.strokeWidth)}
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 class="pointer-events-auto cursor-move"
@@ -1465,14 +1539,14 @@
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <rect
                 data-pdf-ann-interactive
-                x={ann.rect[0] * 1000}
-                y={ann.rect[1] * 1000}
-                width={ann.rect[2] * 1000}
-                height={ann.rect[3] * 1000}
+                x={ann.rect[0] * pw}
+                y={ann.rect[1] * ph}
+                width={ann.rect[2] * pw}
+                height={ann.rect[3] * ph}
                 fill={ann.color || '#000000'}
                 stroke={isSelected ? 'var(--pin-accent)' : '#ef4444'}
-                stroke-width={isSelected ? 4 : 1.5}
-                stroke-dasharray={isSelected ? undefined : '6 4'}
+                stroke-width={isSelected ? 1.8 : 1}
+                stroke-dasharray={isSelected ? undefined : '4 3'}
                 class="pointer-events-auto cursor-move"
                 onpointerdown={(e) => {
                   if (e.button !== 0) return;
@@ -1523,7 +1597,11 @@
               }}
               dir={ann.direction ?? 'auto'}
               class="absolute px-1 py-0.5 rounded-[2px] cursor-move whitespace-pre-wrap break-words"
-              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; min-height: ${(ann.rect[3] * 100).toFixed(3)}%; font-family: "${ann.fontFamily || 'IBM Plex Sans Arabic'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledPx.toFixed(1)}px; font-weight: ${ann.bold ? 700 : 400}; font-style: ${ann.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(ann.underline, ann.strikethrough)}; color: ${ann.color}; background-color: ${ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'transparent'}; text-align: ${ann.align ?? 'start'}; line-height: ${ann.lineHeight ?? 1.35}; opacity: ${ann.opacity}; ${
+              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; min-height: ${(ann.rect[3] * 100).toFixed(3)}%; font-family: "${ann.fontFamily || 'IBM Plex Sans Arabic'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledPx.toFixed(1)}px; font-weight: ${ann.bold ? 700 : 400}; font-style: ${ann.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(ann.underline, ann.strikethrough)}; color: ${ann.color}; background-color: ${ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'transparent'}; ${
+                ann.borderColor && ann.borderColor !== 'transparent'
+                  ? `border: ${Math.max(1, ann.strokeWidth)}px solid ${ann.borderColor};`
+                  : ''
+              } text-align: ${ann.align ?? 'start'}; line-height: ${ann.lineHeight ?? 1.35}; opacity: ${ann.opacity}; ${
                 isSelected ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;' : ''
               }`}
             >
@@ -1638,6 +1716,72 @@
           </div>
         {/if}
       </div>
+    {:else if isPdfFormat}
+      <!-- Read-Mode Sticky Note Reader Popover Layer (0 B Edit-Mode JS overhead) -->
+      {@const rKey = readNoteCacheKey(origPageIndex)}
+      {@const rNotes = readModeNotes[rKey] ?? []}
+      {#if rNotes.length > 0}
+        <div class="absolute inset-0 z-10 pointer-events-none">
+          {#each rNotes as note (note.id)}
+            {#if note.rect}
+              {@const isOpen = openReadNote?.key === rKey && openReadNote.note.id === note.id}
+              <button
+                type="button"
+                title={note.text ?? ''}
+                aria-label={note.text ?? 'Sticky Note'}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  openReadNote = isOpen ? null : { key: rKey, note };
+                }}
+                class="absolute pointer-events-auto cursor-pointer rounded-[3px] transition-shadow hover:outline hover:outline-2 hover:outline-[var(--pin-accent)]"
+                style={`left: ${(note.rect[0] * 100).toFixed(3)}%; top: ${(note.rect[1] * 100).toFixed(3)}%; width: ${Math.max(2.5, note.rect[2] * 100).toFixed(3)}%; height: ${Math.max(2.5, note.rect[3] * 100).toFixed(3)}%; background-color: transparent;`}
+              ></button>
+              {#if isOpen}
+                <div
+                  dir="auto"
+                  class="absolute z-30 pointer-events-auto p-2.5 rounded-lg border shadow-lg w-64 max-w-[85%] text-xs flex flex-col gap-2 pin-popover"
+                  style={`left: ${Math.min(62, Math.max(2, note.rect[0] * 100)).toFixed(1)}%; top: ${Math.min(72, Math.max(2, (note.rect[1] + note.rect[3]) * 100 + 1)).toFixed(1)}%;`}
+                >
+                  <div class="flex items-center justify-between gap-2 pb-1 border-b" style="border-color: var(--pin-border-subtle);">
+                    <span class="inline-flex items-center gap-1 font-semibold text-[11px]" style="color: var(--pin-amber);">
+                      <Icon name="stickyNote" size={12} />
+                      <span>{strings.pdfToolNote}</span>
+                    </span>
+                    <div class="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          if (note.text && typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(note.text);
+                          }
+                        }}
+                        class="h-5 px-1.5 rounded text-[10px] pin-btn-ghost"
+                      >
+                        {strings.copyCode}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={strings.close}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openReadNote = null;
+                        }}
+                        class="w-5 h-5 pin-btn-ghost"
+                      >
+                        <Icon name="close" size={11} />
+                      </button>
+                    </div>
+                  </div>
+                  <p class="whitespace-pre-wrap break-words leading-relaxed" style="color: var(--pin-text);">
+                    {note.text}
+                  </p>
+                </div>
+              {/if}
+            {/if}
+          {/each}
+        </div>
+      {/if}
     {/if}
   {/snippet}
 
@@ -1778,6 +1922,7 @@
               fetchW,
               tab.generation,
               (tab.rotationDeg + slot.extraRotDeg) % 360,
+              Boolean(isEditingPdf && studioBridge?.hideNativeAnnotsPages[slot.origPageIndex]),
             )}
             {@const mounted = isPageMounted(idx)}
             {@const isMatch = matchedSet.has(slot.origPageIndex)}
@@ -1871,6 +2016,7 @@
           fetchW,
           tab.generation,
           (tab.rotationDeg + slot.extraRotDeg) % 360,
+          Boolean(isEditingPdf && studioBridge?.hideNativeAnnotsPages[slot.origPageIndex]),
         )}
         {@const isMatch = matchedSet.has(slot.origPageIndex)}
         {@const errMsg = failedUrls[frameUrl]}

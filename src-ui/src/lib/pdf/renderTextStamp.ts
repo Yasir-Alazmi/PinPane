@@ -28,6 +28,8 @@ export interface PdfPageSlot {
 
 export interface PdfStudioAnnotation extends PdfAnnotation {
   origPageIndex: number;
+  existingAnnotIndex?: number | null;
+  modified?: boolean;
 }
 
 export interface PdfTextStyle {
@@ -89,6 +91,7 @@ export interface PdfStudioBridgeState {
   textEdits: PdfActiveTextEdit[];
   pageBlocks: Record<number, PdfTextBlock[]>;
   pageScannedHints: Record<number, boolean>;
+  hideNativeAnnotsPages: Record<number, boolean>;
   selectedItem: PdfSelectedItem | null;
   activeInlineEditId: string | null;
   pendingTextInput: PdfPendingTextInput | null;

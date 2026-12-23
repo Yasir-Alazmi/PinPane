@@ -1,11 +1,12 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use doc_core::{DocumentFormat, DocumentMeta, EditSessionMeta, EditSubFormat, FileFingerprint};
-use engine_pdf::PdfPageTextInspection;
+use engine_pdf::{PdfPageAnnotationInspection, PdfPageTextInspection, PdfRedactionEdit};
 use pack_sdk::{
-    PdfAnnotation, PdfApplyStatus, PdfEditPlan, PdfPageOp, PdfSearchableOcrLine,
-    PdfTextReplacement,
+    PdfAnnotRemoval, PdfAnnotation, PdfAnnotationKind, PdfApplyStatus, PdfEditPlan, PdfPageOp,
+    PdfSearchableOcrLine, PdfTextReplacement,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -92,6 +93,93 @@ pub async fn ocr_pdf_page(
     .map_err(|e| format!("OCR execution task failed: {e}"))?
 }
 
+/// Inspect existing PDF `/Annots` on a single page (used for Read-Mode Sticky Note popovers
+/// and Edit-Mode annotation round-trip editing/deletion).
+#[tauri::command]
+pub async fn inspect_pdf_page_annotations(
+    doc_id: String,
+    page_index: usize,
+    state: State<'_, AppState>,
+) -> Result<PdfPageAnnotationInspection, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("inspect_pdf_page_annotations only supports native PDF documents".to_owned());
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_actor.inspect_page_annotations(doc_id, page_index)
+    })
+    .await
+    .map_err(|e| format!("PDF annotation inspection task failed: {e}"))?
+    .map_err(|e| e.to_string())
+}
+
+fn redaction_edit_to_replacement(ed: PdfRedactionEdit, final_page_index: usize) -> PdfTextReplacement {
+    PdfTextReplacement {
+        id: ed.id,
+        page_index: final_page_index,
+        orig_page_index: ed.page_index,
+        orig_rect: ed.orig_rect,
+        new_rect: ed.new_rect,
+        remove_object_indices: Vec::new(),
+        paint_cover: false,
+        cover_color: "#ffffff".to_owned(),
+        new_text: ed.new_text,
+        rendered_png_base64: None,
+        font_size_pt: Some(ed.font_size_pt),
+        orig_pdf_rect: Some(ed.orig_pdf_rect),
+        baseline_y_pt: Some(ed.baseline_y_pt),
+        origin_x_pt: Some(ed.origin_x_pt),
+        right_x_pt: Some(ed.right_x_pt),
+        orig_font_name: Some(ed.orig_font_name),
+        font_family: Some(ed.font_family),
+        bold: Some(ed.bold),
+        italic: Some(ed.italic),
+        underline: Some(false),
+        strikethrough: Some(false),
+        color: Some(ed.color),
+        fill_color: None,
+        align: Some(if ed.is_rtl { "right" } else { "left" }.to_owned()),
+        direction: Some(if ed.is_rtl { "rtl" } else { "ltr" }.to_owned()),
+        line_height: Some(1.25),
+        opacity: Some(1.0),
+        moved_or_resized: Some(false),
+    }
+}
+
+async fn append_redaction_survivors(
+    doc_id: &str,
+    annotations: &[PdfAnnotation],
+    text_replacements: &mut Vec<PdfTextReplacement>,
+    pdf_actor: engine_pdf::PdfActorHandle,
+) {
+    let mut redacts_by_orig_page: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
+    let mut orig_to_final: HashMap<usize, usize> = HashMap::new();
+    for ann in annotations {
+        if ann.kind == PdfAnnotationKind::Redact
+            && let Some(rect) = ann.rect
+        {
+            let orig_idx = ann.orig_page_index.unwrap_or(ann.page_index);
+            redacts_by_orig_page.entry(orig_idx).or_default().push(rect);
+            orig_to_final.insert(orig_idx, ann.page_index);
+        }
+    }
+    if redacts_by_orig_page.is_empty() {
+        return;
+    }
+    let doc_id_owned = doc_id.to_owned();
+    if let Ok(Ok(planned)) = tauri::async_runtime::spawn_blocking(move || {
+        pdf_actor.plan_redaction_survivors(doc_id_owned, redacts_by_orig_page)
+    })
+    .await
+    {
+        for ed in planned {
+            let final_idx = *orig_to_final.get(&ed.page_index).unwrap_or(&ed.page_index);
+            text_replacements.push(redaction_edit_to_replacement(ed, final_idx));
+        }
+    }
+}
+
 /// Apply PDF page ops, surgical gradient-preserving vector text replacements, OCR searchable
 /// layers & annotations in-place via the isolated `pinpane-pack-pdf` sidecar.
 #[tauri::command]
@@ -100,6 +188,7 @@ pub async fn save_pdf_edits(
     doc_id: String,
     page_ops: Vec<PdfPageOp>,
     annotations: Vec<PdfAnnotation>,
+    remove_annot_indices: Option<Vec<PdfAnnotRemoval>>,
     text_replacements: Option<Vec<PdfTextReplacement>>,
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
     force_overwrite: bool,
@@ -120,12 +209,22 @@ pub async fn save_pdf_edits(
         .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.clone()));
     let settings = state.read_settings().map_err(|e| e.to_string())?;
 
+    let mut compiled_replacements = text_replacements.unwrap_or_default();
+    append_redaction_survivors(
+        &doc_id,
+        &annotations,
+        &mut compiled_replacements,
+        state.pdf_actor.clone(),
+    )
+    .await;
+
     let plan = PdfEditPlan {
         source_path: path.clone(),
         target_path: path.clone(),
         page_ops,
         annotations,
-        text_replacements: text_replacements.unwrap_or_default(),
+        remove_annot_indices: remove_annot_indices.unwrap_or_default(),
+        text_replacements: compiled_replacements,
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         expected_baseline: baseline_opt,
         create_backup: settings.edit_create_backup,
@@ -205,6 +304,7 @@ pub async fn save_pdf_edits_as(
     target_path: String,
     page_ops: Vec<PdfPageOp>,
     annotations: Vec<PdfAnnotation>,
+    remove_annot_indices: Option<Vec<PdfAnnotRemoval>>,
     text_replacements: Option<Vec<PdfTextReplacement>>,
     ocr_text_layers: Option<Vec<PdfSearchableOcrLine>>,
     rebind_tab: bool,
@@ -230,6 +330,15 @@ pub async fn save_pdf_edits_as(
         return Err("Target PDF is already open in another tab".to_owned());
     }
 
+    let mut compiled_replacements = text_replacements.unwrap_or_default();
+    append_redaction_survivors(
+        &doc_id,
+        &annotations,
+        &mut compiled_replacements,
+        state.pdf_actor.clone(),
+    )
+    .await;
+
     let same_target = target_buf == entry.original_path;
     if same_target {
         state.pdf_actor.close_document(doc_id.clone());
@@ -240,7 +349,8 @@ pub async fn save_pdf_edits_as(
         target_path: target_buf.clone(),
         page_ops,
         annotations,
-        text_replacements: text_replacements.unwrap_or_default(),
+        remove_annot_indices: remove_annot_indices.unwrap_or_default(),
+        text_replacements: compiled_replacements,
         ocr_text_layers: ocr_text_layers.unwrap_or_default(),
         expected_baseline: None,
         create_backup: false,
