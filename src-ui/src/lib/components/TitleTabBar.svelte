@@ -19,6 +19,7 @@
     onCloseOtherTabs?: (id: string) => void;
     onCloseTabsToRight?: (id: string) => void;
     onToggleEditMode?: (id: string) => void;
+    canEditTab?: (id: string) => boolean;
     onOpenInSplitView?: (id: string) => void;
     isTabEditing?: (id: string) => boolean;
     isTabDirty?: (id: string) => boolean;
@@ -56,6 +57,7 @@
     onCloseOtherTabs,
     onCloseTabsToRight,
     onToggleEditMode,
+    canEditTab,
     onOpenInSplitView,
     isTabEditing,
     isTabDirty,
@@ -867,6 +869,7 @@
 <!-- Tab Right-Click Context Menu -->
 {#if tabContextMenu}
   {@const ctx = tabContextMenu}
+  {@const showEditItem = Boolean(onToggleEditMode) && (canEditTab?.(ctx.tabId) ?? true)}
   <div
     data-titlebar-popover
     role="menu"
@@ -874,14 +877,14 @@
     class="fixed z-50 w-52 p-1 text-xs flex flex-col gap-0.5 pin-popover"
     style={`top: ${ctx.top}px; left: ${ctx.left}px;`}
   >
-    {#if onToggleEditMode}
+    {#if showEditItem}
       {@const ctxEditing = isTabEditing?.(ctx.tabId) ?? false}
       <button
         type="button"
         role="menuitem"
         onclick={() => {
           closeMenus();
-          onToggleEditMode(ctx.tabId);
+          onToggleEditMode?.(ctx.tabId);
         }}
         class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
         style="color: var(--pin-accent-text);"
@@ -889,21 +892,23 @@
         <Icon name={ctxEditing ? 'lock' : 'edit'} size={12} />
         <span class="truncate">{ctxEditing ? strings.returnToReadMode : strings.switchToEditMode}</span>
       </button>
-      {#if onOpenInSplitView}
-        <button
-          type="button"
-          role="menuitem"
-          onclick={() => {
-            closeMenus();
-            onOpenInSplitView(ctx.tabId);
-          }}
-          class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
-          style="color: var(--pin-text);"
-        >
-          <Icon name="splitPane" size={12} />
-          <span class="truncate">{strings.openInSplitView}</span>
-        </button>
-      {/if}
+    {/if}
+    {#if onOpenInSplitView}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          closeMenus();
+          onOpenInSplitView(ctx.tabId);
+        }}
+        class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
+        style="color: var(--pin-text);"
+      >
+        <Icon name="splitPane" size={12} />
+        <span class="truncate">{strings.openInSplitView}</span>
+      </button>
+    {/if}
+    {#if showEditItem || onOpenInSplitView}
       <div class="my-0.5 h-px" style="background-color: var(--pin-border-subtle);"></div>
     {/if}
     <button

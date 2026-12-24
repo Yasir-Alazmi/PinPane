@@ -55,7 +55,6 @@
     | 'refresh'
     | 'table'
     | 'file'
-    | 'image'
     | 'markdown'
     | 'rtl'
     | 'info'
@@ -71,9 +70,6 @@
     | 'export'
     | 'braces'
     | 'wand'
-    | 'bold'
-    | 'italic'
-    | 'strikethrough'
     | 'heading'
     | 'list'
     | 'listOrdered'
@@ -84,38 +80,9 @@
     | 'packs'
     | 'splitPane'
     | 'swap'
-    | 'highlighter'
-    | 'typeText'
     | 'stickyNote'
-    | 'square'
-    | 'pen'
-    | 'eraser'
-    | 'merge'
-    | 'arrowUp'
-    | 'arrowDown'
-    | 'underline'
-    | 'alignLeft'
-    | 'alignCenter'
-    | 'alignRight'
-    | 'circle'
-    | 'line'
-    | 'arrowUpRight'
-    | 'signature'
-    | 'scanText'
-    | 'redact'
-    | 'duplicate'
-    | 'reset'
-    | 'textCursor'
-    | 'stamp'
-    | 'droplet'
-    | 'hash'
-    | 'filePlus'
-    | 'scissors'
-    | 'shield'
     | 'unlock'
-    | 'diff'
-    | 'imageDown'
-    | 'compress';
+    | 'diff';
 
   interface Props {
     name: IconName;
@@ -298,10 +265,6 @@
   {:else if name === 'file'}
     <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
     <path d="M14 3v5h5" />
-  {:else if name === 'image'}
-    <rect x="3" y="4" width="18" height="16" rx="2" />
-    <circle cx="8.5" cy="9" r="1.5" />
-    <path d="M21 16l-5-5-5 5-3-3-5 5" />
   {:else if name === 'markdown'}
     <rect x="3" y="5" width="18" height="14" rx="2" />
     <path d="M7 15V9l2.5 3L12 9v6M16 15V9M14.5 13l1.5 2 1.5-2" />
@@ -351,17 +314,6 @@
     <path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
   {:else if name === 'wand'}
     <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5" />
-  {:else if name === 'bold'}
-    <path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
-    <path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
-  {:else if name === 'italic'}
-    <line x1="19" y1="4" x2="10" y2="4" />
-    <line x1="14" y1="20" x2="5" y2="20" />
-    <line x1="15" y1="4" x2="9" y2="20" />
-  {:else if name === 'strikethrough'}
-    <path d="M16 4H9a3 3 0 0 0-2.83 4" />
-    <path d="M14 12a4 4 0 0 1 0 8H6" />
-    <line x1="4" y1="12" x2="20" y2="12" />
   {:else if name === 'heading'}
     <path d="M6 12h12" />
     <path d="M6 4v16" />
@@ -403,103 +355,9 @@
     <path d="M3 12h13" />
     <path d="M17 8l4 4-4 4" />
     <path d="M21 12H8" />
-  {:else if name === 'highlighter'}
-    <path d="m9 11-6 6v3h9l3-3" />
-    <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-  {:else if name === 'typeText'}
-    <polyline points="4 7 4 4 20 4 20 7" />
-    <line x1="9" y1="20" x2="15" y2="20" />
-    <line x1="12" y1="4" x2="12" y2="20" />
   {:else if name === 'stickyNote'}
     <path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z" />
     <path d="M15 3v4a2 2 0 0 0 2 2h4" />
-  {:else if name === 'square'}
-    <rect x="4" y="4" width="16" height="16" rx="2" />
-  {:else if name === 'pen'}
-    <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-  {:else if name === 'eraser'}
-    <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-    <path d="M22 21H7" />
-    <path d="m5 11 9 9" />
-  {:else if name === 'merge'}
-    <path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3" />
-    <path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3" />
-    <path d="M12 7v10M9 12h6" />
-  {:else if name === 'arrowUp'}
-    <path d="M12 19V5" />
-    <path d="m5 12 7-7 7 7" />
-  {:else if name === 'arrowDown'}
-    <path d="M12 5v14" />
-    <path d="m19 12-7 7-7-7" />
-  {:else if name === 'underline'}
-    <path d="M6 4v6a6 6 0 0 0 12 0V4" />
-    <line x1="4" y1="20" x2="20" y2="20" />
-  {:else if name === 'alignLeft'}
-    <line x1="3" y1="6" x2="21" y2="6" />
-    <line x1="3" y1="12" x2="15" y2="12" />
-    <line x1="3" y1="18" x2="18" y2="18" />
-  {:else if name === 'alignCenter'}
-    <line x1="3" y1="6" x2="21" y2="6" />
-    <line x1="6" y1="12" x2="18" y2="12" />
-    <line x1="4" y1="18" x2="20" y2="18" />
-  {:else if name === 'alignRight'}
-    <line x1="3" y1="6" x2="21" y2="6" />
-    <line x1="9" y1="12" x2="21" y2="12" />
-    <line x1="6" y1="18" x2="21" y2="18" />
-  {:else if name === 'circle'}
-    <circle cx="12" cy="12" r="8.5" />
-  {:else if name === 'line'}
-    <line x1="4" y1="20" x2="20" y2="4" />
-  {:else if name === 'arrowUpRight'}
-    <line x1="5" y1="19" x2="19" y2="5" />
-    <polyline points="9 5 19 5 19 15" />
-  {:else if name === 'signature'}
-    <path d="M3 17c3.5-6 6-10 7.5-10s1.5 5 0 8c-.8 1.5 1 2 2.5.5 1.2-1.2 2-3.5 3-3.5 1 0 1 2.5 2.5 2.5.8 0 1.7-.7 2.5-1.5" />
-    <line x1="3" y1="21" x2="21" y2="21" />
-  {:else if name === 'scanText'}
-    <path d="M3 7V5a2 2 0 0 1 2-2h2" />
-    <path d="M17 3h2a2 2 0 0 1 2 2v2" />
-    <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
-    <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
-    <path d="M7 9h10M7 12h8M7 15h6" />
-  {:else if name === 'redact'}
-    <rect x="3" y="6" width="18" height="12" rx="2" fill="currentColor" opacity="0.28" />
-    <rect x="3" y="6" width="18" height="12" rx="2" />
-    <line x1="6" y1="12" x2="18" y2="12" />
-  {:else if name === 'duplicate'}
-    <rect x="8" y="8" width="12" height="12" rx="2" />
-    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
-  {:else if name === 'reset'}
-    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-    <path d="M3 3v5h5" />
-  {:else if name === 'textCursor'}
-    <path d="M17 22h-1a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4h1" />
-    <path d="M7 22h1a4 4 0 0 0 4-4v-1" />
-    <path d="M7 2h1a4 4 0 0 1 4 4v1" />
-    <path d="M5 12h14" />
-  {:else if name === 'stamp'}
-    <path d="M5 20h14" />
-    <path d="M4 17h16v-2a3 3 0 0 0-3-3h-2.2a1 1 0 0 1-.95-1.32l.65-2.18a3 3 0 1 0-5 0l.65 2.18A1 1 0 0 1 9.2 12H7a3 3 0 0 0-3 3v2Z" />
-  {:else if name === 'droplet'}
-    <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
-  {:else if name === 'hash'}
-    <line x1="4" y1="9" x2="20" y2="9" />
-    <line x1="4" y1="15" x2="20" y2="15" />
-    <line x1="10" y1="3" x2="8" y2="21" />
-    <line x1="16" y1="3" x2="14" y2="21" />
-  {:else if name === 'filePlus'}
-    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-    <polyline points="14 2 14 8 20 8" />
-    <line x1="12" y1="18" x2="12" y2="12" />
-    <line x1="9" y1="15" x2="15" y2="15" />
-  {:else if name === 'scissors'}
-    <circle cx="6" cy="6" r="3" />
-    <circle cx="6" cy="18" r="3" />
-    <line x1="20" y1="4" x2="8.12" y2="15.88" />
-    <line x1="14.47" y1="14.48" x2="20" y2="20" />
-    <line x1="8.12" y1="8.12" x2="12" y2="12" />
-  {:else if name === 'shield'}
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
   {:else if name === 'unlock'}
     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
     <path d="M7 11V7a5 5 0 0 1 9.9-1" />
@@ -507,14 +365,5 @@
     <path d="M12 3v18" />
     <path d="M5 7h4M5 12h4M5 17h4" />
     <path d="M15 7h4M17 5v4M15 17h4" />
-  {:else if name === 'imageDown'}
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <circle cx="9" cy="9" r="1.5" />
-    <path d="m21 15-4.5-4.5L9 18" />
-  {:else if name === 'compress'}
-    <polyline points="4 14 10 14 10 20" />
-    <polyline points="20 10 14 10 14 4" />
-    <line x1="14" y1="10" x2="21" y2="3" />
-    <line x1="3" y1="21" x2="10" y2="14" />
   {/if}
 </svg>

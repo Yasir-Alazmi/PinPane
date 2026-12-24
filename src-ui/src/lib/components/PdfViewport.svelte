@@ -1,30 +1,18 @@
 <script lang="ts">
-  import { tick, untrack, type Component } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     buildFrameUrl,
-    inspectPdfForms,
     inspectPdfPageAnnotations,
     inspectPdfPageText,
   } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import type {
-    PdfActiveTextEdit,
-    PdfPageSlot,
-    PdfResizeHandle,
-    PdfSelectedItem,
-    PdfStudioAnnotation,
-    PdfStudioBridgeState,
-  } from '../pdf/renderTextStamp';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
   import type {
-    DocumentMeta,
-    EditSaveMode,
-    EditSessionMeta,
     OpenTab,
     PaperCareMode,
     PdfAnnotation,
     PdfDiffOverlayState,
-    PdfFormFieldInfo,
+    PdfPageSlot,
     PdfTextBlock,
     PdfViewMode,
     PdfZoomMode,
@@ -43,9 +31,7 @@
     jumpTarget: { page: number; seq: number } | null;
     editState?: TabEditEntry;
     editBusy?: boolean;
-    editSaveMode?: EditSaveMode;
     diffOverlay?: PdfDiffOverlayState | null;
-    onComparePdf?: () => void;
     onPageChange: (pageIndex: number) => void;
     onViewStateChange: (patch: {
       viewMode?: PdfViewMode;
@@ -59,7 +45,6 @@
     onTypingFocusChange?: (focused: boolean) => void;
     onLiveZoomChange?: (zoomPercent: number) => void;
     onScrollChange?: (scrollTop: number) => void;
-    onTabMetaUpdated?: (meta: DocumentMeta, session?: EditSessionMeta | null) => void;
     onShowToast?: (message: string, tone?: 'error' | 'info') => void;
     onEnterEdit?: () => void;
     onRequestExitEdit?: () => void;
@@ -77,16 +62,13 @@
     jumpTarget,
     editState,
     editBusy = false,
-    editSaveMode = 'safeCopyPrompt',
     diffOverlay = null,
-    onComparePdf,
     onPageChange,
     onViewStateChange,
     onOpenSearch,
     onTypingFocusChange,
     onLiveZoomChange,
     onScrollChange,
-    onTabMetaUpdated,
     onShowToast,
     onEnterEdit,
     onRequestExitEdit,
@@ -133,157 +115,18 @@
   let suppressObserverUntil = 0;
   let lastJumpSeq = -1;
 
-  let PdfStudioComp = $state<Component<any> | null>(null);
-  let studioBridge = $state<PdfStudioBridgeState | null>(null);
-
   let isPdfFormat = $derived(tab.meta.format === 'pdf');
-  let isEditingPdf = $derived(Boolean(editState?.editMode) && isPdfFormat);
-
-  $effect(() => {
-    if (isEditingPdf) {
-      if (!PdfStudioComp) {
-        void import('./editors/PdfStudioOverlay.svelte').then((m) => {
-          PdfStudioComp = m.default;
-        });
-      }
-    } else {
-      studioBridge = null;
-    }
-  });
 
   let rawTotalPages = $derived(Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1));
   let activePageSlots = $derived<PdfPageSlot[]>(
-    isEditingPdf && studioBridge && studioBridge.pageSlots.length > 0
-      ? studioBridge.pageSlots
-      : Array.from({ length: rawTotalPages }, (_, i) => ({
-          key: `raw-${i}`,
-          origPageIndex: i,
-          extraRotDeg: 0,
-        })),
+    Array.from({ length: rawTotalPages }, (_, i) => ({ key: `raw-${i}`, origPageIndex: i })),
   );
   let totalPages = $derived(activePageSlots.length);
   let matchedSet = $derived(new Set(matchedPages));
   let isNarrowViewport = $derived(rootWidth < 640);
-  let panReady = $derived(
-    (handPanMode || spaceHeld) && !(isEditingPdf && studioBridge && studioBridge.activeTool !== 'select'),
-  );
+  let panReady = $derived(handPanMode || spaceHeld);
 
-  function pageAnnotationsFor(slot: PdfPageSlot): PdfStudioAnnotation[] {
-    if (!studioBridge) return [];
-    const matchesSlot = (a: PdfStudioAnnotation) =>
-      a.slotKey
-        ? a.slotKey === slot.key
-        : slot.origPageIndex >= 0 &&
-          a.origPageIndex === slot.origPageIndex &&
-          slot.key === `orig-${slot.origPageIndex}`;
-    const list = studioBridge.annotations.filter(matchesSlot);
-    if (studioBridge.draftAnnotation && matchesSlot(studioBridge.draftAnnotation)) {
-      return [...list, studioBridge.draftAnnotation];
-    }
-    return list;
-  }
-
-  function pageTextEditsFor(slot: PdfPageSlot): PdfActiveTextEdit[] {
-    if (!studioBridge || slot.origPageIndex < 0 || slot.key !== `orig-${slot.origPageIndex}`) {
-      return [];
-    }
-    return studioBridge.textEdits.filter((te) => te.origPageIndex === slot.origPageIndex);
-  }
-
-  function isSelectedItem(kind: 'annotation' | 'textEdit', id: string): boolean {
-    return studioBridge?.selectedItem?.kind === kind && studioBridge?.selectedItem?.id === id;
-  }
-
-  function normalizedCoordsInOverlay(overlayEl: Element | null, e: PointerEvent): { nx: number; ny: number } | null {
-    if (!overlayEl) return null;
-    const rect = overlayEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return {
-      nx: (e.clientX - rect.left) / rect.width,
-      ny: (e.clientY - rect.top) / rect.height,
-    };
-  }
-
-  function normalizedCoords(e: PointerEvent): { nx: number; ny: number } | null {
-    return normalizedCoordsInOverlay(e.currentTarget as Element | null, e);
-  }
-
-  function textDecorationCss(u?: boolean | null, s?: boolean | null): string {
-    if (u && s) return 'underline line-through';
-    if (u) return 'underline';
-    if (s) return 'line-through';
-    return 'none';
-  }
-
-  function arrowGeometry(x0: number, y0: number, x1: number, y1: number, strokeW: number): {
-    shaftX1: number;
-    shaftY1: number;
-    headPoints: string;
-  } {
-    const dx = x1 - x0;
-    const dy = y1 - y0;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-    const headLen = Math.max(8, Math.min(22, strokeW * 3.8));
-    const headW = headLen * 0.45;
-    const bx = x1 - ux * headLen;
-    const by = y1 - uy * headLen;
-    const px = -uy * headW;
-    const py = ux * headW;
-    const shorten = len > headLen * 0.8 ? headLen * 0.72 : 0;
-    return {
-      shaftX1: x1 - ux * shorten,
-      shaftY1: y1 - uy * shorten,
-      headPoints: `${x1.toFixed(2)},${y1.toFixed(2)} ${(bx + px).toFixed(2)},${(by + py).toFixed(2)} ${(bx - px).toFixed(2)},${(by - py).toFixed(2)}`,
-    };
-  }
-
-  function autofocusNode(node: HTMLElement) {
-    requestAnimationFrame(() => {
-      node.focus();
-    });
-  }
-
-  const RESIZE_HANDLES: Array<{ id: PdfResizeHandle; style: string; cursor: string }> = [
-    { id: 'nw', style: 'left: -4px; top: -4px;', cursor: 'nwse-resize' },
-    { id: 'ne', style: 'right: -4px; top: -4px;', cursor: 'nesw-resize' },
-    { id: 'sw', style: 'left: -4px; bottom: -4px;', cursor: 'nesw-resize' },
-    { id: 'se', style: 'right: -4px; bottom: -4px;', cursor: 'nwse-resize' },
-    { id: 'w', style: 'left: -4px; top: calc(50% - 4px);', cursor: 'ew-resize' },
-    { id: 'e', style: 'right: -4px; top: calc(50% - 4px);', cursor: 'ew-resize' },
-  ];
-
-  function inkPointsToSmoothPath(
-    points: Array<{ x: number; y: number }> | undefined,
-    pageW: number,
-    pageH: number,
-  ): string {
-    if (!points || points.length === 0) return '';
-    const p0x = points[0].x * pageW;
-    const p0y = points[0].y * pageH;
-    if (points.length === 1) {
-      return `M ${p0x.toFixed(2)} ${p0y.toFixed(2)} L ${(p0x + 0.5).toFixed(2)} ${p0y.toFixed(2)}`;
-    }
-    if (points.length === 2) {
-      return `M ${p0x.toFixed(2)} ${p0y.toFixed(2)} L ${(points[1].x * pageW).toFixed(2)} ${(points[1].y * pageH).toFixed(2)}`;
-    }
-    let d = `M ${p0x.toFixed(2)} ${p0y.toFixed(2)}`;
-    for (let i = 1; i < points.length - 1; i++) {
-      const cx = points[i].x * pageW;
-      const cy = points[i].y * pageH;
-      const nx = points[i + 1].x * pageW;
-      const ny = points[i + 1].y * pageH;
-      const mx = (cx + nx) * 0.5;
-      const my = (cy + ny) * 0.5;
-      d += ` Q ${cx.toFixed(2)} ${cy.toFixed(2)} ${mx.toFixed(2)} ${my.toFixed(2)}`;
-    }
-    const last = points[points.length - 1];
-    d += ` L ${(last.x * pageW).toFixed(2)} ${(last.y * pageH).toFixed(2)}`;
-    return d;
-  }
-
-  // Read-Mode Sticky Note Reader Popover + Direct Text Selection + AcroForm Banner state (0 B Edit-Mode JS loaded)
+  // Read-Mode Sticky Note Reader Popover + Direct Text Selection state
   let readModeNotes = $state<Record<string, PdfAnnotation[]>>({});
   let openReadNote = $state<{ key: string; note: PdfAnnotation } | null>(null);
   let fetchingReadNotes = new Set<string>();
@@ -291,9 +134,6 @@
   let readModeBlocks = $state<Record<string, PdfTextBlock[]>>({});
   let fetchingReadBlocks = new Set<string>();
   let readSelectionText = $state('');
-
-  let readModeFormCount = $state(0);
-  let lastFormProbeKey = '';
 
   let measureCtx: CanvasRenderingContext2D | null = null;
   function measureTextWidthPx(
@@ -318,7 +158,7 @@
   }
 
   async function ensureReadNotesForPage(pageIdx: number) {
-    if (!isPdfFormat || isEditingPdf) return;
+    if (!isPdfFormat) return;
     const key = readNoteCacheKey(pageIdx);
     if (readModeNotes[key] || fetchingReadNotes.has(key)) return;
     fetchingReadNotes.add(key);
@@ -334,7 +174,7 @@
   }
 
   async function ensureReadBlocksForPage(pageIdx: number) {
-    if (!isPdfFormat || isEditingPdf) return;
+    if (!isPdfFormat) return;
     const key = readNoteCacheKey(pageIdx);
     if (readModeBlocks[key] || fetchingReadBlocks.has(key)) return;
     fetchingReadBlocks.add(key);
@@ -349,12 +189,12 @@
   }
 
   $effect(() => {
-    const _gen = tab.generation;
+    void tab.generation;
     const cur = tab.currentPage;
     const visibleMounted = Object.keys(mountedMainPages)
       .map(Number)
       .filter((n) => Number.isFinite(n) && mountedMainPages[n]);
-    if (!isPdfFormat || isEditingPdf) {
+    if (!isPdfFormat) {
       openReadNote = null;
       readSelectionText = '';
       return;
@@ -364,23 +204,10 @@
       void ensureReadNotesForPage(p);
       void ensureReadBlocksForPage(p);
     }
-    const formKey = `${tab.meta.id}:${_gen}`;
-    if (formKey !== lastFormProbeKey) {
-      lastFormProbeKey = formKey;
-      void inspectPdfForms(tab.meta.id)
-        .then((fields) => {
-          if (lastFormProbeKey === formKey) {
-            readModeFormCount = fields.length;
-          }
-        })
-        .catch(() => {
-          if (lastFormProbeKey === formKey) readModeFormCount = 0;
-        });
-    }
   });
 
   function refreshReadSelection() {
-    if (isEditingPdf || typeof window === 'undefined') {
+    if (typeof window === 'undefined') {
       readSelectionText = '';
       return;
     }
@@ -440,42 +267,26 @@
     return () => ro.disconnect();
   });
 
-  function getEffectiveDims(
-    pageIndex: number,
-    extraRotDeg = 0,
-    blankSizePt?: { widthPt: number; heightPt: number } | null,
-  ): { widthPt: number; heightPt: number } {
-    let rawW = 595;
-    let rawH = 842;
-    if (pageIndex < 0 || blankSizePt) {
-      rawW = blankSizePt?.widthPt ?? 595.28;
-      rawH = blankSizePt?.heightPt ?? 841.89;
-    } else {
-      const dims = tab.meta.pageDimensions;
-      const found =
-        dims && dims.length > 0
-          ? (dims[pageIndex] ?? dims.find((d) => d.pageIndex === pageIndex) ?? dims[0])
-          : null;
-      rawW = found && found.widthPt > 0 ? found.widthPt : 595;
-      rawH = found && found.heightPt > 0 ? found.heightPt : 842;
-    }
-    const totalRot = tab.rotationDeg + extraRotDeg;
-    const rotatedQuarterTurns = ((totalRot % 180) + 180) % 180 !== 0;
+  function getEffectiveDims(pageIndex: number): { widthPt: number; heightPt: number } {
+    const dims = tab.meta.pageDimensions;
+    const found =
+      dims && dims.length > 0
+        ? (dims[pageIndex] ?? dims.find((d) => d.pageIndex === pageIndex) ?? dims[0])
+        : null;
+    const rawW = found && found.widthPt > 0 ? found.widthPt : 595;
+    const rawH = found && found.heightPt > 0 ? found.heightPt : 842;
+    const rotatedQuarterTurns = ((tab.rotationDeg % 180) + 180) % 180 !== 0;
     return rotatedQuarterTurns
       ? { widthPt: rawH, heightPt: rawW }
       : { widthPt: rawW, heightPt: rawH };
   }
 
-  function computeDisplayWidthPx(
-    pageIndex: number,
-    extraRotDeg = 0,
-    blankSizePt?: { widthPt: number; heightPt: number } | null,
-  ): number {
+  function computeDisplayWidthPx(pageIndex: number): number {
     const hPad = rootWidth < 520 ? 20 : 48;
     const vPad = rootWidth < 520 ? 20 : 40;
     const availW = Math.max(200, viewportWidth - hPad);
     const availH = Math.max(200, viewportHeight - vPad);
-    const { widthPt, heightPt } = getEffectiveDims(pageIndex, extraRotDeg, blankSizePt);
+    const { widthPt, heightPt } = getEffectiveDims(pageIndex);
     const aspect = widthPt / Math.max(1, heightPt);
 
     if (tab.zoomMode === 'fitWidth') {
@@ -1183,23 +994,25 @@
     </div>
     </div>
 
-    <EditModeToggle
-      editMode={Boolean(editState?.editMode)}
-      isDirty={Boolean(editState?.isDirty)}
-      busy={editBusy}
-      {strings}
-      {onEnterEdit}
-      {onRequestExitEdit}
-    />
+    {#if !isPdfFormat}
+      <EditModeToggle
+        editMode={Boolean(editState?.editMode)}
+        isDirty={Boolean(editState?.isDirty)}
+        busy={editBusy}
+        {strings}
+        {onEnterEdit}
+        {onRequestExitEdit}
+      />
+    {/if}
   </div>
 
-  {#if editState}
+  {#if editState && !isPdfFormat}
     <EditContextBar
       format={tab.meta.format}
       {editState}
       {strings}
       {isRtl}
-      hasEditor={isPdfFormat}
+      hasEditor={false}
       onUndo={() => getTabEditorController(tab.meta.id)?.undo()}
       onRedo={() => getTabEditorController(tab.meta.id)?.redo()}
       onSave={() => void getTabEditorController(tab.meta.id)?.save({ exitAfter: false })}
@@ -1212,772 +1025,9 @@
     />
   {/if}
 
-  {#if isEditingPdf && PdfStudioComp}
-    {#key tab.meta.id}
-      <PdfStudioComp
-        {tab}
-        currentSlotIndex={tab.currentPage}
-        {strings}
-        {isRtl}
-        {editSaveMode}
-        onStudioStateChange={(next: PdfStudioBridgeState | null) => {
-          studioBridge = next;
-        }}
-        onCurrentSlotChange={(slotIdx: number) => {
-          onPageChange(slotIdx);
-        }}
-        {onTabMetaUpdated}
-        onBumpGeneration={() => onViewStateChange({ bumpGeneration: true })}
-        {onComparePdf}
-        {onShowToast}
-        onExitComplete={() => onDiscardAndExitEdit?.()}
-      />
-    {/key}
-  {/if}
-
-  {#snippet renderResizeHandles(item: PdfSelectedItem, slotKey: string, origPageIndex: number)}
-    {#each RESIZE_HANDLES as h}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        data-pdf-ann-interactive
-        onpointerdown={(e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-          const coords = normalizedCoordsInOverlay(overlayEl, e);
-          if (!coords) return;
-          if (overlayEl instanceof HTMLElement) {
-            overlayEl.setPointerCapture(e.pointerId);
-          }
-          studioBridge?.onStartResizeItem(item, slotKey, origPageIndex, h.id, coords.nx, coords.ny);
-        }}
-        class="absolute w-2 h-2 rounded-[2px] border z-30"
-        style={`${h.style} cursor: ${h.cursor}; background-color: #ffffff; border-color: var(--pin-accent);`}
-      ></div>
-    {/each}
-  {/snippet}
-
-  {#snippet renderPageStudioOverlay(slot: PdfPageSlot, slotIndex: number, dims: { widthPt: number; heightPt: number }, displayW: number)}
-    {@const origPageIndex = slot.origPageIndex}
-    {@const slotKey = slot.key}
-    {#if isEditingPdf && studioBridge}
-      {@const anns = pageAnnotationsFor(slot)}
-      {@const edits = pageTextEditsFor(slot)}
-      {@const editedBlockIds = new Set(edits.map((t) => t.blockId))}
-      {@const isPrimaryOrigSlot = origPageIndex >= 0 && slotKey === `orig-${origPageIndex}`}
-      {@const existingBlocks = isPrimaryOrigSlot
-        ? (studioBridge.pageBlocks[origPageIndex] ?? []).filter((b) => !editedBlockIds.has(b.id))
-        : []}
-      {@const ptToPx = displayW / Math.max(1, dims.widthPt)}
-      {@const pw = Math.max(1, dims.widthPt)}
-      {@const ph = Math.max(1, dims.heightPt)}
-      {@const annInteractive =
-        studioBridge.activeTool === 'select' || studioBridge.activeTool === 'eraser'}
-      {@const textEditInteractive = annInteractive || studioBridge.activeTool === 'editText'}
-      {@const annHitClass = annInteractive
-        ? studioBridge.activeTool === 'eraser'
-          ? 'pointer-events-auto cursor-not-allowed'
-          : 'pointer-events-auto cursor-move'
-        : 'pointer-events-none'}
-      {@const interactiveDraw =
-        studioBridge.activeTool !== 'select' && studioBridge.activeTool !== 'editText'}
-      {@const pendingText =
-        studioBridge.pendingTextInput &&
-        (studioBridge.pendingTextInput.slotKey
-          ? studioBridge.pendingTextInput.slotKey === slotKey
-          : studioBridge.pendingTextInput.origPageIndex === origPageIndex)
-          ? studioBridge.pendingTextInput
-          : null}
-      {@const wmPreview =
-        studioBridge.watermark &&
-        studioBridge.watermark.text.trim().length > 0 &&
-        (studioBridge.watermark.pageIndices.length === 0 ||
-          studioBridge.watermark.pageIndices.includes(slotIndex))
-          ? studioBridge.watermark
-          : null}
-      {@const hfPreview =
-        studioBridge.headerFooter &&
-        (studioBridge.headerFooter.pageIndices.length === 0 ||
-          studioBridge.headerFooter.pageIndices.includes(slotIndex))
-          ? studioBridge.headerFooter
-          : null}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        data-pdf-studio-overlay={slotKey}
-        onpointerdown={(e) => {
-          if (e.button !== 0) return;
-          const targetEl = e.target as Element | null;
-          if (targetEl?.closest('[data-pdf-ann-interactive]')) return;
-          const coords = normalizedCoords(e);
-          if (!coords) return;
-          if (interactiveDraw) {
-            e.stopPropagation();
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          }
-          studioBridge?.onPagePointerDown(slotKey, origPageIndex, coords.nx, coords.ny, e);
-        }}
-        onpointermove={(e) => {
-          const coords = normalizedCoords(e);
-          if (!coords) return;
-          studioBridge?.onPagePointerMove(slotKey, origPageIndex, coords.nx, coords.ny, e);
-        }}
-        onpointerup={(e) => {
-          const coords = normalizedCoords(e);
-          if (!coords) return;
-          if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
-            (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-          }
-          studioBridge?.onPagePointerUp(slotKey, origPageIndex, coords.nx, coords.ny, e);
-        }}
-        class="absolute inset-0 z-10 select-none"
-        style={`cursor: ${
-          studioBridge.activeTool === 'select'
-            ? 'default'
-            : studioBridge.activeTool === 'eraser'
-              ? 'not-allowed'
-              : studioBridge.activeTool === 'freeText' || studioBridge.activeTool === 'editText'
-                ? 'text'
-                : 'crosshair'
-        }; touch-action: ${interactiveDraw ? 'none' : 'auto'};`}
-      >
-        <!-- Layer 1: Existing Digital / OCR Text Block Hit-Boxes (when Edit Text tool is active) -->
-        {#if studioBridge.activeTool === 'editText'}
-          {#each existingBlocks as blk (blk.id)}
-            <button
-              type="button"
-              data-pdf-ann-interactive
-              title={strings.pdfEditTextHint}
-              onclick={(e) => {
-                e.stopPropagation();
-                studioBridge?.onClickExistingBlock(blk);
-              }}
-              class="absolute rounded-[2px] cursor-text transition-colors hover:bg-blue-500/10 hover:outline hover:outline-1 hover:outline-dashed hover:outline-[var(--pin-accent)]"
-              style={`left: ${(blk.rect[0] * 100).toFixed(3)}%; top: ${(blk.rect[1] * 100).toFixed(3)}%; width: ${(blk.rect[2] * 100).toFixed(3)}%; height: ${(blk.rect[3] * 100).toFixed(3)}%;`}
-            ></button>
-          {/each}
-        {/if}
-
-        <!-- Layer 2: Active In-Place Text Edits (cover patch + WYSIWYG editor / styled preview) -->
-        {#each edits as te (te.id)}
-          {@const selected = isSelectedItem('textEdit', te.id)}
-          {@const inlineEditing = studioBridge.activeInlineEditId === te.id}
-          {@const modified = studioBridge.isTextEditModified(te)}
-          {@const scaledFontPx = Math.max(8, te.style.fontSizePt * ptToPx)}
-          {@const lineCount = Math.max(1, te.text.split(/\r?\n/).length)}
-          {@const longestLine = Math.max(1, ...te.text.split(/\r?\n/).map((l) => l.length))}
-          {@const isNarrowCol = te.origRect[2] < 0.52}
-          {@const colMaxPct = isNarrowCol
-            ? Math.min(100 - te.rect[0] * 100, te.origRect[2] * 100 + 3)
-            : Math.min(100 - te.rect[0] * 100, 92)}
-          {@const autoWidthPct = Math.min(
-            colMaxPct,
-            Math.max(te.rect[2] * 100, (longestLine * scaledFontPx * 0.62) / Math.max(1, displayW) * 100 + 2),
-          )}
-          {@const userResizedWidth = Math.abs(te.rect[2] - te.origRect[2]) > 0.004}
-          {@const effectiveWidthPct = userResizedWidth ? te.rect[2] * 100 : autoWidthPct}
-          <!-- Opaque paper cover hiding original text only when actively editing or modified -->
-          {#if inlineEditing || modified}
-            <div
-              class="absolute pointer-events-none"
-              style={`left: ${(te.origRect[0] * 100).toFixed(3)}%; top: ${(te.origRect[1] * 100).toFixed(3)}%; width: ${(te.origRect[2] * 100).toFixed(3)}%; height: ${(te.origRect[3] * 100).toFixed(3)}%; background-color: ${te.coverColor || '#ffffff'};`}
-            ></div>
-          {/if}
-
-          {#if inlineEditing}
-            <!-- Live WYSIWYG in-place textarea with tight baseline & horizontal auto-expand -->
-            <div
-              data-pdf-ann-interactive
-              class="absolute z-20"
-              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${effectiveWidthPct.toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%;`}
-            >
-              <textarea
-                use:autofocusNode
-                rows={lineCount}
-                dir={te.style.direction}
-                value={te.text}
-                oninput={(e) =>
-                  studioBridge?.onUpdateTextEditText(
-                    te.id,
-                    (e.currentTarget as HTMLTextAreaElement).value,
-                  )}
-                onkeydown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    studioBridge?.onCommitInlineEdit();
-                  }
-                }}
-                class="w-full h-full min-h-[1.15em] p-0 m-0 rounded-[2px] outline-2 outline-[var(--pin-accent)] resize-both overflow-hidden"
-                style={`font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || te.coverColor || '#ffffff'}; text-align: ${te.style.align}; line-height: 1.12; opacity: ${te.style.opacity};`}
-              ></textarea>
-            </div>
-          {:else if modified}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              data-pdf-ann-interactive
-              onpointerdown={(e) => {
-                if (!textEditInteractive || e.button !== 0) return;
-                e.stopPropagation();
-                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                const coords = normalizedCoordsInOverlay(overlayEl, e);
-                if (!coords) return;
-                if (overlayEl instanceof HTMLElement) {
-                  overlayEl.setPointerCapture(e.pointerId);
-                }
-                studioBridge?.onStartMoveItem(
-                  { kind: 'textEdit', id: te.id },
-                  slotKey,
-                  origPageIndex,
-                  coords.nx,
-                  coords.ny,
-                );
-              }}
-              ondblclick={(e) => {
-                if (!textEditInteractive) return;
-                e.stopPropagation();
-                studioBridge?.onDoubleClickItem({ kind: 'textEdit', id: te.id });
-              }}
-              dir={te.style.direction}
-              class={`absolute z-15 whitespace-pre-wrap break-words ${textEditInteractive ? 'pointer-events-auto cursor-move' : 'pointer-events-none'}`}
-              style={`left: ${(te.rect[0] * 100).toFixed(3)}%; top: ${(te.rect[1] * 100).toFixed(3)}%; width: ${effectiveWidthPct.toFixed(3)}%; min-height: ${(te.rect[3] * 100).toFixed(3)}%; font-family: "${te.style.fontFamily}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledFontPx.toFixed(1)}px; font-weight: ${te.style.bold ? 700 : 400}; font-style: ${te.style.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(te.style.underline, te.style.strikethrough)}; color: ${te.style.color}; background-color: ${te.style.fillColor || 'transparent'}; text-align: ${te.style.align}; line-height: ${te.style.lineHeight}; opacity: ${te.style.opacity}; ${
-                selected
-                  ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;'
-                  : studioBridge.activeTool === 'editText'
-                    ? 'outline: 1px dashed var(--pin-accent-border);'
-                    : ''
-              }`}
-            >
-              {#if te.text.trim().length > 0}
-                {te.text}
-              {:else if selected || studioBridge.activeTool === 'editText'}
-                <span
-                  class="inline-block px-1 py-0.5 rounded text-[9px] font-medium"
-                  style="background-color: var(--pin-danger-soft); color: var(--pin-danger);"
-                >
-                  {strings.pdfTextDeletedBadge}
-                </span>
-              {/if}
-              {#if selected}
-                {@render renderResizeHandles({ kind: 'textEdit', id: te.id }, slotKey, origPageIndex)}
-              {/if}
-            </div>
-          {/if}
-        {/each}
-
-        <!-- Layer 3: SVG Vector Annotations (Exact PDF-point viewBox: 1:1 aspect & stroke parity) -->
-        <svg
-          viewBox={`0 0 ${pw} ${ph}`}
-          class="w-full h-full block overflow-visible pointer-events-none"
-        >
-          {#each anns as ann (ann.id)}
-            {@const isSelected = isSelectedItem('annotation', ann.id)}
-            {#if ann.kind === 'highlight' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <rect
-                data-pdf-ann-interactive
-                x={ann.rect[0] * pw}
-                y={ann.rect[1] * ph}
-                width={ann.rect[2] * pw}
-                height={ann.rect[3] * ph}
-                fill={ann.color}
-                fill-opacity={ann.opacity}
-                stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                stroke-width={isSelected ? 1.5 : 0}
-                style="mix-blend-mode: multiply;"
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              />
-            {:else if ann.kind === 'underline' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <g
-                data-pdf-ann-interactive
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              >
-                <rect
-                  x={ann.rect[0] * pw}
-                  y={ann.rect[1] * ph}
-                  width={ann.rect[2] * pw}
-                  height={Math.max(4, ann.rect[3] * ph)}
-                  fill="transparent"
-                  stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                  stroke-dasharray="4 2"
-                  stroke-width={isSelected ? 1 : 0}
-                />
-                <line
-                  x1={ann.rect[0] * pw}
-                  y1={(ann.rect[1] + ann.rect[3]) * ph}
-                  x2={(ann.rect[0] + ann.rect[2]) * pw}
-                  y2={(ann.rect[1] + ann.rect[3]) * ph}
-                  stroke={ann.color}
-                  stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(1, Math.min(6, ann.strokeWidth))}
-                />
-              </g>
-            {:else if ann.kind === 'strikeOut' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <g
-                data-pdf-ann-interactive
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              >
-                <rect
-                  x={ann.rect[0] * pw}
-                  y={ann.rect[1] * ph}
-                  width={ann.rect[2] * pw}
-                  height={Math.max(4, ann.rect[3] * ph)}
-                  fill="transparent"
-                  stroke={isSelected ? 'var(--pin-accent)' : 'none'}
-                  stroke-dasharray="4 2"
-                  stroke-width={isSelected ? 1 : 0}
-                />
-                <line
-                  x1={ann.rect[0] * pw}
-                  y1={(ann.rect[1] + ann.rect[3] * 0.5) * ph}
-                  x2={(ann.rect[0] + ann.rect[2]) * pw}
-                  y2={(ann.rect[1] + ann.rect[3] * 0.5) * ph}
-                  stroke={ann.color}
-                  stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(1, Math.min(6, ann.strokeWidth))}
-                />
-              </g>
-            {:else if ann.kind === 'rect' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <rect
-                data-pdf-ann-interactive
-                x={ann.rect[0] * pw}
-                y={ann.rect[1] * ph}
-                width={ann.rect[2] * pw}
-                height={ann.rect[3] * ph}
-                fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
-                fill-opacity={ann.opacity}
-                stroke={ann.color}
-                stroke-opacity={ann.opacity}
-                stroke-width={Math.max(1, ann.strokeWidth)}
-                stroke-dasharray={isSelected ? '5 3' : undefined}
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              />
-            {:else if ann.kind === 'ellipse' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <ellipse
-                data-pdf-ann-interactive
-                cx={(ann.rect[0] + ann.rect[2] / 2) * pw}
-                cy={(ann.rect[1] + ann.rect[3] / 2) * ph}
-                rx={(ann.rect[2] / 2) * pw}
-                ry={(ann.rect[3] / 2) * ph}
-                fill={ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'none'}
-                fill-opacity={ann.opacity}
-                stroke={ann.color}
-                stroke-opacity={ann.opacity}
-                stroke-width={Math.max(1, ann.strokeWidth)}
-                stroke-dasharray={isSelected ? '5 3' : undefined}
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              />
-            {:else if ann.kind === 'line' && ann.points && ann.points.length >= 2}
-              {@const x0 = ann.points[0].x * pw}
-              {@const y0 = ann.points[0].y * ph}
-              {@const x1 = ann.points[1].x * pw}
-              {@const y1 = ann.points[1].y * ph}
-              {@const ag = ann.arrowEnd ? arrowGeometry(x0, y0, x1, y1, ann.strokeWidth) : null}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <g
-                data-pdf-ann-interactive
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              >
-                <line
-                  x1={x0}
-                  y1={y0}
-                  x2={ag ? ag.shaftX1 : x1}
-                  y2={ag ? ag.shaftY1 : y1}
-                  stroke={ann.color}
-                  stroke-opacity={ann.opacity}
-                  stroke-width={Math.max(1, ann.strokeWidth)}
-                  stroke-linecap="round"
-                  stroke-dasharray={isSelected ? '5 3' : undefined}
-                />
-                {#if ag}
-                  <polygon
-                    points={ag.headPoints}
-                    fill={ann.color}
-                    fill-opacity={ann.opacity}
-                  />
-                {/if}
-              </g>
-            {:else if ann.kind === 'ink' && ann.points && ann.points.length > 1}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <path
-                data-pdf-ann-interactive
-                d={inkPointsToSmoothPath(ann.points, pw, ph)}
-                fill="none"
-                stroke={ann.color}
-                stroke-opacity={ann.opacity}
-                stroke-width={Math.max(1, ann.strokeWidth)}
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              />
-            {:else if ann.kind === 'redact' && ann.rect}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <rect
-                data-pdf-ann-interactive
-                x={ann.rect[0] * pw}
-                y={ann.rect[1] * ph}
-                width={ann.rect[2] * pw}
-                height={ann.rect[3] * ph}
-                fill={ann.color || '#000000'}
-                stroke={isSelected ? 'var(--pin-accent)' : '#ef4444'}
-                stroke-width={isSelected ? 1.8 : 1}
-                stroke-dasharray={isSelected ? undefined : '4 3'}
-                class={annHitClass}
-                onpointerdown={(e) => {
-                  if (!annInteractive || e.button !== 0) return;
-                  e.stopPropagation();
-                  const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                  const coords = normalizedCoordsInOverlay(overlayEl, e);
-                  if (!coords) return;
-                  if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                  studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-                }}
-              />
-            {/if}
-          {/each}
-        </svg>
-
-        <!-- Layer 4: Resize Handle Frames for Selected SVG Rect-based Annotations -->
-        {#each anns as ann (ann.id)}
-          {#if isSelectedItem('annotation', ann.id) && ann.rect && (ann.kind === 'rect' || ann.kind === 'ellipse' || ann.kind === 'highlight' || ann.kind === 'underline' || ann.kind === 'strikeOut' || ann.kind === 'redact')}
-            <div
-              class="absolute pointer-events-none z-20"
-              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; height: ${(ann.rect[3] * 100).toFixed(3)}%; outline: 1px solid var(--pin-accent);`}
-            >
-              {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex)}
-            </div>
-          {/if}
-        {/each}
-
-        <!-- Layer 5: HTML Overlays for Rich FreeText, Image/Signature, and Sticky Notes -->
-        {#each anns as ann (ann.id)}
-          {@const isSelected = isSelectedItem('annotation', ann.id)}
-          {#if ann.kind === 'freeText' && ann.rect && pendingText?.editingId !== ann.id}
-            {@const scaledPx = Math.max(8, (ann.fontSize ?? 14) * ptToPx)}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              data-pdf-ann-interactive
-              onpointerdown={(e) => {
-                if (!annInteractive || e.button !== 0) return;
-                e.stopPropagation();
-                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                const coords = normalizedCoordsInOverlay(overlayEl, e);
-                if (!coords) return;
-                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-              }}
-              ondblclick={(e) => {
-                if (!annInteractive) return;
-                e.stopPropagation();
-                studioBridge?.onDoubleClickItem({ kind: 'annotation', id: ann.id });
-              }}
-              dir={ann.direction ?? 'auto'}
-              class={`absolute px-1 py-0.5 rounded-[2px] whitespace-pre-wrap break-words ${annHitClass}`}
-              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; min-height: ${(ann.rect[3] * 100).toFixed(3)}%; font-family: "${ann.fontFamily || 'IBM Plex Sans Arabic'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-size: ${scaledPx.toFixed(1)}px; font-weight: ${ann.bold ? 700 : 400}; font-style: ${ann.italic ? 'italic' : 'normal'}; text-decoration: ${textDecorationCss(ann.underline, ann.strikethrough)}; color: ${ann.color}; background-color: ${ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : 'transparent'}; ${
-                ann.borderColor && ann.borderColor !== 'transparent'
-                  ? `border: ${Math.max(1, ann.strokeWidth)}px solid ${ann.borderColor};`
-                  : ''
-              } text-align: ${ann.align ?? 'start'}; line-height: ${ann.lineHeight ?? 1.35}; opacity: ${ann.opacity}; ${
-                isSelected ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;' : ''
-              }`}
-            >
-              {ann.text}
-              {#if isSelected}
-                {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex)}
-              {/if}
-            </div>
-          {:else if ann.kind === 'image' && ann.rect && ann.stampPngBase64}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              data-pdf-ann-interactive
-              onpointerdown={(e) => {
-                if (!annInteractive || e.button !== 0) return;
-                e.stopPropagation();
-                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                const coords = normalizedCoordsInOverlay(overlayEl, e);
-                if (!coords) return;
-                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-              }}
-              class={`absolute ${annHitClass}`}
-              style={`left: ${(ann.rect[0] * 100).toFixed(3)}%; top: ${(ann.rect[1] * 100).toFixed(3)}%; width: ${(ann.rect[2] * 100).toFixed(3)}%; height: ${(ann.rect[3] * 100).toFixed(3)}%; opacity: ${ann.opacity}; ${
-                isSelected ? 'outline: 1.5px solid var(--pin-accent); outline-offset: 1px;' : ''
-              }`}
-            >
-              <img
-                src={`data:image/png;base64,${ann.stampPngBase64}`}
-                alt="Inserted graphic"
-                draggable="false"
-                class="w-full h-full object-contain block pointer-events-none"
-              />
-              {#if isSelected}
-                {@render renderResizeHandles({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex)}
-              {/if}
-            </div>
-          {:else if ann.kind === 'note' && ann.rect && pendingText?.editingId !== ann.id}
-            <button
-              type="button"
-              data-pdf-ann-interactive
-              title={ann.text ?? ''}
-              onpointerdown={(e) => {
-                if (!annInteractive || e.button !== 0) return;
-                e.stopPropagation();
-                const overlayEl = (e.currentTarget as Element).closest('[data-pdf-studio-overlay]');
-                const coords = normalizedCoordsInOverlay(overlayEl, e);
-                if (!coords) return;
-                if (overlayEl instanceof HTMLElement) overlayEl.setPointerCapture(e.pointerId);
-                studioBridge?.onStartMoveItem({ kind: 'annotation', id: ann.id }, slotKey, origPageIndex, coords.nx, coords.ny);
-              }}
-              ondblclick={(e) => {
-                if (!annInteractive) return;
-                e.stopPropagation();
-                studioBridge?.onDoubleClickItem({ kind: 'annotation', id: ann.id });
-              }}
-              class={`absolute px-1.5 py-1 rounded-md border shadow-sm flex items-center gap-1 text-[11px] max-w-[180px] ${annHitClass}`}
-              style={`left: ${(ann.rect[0] * 100).toFixed(2)}%; top: ${(ann.rect[1] * 100).toFixed(2)}%; background-color: var(--pin-amber-soft); border-color: ${ann.color}; color: var(--pin-text); ${
-                isSelected ? 'outline: 2px solid var(--pin-accent);' : ''
-              }`}
-            >
-              <Icon name="stickyNote" size={12} />
-              <span class="truncate" dir="auto">{ann.text}</span>
-            </button>
-          {/if}
-        {/each}
-
-        <!-- Layer 6: Interactive AcroForm Fields in Edit Mode -->
-        {#each (isPrimaryOrigSlot ? (studioBridge.formFields ?? []).filter((f) => f.pageIndex === origPageIndex) : []) as field (field.id)}
-          {@const fVal = studioBridge.formValues[field.id] ?? ''}
-          {@const fFontPx = Math.max(9, Math.min(28, field.fontSizePt * ptToPx))}
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div
-            data-pdf-ann-interactive
-            onpointerdown={(e) => e.stopPropagation()}
-            class="absolute z-20 flex items-center"
-            style={`left: ${(field.rect[0] * 100).toFixed(3)}%; top: ${(field.rect[1] * 100).toFixed(3)}%; width: ${(field.rect[2] * 100).toFixed(3)}%; height: ${(field.rect[3] * 100).toFixed(3)}%;`}
-          >
-            {#if field.kind === 'text'}
-              {#if field.multiline}
-                <textarea
-                  dir="auto"
-                  readonly={field.readOnly}
-                  maxlength={field.maxLen ?? undefined}
-                  value={fVal}
-                  oninput={(e) =>
-                    studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLTextAreaElement).value)}
-                  class="w-full h-full px-1 py-0.5 rounded-[2px] border outline-none resize-none focus:ring-2 focus:ring-[var(--pin-accent)]"
-                  style={`font-size: ${fFontPx.toFixed(1)}px; text-align: ${field.align}; background-color: rgba(219, 234, 254, 0.55); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
-                ></textarea>
-              {:else}
-                <input
-                  type="text"
-                  dir="auto"
-                  readonly={field.readOnly}
-                  maxlength={field.maxLen ?? undefined}
-                  value={fVal}
-                  oninput={(e) =>
-                    studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLInputElement).value)}
-                  class="w-full h-full px-1 rounded-[2px] border outline-none focus:ring-2 focus:ring-[var(--pin-accent)]"
-                  style={`font-size: ${fFontPx.toFixed(1)}px; text-align: ${field.align}; background-color: rgba(219, 234, 254, 0.55); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
-                />
-              {/if}
-            {:else if field.kind === 'checkbox'}
-              <input
-                type="checkbox"
-                disabled={field.readOnly}
-                checked={fVal === 'true' || fVal === field.onState}
-                onchange={(e) =>
-                  studioBridge?.onUpdateFormField(
-                    field,
-                    (e.currentTarget as HTMLInputElement).checked ? 'true' : 'false',
-                  )}
-                class="w-full h-full m-0 accent-[var(--pin-accent)] cursor-pointer"
-              />
-            {:else if field.kind === 'radio'}
-              <input
-                type="radio"
-                name={`pin-form-radio-${field.fieldName}`}
-                disabled={field.readOnly}
-                checked={fVal !== '' && fVal === field.onState}
-                onchange={() => studioBridge?.onUpdateFormField(field, field.onState)}
-                class="w-full h-full m-0 accent-[var(--pin-accent)] cursor-pointer"
-              />
-            {:else if field.kind === 'choice'}
-              <select
-                disabled={field.readOnly}
-                value={fVal}
-                onchange={(e) =>
-                  studioBridge?.onUpdateFormField(field, (e.currentTarget as HTMLSelectElement).value)}
-                class="w-full h-full px-1 rounded-[2px] border outline-none cursor-pointer focus:ring-2 focus:ring-[var(--pin-accent)]"
-                style={`font-size: ${fFontPx.toFixed(1)}px; background-color: rgba(219, 234, 254, 0.75); border-color: rgba(37, 99, 235, 0.55); color: #0f172a;`}
-              >
-                {#if fVal && !field.options.includes(fVal)}
-                  <option value={fVal}>{fVal}</option>
-                {/if}
-                {#each field.options as opt}
-                  <option value={opt}>{opt}</option>
-                {/each}
-              </select>
-            {/if}
-          </div>
-        {/each}
-
-        <!-- Layer 7: Live Non-Interactive Watermark & Header/Footer WYSIWYG Preview -->
-        {#if wmPreview}
-          <div class="absolute inset-0 z-[18] pointer-events-none flex items-center justify-center overflow-hidden">
-            <span
-              dir="auto"
-              class="font-bold whitespace-nowrap select-none"
-              style={`color: ${wmPreview.color}; opacity: ${wmPreview.opacity}; font-size: ${(wmPreview.fontSizePt * ptToPx).toFixed(1)}px; font-family: "${wmPreview.fontFamily || 'IBM Plex Sans Arabic'}", "Segoe UI", sans-serif; transform: rotate(${wmPreview.angleDeg}deg);`}
-            >
-              {wmPreview.text}
-            </span>
-          </div>
-        {/if}
-
-        {#if hfPreview}
-          {@const pageNumStr = String(hfPreview.startPageNumber + slotIndex)}
-          {@const totalStr = String(activePageSlots.length)}
-          {@const expandHf = (raw: string) =>
-            raw.replaceAll('{page}', pageNumStr).replaceAll('{total}', totalStr)}
-          {@const hfMarginPx = Math.max(6, hfPreview.marginPt * ptToPx)}
-          {@const hfFontPx = Math.max(7, hfPreview.fontSizePt * ptToPx)}
-          <div
-            class="absolute inset-x-0 z-[18] pointer-events-none flex items-center justify-between gap-2"
-            style={`top: ${hfMarginPx.toFixed(1)}px; padding-inline: ${Math.max(12, hfMarginPx).toFixed(1)}px; color: ${hfPreview.color}; font-size: ${hfFontPx.toFixed(1)}px; font-family: "${hfPreview.fontFamily || 'IBM Plex Sans Arabic'}", "Segoe UI", sans-serif;`}
-          >
-            <span class="flex-1 text-left truncate" dir="auto">{expandHf(hfPreview.headerLeft)}</span>
-            <span class="flex-1 text-center truncate" dir="auto">{expandHf(hfPreview.headerCenter)}</span>
-            <span class="flex-1 text-right truncate" dir="auto">{expandHf(hfPreview.headerRight)}</span>
-          </div>
-          <div
-            class="absolute inset-x-0 z-[18] pointer-events-none flex items-center justify-between gap-2"
-            style={`bottom: ${hfMarginPx.toFixed(1)}px; padding-inline: ${Math.max(12, hfMarginPx).toFixed(1)}px; color: ${hfPreview.color}; font-size: ${hfFontPx.toFixed(1)}px; font-family: "${hfPreview.fontFamily || 'IBM Plex Sans Arabic'}", "Segoe UI", sans-serif;`}
-          >
-            <span class="flex-1 text-left truncate" dir="auto">{expandHf(hfPreview.footerLeft)}</span>
-            <span class="flex-1 text-center truncate" dir="auto">{expandHf(hfPreview.footerCenter)}</span>
-            <span class="flex-1 text-right truncate" dir="auto">{expandHf(hfPreview.footerRight)}</span>
-          </div>
-        {/if}
-
-        <!-- Inline FreeText / Sticky Note Input Popover -->
-        {#if pendingText}
-          <div
-            data-pdf-ann-interactive
-            dir={isRtl ? 'rtl' : 'ltr'}
-            class="absolute z-20 p-2 rounded-lg border flex flex-col gap-1.5 w-60 pin-popover"
-            style={`left: ${Math.min(60, Math.max(2, pendingText.x * 100)).toFixed(1)}%; top: ${Math.min(76, Math.max(2, pendingText.y * 100)).toFixed(1)}%;`}
-          >
-            <textarea
-              use:autofocusNode
-              rows="3"
-              dir="auto"
-              value={pendingText.text}
-              oninput={(e) => studioBridge?.onUpdatePendingText((e.currentTarget as HTMLTextAreaElement).value)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  studioBridge?.onCommitPendingText();
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  studioBridge?.onCancelPendingText();
-                }
-              }}
-              placeholder={pendingText.kind === 'freeText'
-                ? strings.pdfFreeTextPlaceholder
-                : strings.pdfNotePlaceholder}
-              class="w-full px-2 py-1 rounded border text-xs resize-none outline-none"
-              style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
-            ></textarea>
-            <div class="flex items-center justify-between gap-1">
-              <span class="text-[9.5px] opacity-65 select-none">{strings.pdfCommitHint}</span>
-              <div class="flex items-center gap-1">
-                <button
-                  type="button"
-                  onclick={() => studioBridge?.onCancelPendingText()}
-                  class="h-6 px-2 text-[11px] pin-btn-ghost"
-                >
-                  {strings.cancel}
-                </button>
-                <button
-                  type="button"
-                  onclick={() => studioBridge?.onCommitPendingText()}
-                  class="h-6 px-2.5 rounded text-[11px] font-semibold cursor-pointer"
-                  style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-                >
-                  {strings.pdfApplyTextBtn}
-                </button>
-              </div>
-            </div>
-          </div>
-        {/if}
-      </div>
-    {:else if isPdfFormat}
-      <!-- Read-Mode Direct Text Selection Layer + Sticky Note Reader Popover (0 B Edit-Mode JS overhead) -->
+  {#snippet renderReadOverlay(origPageIndex: number, dims: { widthPt: number; heightPt: number }, displayW: number)}
+    {#if isPdfFormat}
+      <!-- Read-Mode Direct Text Selection Layer + Sticky Note Reader Popover -->
       {@const rKey = readNoteCacheKey(origPageIndex)}
       {@const rNotes = readModeNotes[rKey] ?? []}
       {@const rBlocks = readModeBlocks[rKey] ?? []}
@@ -2067,40 +1117,25 @@
   {/snippet}
 
   <!-- Body: Collapsible Thumbnail Sidebar + Document Canvas -->
-  {#if isPdfFormat && !isEditingPdf && (readModeFormCount > 0 || readSelectionText.length > 0)}
+  {#if isPdfFormat && readSelectionText.length > 0}
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
-      class="shrink-0 px-3 py-1 border-b text-[11px] flex items-center justify-between gap-2"
+      class="shrink-0 px-3 py-1 border-b text-[11px] flex items-center justify-end gap-2"
       style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
     >
-      <div class="flex items-center gap-2 min-w-0">
-        {#if readModeFormCount > 0}
-          <span class="font-medium truncate">{strings.pdfFormBannerText(readModeFormCount)}</span>
-          <button
-            type="button"
-            onclick={() => onEnterEdit?.()}
-            class="h-6 px-2.5 rounded-md font-semibold cursor-pointer shrink-0"
-            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-          >
-            {strings.pdfFormFillBtn}
-          </button>
-        {/if}
-      </div>
-      {#if readSelectionText.length > 0}
-        <button
-          type="button"
-          onclick={() => {
-            if (typeof navigator !== 'undefined' && navigator.clipboard) {
-              void navigator.clipboard.writeText(readSelectionText);
-              onShowToast?.(strings.copyCode, 'info');
-            }
-          }}
-          class="h-6 px-2.5 rounded-md font-semibold cursor-pointer shrink-0"
-          style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-        >
-          {strings.pdfCopySelectionBtn}
-        </button>
-      {/if}
+      <button
+        type="button"
+        onclick={() => {
+          if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            void navigator.clipboard.writeText(readSelectionText);
+            onShowToast?.(strings.copyCode, 'info');
+          }
+        }}
+        class="h-6 px-2.5 rounded-md font-semibold cursor-pointer shrink-0"
+        style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+      >
+        {strings.pdfCopySelectionBtn}
+      </button>
     </div>
   {/if}
   <div class="flex-1 min-h-0 flex relative overflow-hidden">
@@ -2140,20 +1175,17 @@
           style="overscroll-behavior: contain;"
         >
           {#each activePageSlots as slot, idx (slot.key)}
-            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
+            {@const dims = getEffectiveDims(slot.origPageIndex)}
             {@const isCurrent = tab.currentPage === idx}
-            {@const isBlank = slot.origPageIndex < 0}
-            {@const isMatch = !isBlank && matchedSet.has(slot.origPageIndex)}
-            {@const isActiveMatch = !isBlank && activeMatchPage === slot.origPageIndex}
-            {@const thumbUrl = !isBlank
-              ? buildFrameUrl(
-                  tab.meta.id,
-                  slot.origPageIndex,
-                  220,
-                  tab.generation,
-                  (tab.rotationDeg + slot.extraRotDeg) % 360,
-                )
-              : ''}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
+            {@const thumbUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              220,
+              tab.generation,
+              tab.rotationDeg % 360,
+            )}
             <button
               use:registerThumb={idx}
               data-thumb-index={idx}
@@ -2175,9 +1207,7 @@
                   paperMode === 'night' ? '#1c1c20' : '#ffffff'
                 }; box-shadow: var(--pin-page-shadow);`}
               >
-                {#if isBlank}
-                  <span class="text-[9px] opacity-60">{strings.pdfOrganizerBlankBadge}</span>
-                {:else if mountedThumbPages[idx] || Math.abs(idx - tab.currentPage) <= 2}
+                {#if mountedThumbPages[idx] || Math.abs(idx - tab.currentPage) <= 2}
                   <img
                     src={thumbUrl}
                     alt={strings.pageLabel(idx + 1)}
@@ -2235,24 +1265,20 @@
       {#if tab.viewMode === 'continuous'}
         <div class="w-full min-h-full flex flex-col items-center gap-3.5 sm:gap-4 pb-6">
           {#each activePageSlots as slot, idx (slot.key)}
-            {@const isBlank = slot.origPageIndex < 0}
-            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
-            {@const displayW = computeDisplayWidthPx(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
+            {@const dims = getEffectiveDims(slot.origPageIndex)}
+            {@const displayW = computeDisplayWidthPx(slot.origPageIndex)}
             {@const fetchW = computeFetchWidthPx(displayW)}
-            {@const frameUrl = !isBlank
-              ? buildFrameUrl(
-                  tab.meta.id,
-                  slot.origPageIndex,
-                  fetchW,
-                  tab.generation,
-                  (tab.rotationDeg + slot.extraRotDeg) % 360,
-                  Boolean(isEditingPdf && studioBridge?.hideNativeAnnotsPages[slot.origPageIndex]),
-                )
-              : ''}
+            {@const frameUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              fetchW,
+              tab.generation,
+              tab.rotationDeg % 360,
+            )}
             {@const mounted = isPageMounted(idx)}
-            {@const isMatch = !isBlank && matchedSet.has(slot.origPageIndex)}
-            {@const isActiveMatch = !isBlank && activeMatchPage === slot.origPageIndex}
-            {@const errMsg = !isBlank ? failedUrls[frameUrl] : undefined}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
+            {@const errMsg = failedUrls[frameUrl]}
 
             <div
               use:registerSlot={idx}
@@ -2298,9 +1324,6 @@
                       {strings.retry}
                     </button>
                   </div>
-                {:else if isBlank}
-                  <div class="w-full h-full"></div>
-                  {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
                 {:else if mounted}
                   {#if !loadedUrls[frameUrl]}
                     <div
@@ -2328,7 +1351,7 @@
                       style={`opacity: ${diffOverlay.opacity};`}
                     />
                   {/if}
-                  {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
+                  {@render renderReadOverlay(slot.origPageIndex, dims, displayW)}
                 {:else}
                   <div
                     class="w-full h-full flex items-center justify-center mono-data text-xs"
@@ -2343,23 +1366,19 @@
         </div>
       {:else if tab.viewMode === 'single'}
         {@const idx = Math.max(0, Math.min(activePageSlots.length - 1, tab.currentPage))}
-        {@const slot = activePageSlots[idx] ?? { key: 'raw-0', origPageIndex: 0, extraRotDeg: 0 }}
-        {@const isBlank = slot.origPageIndex < 0}
-        {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
-        {@const displayW = computeDisplayWidthPx(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
+        {@const slot = activePageSlots[idx] ?? { key: 'raw-0', origPageIndex: 0 }}
+        {@const dims = getEffectiveDims(slot.origPageIndex)}
+        {@const displayW = computeDisplayWidthPx(slot.origPageIndex)}
         {@const fetchW = computeFetchWidthPx(displayW)}
-        {@const frameUrl = !isBlank
-          ? buildFrameUrl(
-              tab.meta.id,
-              slot.origPageIndex,
-              fetchW,
-              tab.generation,
-              (tab.rotationDeg + slot.extraRotDeg) % 360,
-              Boolean(isEditingPdf && studioBridge?.hideNativeAnnotsPages[slot.origPageIndex]),
-            )
-          : ''}
-        {@const isMatch = !isBlank && matchedSet.has(slot.origPageIndex)}
-        {@const errMsg = !isBlank ? failedUrls[frameUrl] : undefined}
+        {@const frameUrl = buildFrameUrl(
+          tab.meta.id,
+          slot.origPageIndex,
+          fetchW,
+          tab.generation,
+          tab.rotationDeg % 360,
+        )}
+        {@const isMatch = matchedSet.has(slot.origPageIndex)}
+        {@const errMsg = failedUrls[frameUrl]}
 
         <div class="w-full min-h-full flex flex-col items-center justify-start">
           <div class="shrink-0 flex flex-col items-stretch" style={`width: ${displayW}px; max-width: none;`}>
@@ -2396,9 +1415,6 @@
                     {strings.retry}
                   </button>
                 </div>
-              {:else if isBlank}
-                <div class="w-full h-full"></div>
-                {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
               {:else}
                 {#if !loadedUrls[frameUrl]}
                   <div
@@ -2426,7 +1442,7 @@
                     style={`opacity: ${diffOverlay.opacity};`}
                   />
                 {/if}
-                {@render renderPageStudioOverlay(slot, idx, dims, displayW)}
+                {@render renderReadOverlay(slot.origPageIndex, dims, displayW)}
               {/if}
             </div>
           </div>
@@ -2437,20 +1453,17 @@
           style="grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));"
         >
           {#each activePageSlots as slot, idx (slot.key)}
-            {@const isBlank = slot.origPageIndex < 0}
-            {@const dims = getEffectiveDims(slot.origPageIndex, slot.extraRotDeg, slot.blankSizePt)}
-            {@const thumbUrl = !isBlank
-              ? buildFrameUrl(
-                  tab.meta.id,
-                  slot.origPageIndex,
-                  320,
-                  tab.generation,
-                  (tab.rotationDeg + slot.extraRotDeg) % 360,
-                )
-              : ''}
+            {@const dims = getEffectiveDims(slot.origPageIndex)}
+            {@const thumbUrl = buildFrameUrl(
+              tab.meta.id,
+              slot.origPageIndex,
+              320,
+              tab.generation,
+              tab.rotationDeg % 360,
+            )}
             {@const isCurrent = tab.currentPage === idx}
-            {@const isMatch = !isBlank && matchedSet.has(slot.origPageIndex)}
-            {@const isActiveMatch = !isBlank && activeMatchPage === slot.origPageIndex}
+            {@const isMatch = matchedSet.has(slot.origPageIndex)}
+            {@const isActiveMatch = activeMatchPage === slot.origPageIndex}
             <button
               use:registerSlot={idx}
               data-page-index={idx}
@@ -2469,9 +1482,7 @@
                   paperMode === 'night' ? '#1c1c20' : '#ffffff'
                 }; box-shadow: var(--pin-page-shadow);`}
               >
-                {#if isBlank}
-                  <span class="text-xs opacity-60">{strings.pdfOrganizerBlankBadge}</span>
-                {:else if mountedMainPages[idx] || Math.abs(idx - tab.currentPage) <= 3}
+                {#if mountedMainPages[idx] || Math.abs(idx - tab.currentPage) <= 3}
                   <img
                     src={thumbUrl}
                     alt={strings.pageLabel(idx + 1)}

@@ -6,33 +6,15 @@ import type {
   EditFileStatus,
   EditSessionMeta,
   LineEnding,
-  OcrCapabilities,
   OverlayState,
   PackStatusInfo,
-  PdfAnnotation,
-  PdfAnnotRemoval,
-  PdfCompressCommandResult,
-  PdfCompressPreset,
   PdfDocumentDiffSummary,
-  PdfExportImagesResult,
-  PdfExtractResult,
-  PdfFormFieldInfo,
-  PdfFormFieldUpdate,
-  PdfHeaderFooterSpec,
   PdfPageAnnotationInspection,
   PdfPageDiffResult,
-  PdfPageOp,
   PdfPageTextInspection,
-  PdfSearchableOcrLine,
-  PdfSplitResult,
-  PdfTextMatchHit,
-  PdfTextReplacement,
-  PdfWatermarkSpec,
   PinPaneSettings,
-  SaveAsPdfResult,
   SaveAsTextResult,
   SavedSessionState,
-  SavePdfResult,
   SaveTextResult,
   SheetWindow,
   TextEditPayload,
@@ -60,12 +42,10 @@ export function buildFrameUrl(
   widthPx: number,
   generation: number,
   rotationDeg = 0,
-  hideAnnots = false,
 ): string {
   const rot = ((rotationDeg % 360) + 360) % 360;
   const clampedWidth = Math.max(120, Math.min(3840, Math.round(widthPx)));
-  const extra = hideAnnots ? '&hideAnnots=1' : '';
-  const path = `frame/${encodeURIComponent(docId)}/${pageIndex}/${clampedWidth}?gen=${generation}&rot=${rot}${extra}`;
+  const path = `frame/${encodeURIComponent(docId)}/${pageIndex}/${clampedWidth}?gen=${generation}&rot=${rot}`;
   return isWindowsWebView() ? `http://pinpane.localhost/${path}` : `pinpane://localhost/${path}`;
 }
 
@@ -352,192 +332,6 @@ export async function inspectPdfPageAnnotations(
     docId,
     pageIndex,
   });
-}
-
-export async function getOcrCapabilities(): Promise<OcrCapabilities> {
-  return invoke<OcrCapabilities>('get_ocr_capabilities');
-}
-
-export async function ocrPdfPage(
-  docId: string,
-  pageIndex: number,
-  languageTag?: string | null,
-): Promise<PdfPageTextInspection> {
-  return invoke<PdfPageTextInspection>('ocr_pdf_page', {
-    docId,
-    pageIndex,
-    languageTag: languageTag ?? null,
-  });
-}
-
-export async function inspectPdfForms(docId: string): Promise<PdfFormFieldInfo[]> {
-  return invoke<PdfFormFieldInfo[]>('inspect_pdf_forms', { docId });
-}
-
-export async function findPdfTextOccurrences(
-  docId: string,
-  query: string,
-  caseSensitive = false,
-  wholeWord = false,
-): Promise<PdfTextMatchHit[]> {
-  return invoke<PdfTextMatchHit[]>('find_pdf_text_occurrences', {
-    docId,
-    query,
-    caseSensitive,
-    wholeWord,
-  });
-}
-
-export async function savePdfEdits(
-  docId: string,
-  pageOps: PdfPageOp[],
-  annotations: PdfAnnotation[],
-  forceOverwrite = false,
-  textReplacements: PdfTextReplacement[] = [],
-  ocrTextLayers: PdfSearchableOcrLine[] = [],
-  removeAnnotIndices: PdfAnnotRemoval[] = [],
-  formFieldUpdates: PdfFormFieldUpdate[] = [],
-  flattenForms = false,
-  watermark: PdfWatermarkSpec | null = null,
-  headerFooter: PdfHeaderFooterSpec | null = null,
-): Promise<SavePdfResult> {
-  return invoke<SavePdfResult>('save_pdf_edits', {
-    docId,
-    pageOps,
-    annotations,
-    removeAnnotIndices,
-    textReplacements,
-    ocrTextLayers,
-    formFieldUpdates,
-    flattenForms,
-    watermark,
-    headerFooter,
-    forceOverwrite,
-  });
-}
-
-export async function savePdfEditsAs(
-  docId: string,
-  targetPath: string,
-  pageOps: PdfPageOp[],
-  annotations: PdfAnnotation[],
-  rebindTab = true,
-  textReplacements: PdfTextReplacement[] = [],
-  ocrTextLayers: PdfSearchableOcrLine[] = [],
-  removeAnnotIndices: PdfAnnotRemoval[] = [],
-  formFieldUpdates: PdfFormFieldUpdate[] = [],
-  flattenForms = false,
-  watermark: PdfWatermarkSpec | null = null,
-  headerFooter: PdfHeaderFooterSpec | null = null,
-): Promise<SaveAsPdfResult> {
-  return invoke<SaveAsPdfResult>('save_pdf_edits_as', {
-    docId,
-    targetPath,
-    pageOps,
-    annotations,
-    removeAnnotIndices,
-    textReplacements,
-    ocrTextLayers,
-    formFieldUpdates,
-    flattenForms,
-    watermark,
-    headerFooter,
-    rebindTab,
-  });
-}
-
-export async function extractPdfPages(
-  docId: string,
-  targetPath: string,
-  pageIndices: number[],
-): Promise<PdfExtractResult> {
-  return invoke<PdfExtractResult>('extract_pdf_pages', {
-    docId,
-    targetPath,
-    pageIndices,
-  });
-}
-
-export async function splitPdfPages(
-  docId: string,
-  outputDir: string,
-  baseName: string,
-  ranges: number[][],
-): Promise<PdfSplitResult> {
-  return invoke<PdfSplitResult>('split_pdf_pages', {
-    docId,
-    outputDir,
-    baseName,
-    ranges,
-  });
-}
-
-export async function exportPdfPagesAsImages(
-  docId: string,
-  outputDir: string,
-  baseName: string,
-  pageIndices: number[],
-  format: 'png' | 'jpeg',
-  dpi: number,
-  jpegQuality = 88,
-): Promise<PdfExportImagesResult> {
-  return invoke<PdfExportImagesResult>('export_pdf_pages_as_images', {
-    docId,
-    outputDir,
-    baseName,
-    pageIndices,
-    format,
-    dpi,
-    jpegQuality,
-  });
-}
-
-export async function compressPdfDocument(
-  docId: string,
-  targetPath: string | null,
-  preset: PdfCompressPreset,
-): Promise<PdfCompressCommandResult> {
-  return invoke<PdfCompressCommandResult>('compress_pdf_document', {
-    docId,
-    targetPath,
-    preset,
-  });
-}
-
-export async function protectPdfDocument(
-  docId: string,
-  targetPath: string,
-  userPassword: string,
-  ownerPassword: string | null,
-  allowPrint: boolean,
-  allowCopy: boolean,
-  allowModify: boolean,
-): Promise<PdfExtractResult> {
-  return invoke<PdfExtractResult>('protect_pdf_document', {
-    docId,
-    targetPath,
-    userPassword,
-    ownerPassword,
-    allowPrint,
-    allowCopy,
-    allowModify,
-  });
-}
-
-export async function unlockPdfDocument(
-  docId: string,
-  targetPath: string,
-  password: string,
-): Promise<PdfExtractResult> {
-  return invoke<PdfExtractResult>('unlock_pdf_document', {
-    docId,
-    targetPath,
-    password,
-  });
-}
-
-export async function isPdfProtected(docId: string): Promise<boolean> {
-  return invoke<boolean>('is_pdf_protected', { docId });
 }
 
 export async function comparePdfDocumentsSummary(

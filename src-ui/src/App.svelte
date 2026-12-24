@@ -951,23 +951,6 @@
     }
   }
 
-  async function handleCompareWithAnotherPdf(sourceDocId: string) {
-    if (!isTauriRuntime()) return;
-    const selected = await open({
-      multiple: false,
-      defaultPath: settings.lastOpenDirectory || undefined,
-      filters: [{ name: strings.openFilters.pdf, extensions: ['pdf'] }],
-    });
-    if (typeof selected !== 'string' || !selected) return;
-    activeTabId = sourceDocId;
-    splitEnabled = true;
-    activePane = 'secondary';
-    const opened = await handleOpenPath(selected);
-    if (opened && activeTab && secondaryTab && activeTab.meta.id !== secondaryTab.meta.id) {
-      pdfDiffEnabled = true;
-    }
-  }
-
   async function handlePickFile() {
     if (!isTauriRuntime()) return;
     const preferred = FILTER_ORDER.includes(settings.lastOpenFilter)
@@ -1127,7 +1110,7 @@
     await executePendingClose(req);
   }
 
-  function handleTabMetaUpdated(nextMeta: DocumentMeta, nextSession?: EditSessionMeta | null) {
+  function handleTabMetaUpdated(nextMeta: DocumentMeta) {
     tabs = tabs.map((t) =>
       t.meta.id === nextMeta.id
         ? {
@@ -1141,14 +1124,15 @@
       title: nextMeta.title,
       format: nextMeta.format,
     });
-    if (nextSession) {
-      setTabEditFromSession(nextSession);
-    }
   }
 
   async function handleEnterEditForTab(docId: string) {
     const target = tabs.find((t) => t.meta.id === docId);
     if (!target) return;
+    if (target.meta.format === 'pdf') {
+      showInfoToast(strings.pdfEditUnavailable);
+      return;
+    }
     editBusyDocId = docId;
     let resolvedId = docId;
     try {
@@ -1695,6 +1679,7 @@
     onCloseOtherTabs={handleCloseOtherTabs}
     onCloseTabsToRight={handleCloseTabsToRight}
     onToggleEditMode={(id) => void handleToggleEditMode(id)}
+    canEditTab={(id) => tabs.find((t) => t.meta.id === id)?.meta.format !== 'pdf'}
     onOpenInSplitView={(id) => void handleOpenInSplitView(id)}
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
@@ -2103,13 +2088,7 @@
               : (paneTab.meta.id === activeTabId ? jumpTarget : null)}
             editState={paneEdit}
             editBusy={editBusyDocId === paneTab.meta.id}
-            editSaveMode={settings.editSaveMode}
             diffOverlay={paneKind === 'secondary' && pdfDiffEnabled ? pdfDiffOverlay : null}
-            onComparePdf={
-              paneTab.meta.format === 'pdf'
-                ? () => void handleCompareWithAnotherPdf(paneTab.meta.id)
-                : undefined
-            }
             onPageChange={(page: number) => {
               tabs = tabs.map((t) =>
                 t.meta.id === paneTab.meta.id ? { ...t, currentPage: page } : t,
@@ -2158,7 +2137,6 @@
             onTypingFocusChange={(focused: boolean) => {
               void setSearchFocusOverride(focused);
             }}
-            onTabMetaUpdated={handleTabMetaUpdated}
             onShowToast={(msg: string, tone: 'info' | 'error' = 'info') => {
               if (tone === 'error') {
                 showErrorStatus(msg);

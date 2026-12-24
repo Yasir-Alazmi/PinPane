@@ -359,8 +359,12 @@ export type PdfAnnotationKind =
   | 'ellipse'
   | 'line'
   | 'ink'
-  | 'image'
-  | 'redact';
+  | 'image';
+
+export interface PdfPageSlot {
+  key: string;
+  origPageIndex: number;
+}
 
 export interface PdfPoint {
   x: number;
@@ -417,47 +421,10 @@ export interface PdfTextBlock {
   angleDeg?: number;
 }
 
-export interface PdfAnnotRemoval {
-  pageIndex: number;
-  annotIndex: number;
-}
-
 export interface PdfPageAnnotationInspection {
   pageIndex: number;
   allSupported: boolean;
   annotations: PdfAnnotation[];
-}
-
-export interface PdfFormFieldInfo {
-  id: string;
-  pageIndex: number;
-  annotIndex: number;
-  fieldName: string;
-  kind: 'text' | 'checkbox' | 'radio' | 'choice' | string;
-  rect: [number, number, number, number];
-  value: string;
-  checked: boolean;
-  onState: string;
-  options: string[];
-  multiline: boolean;
-  readOnly: boolean;
-  maxLen?: number | null;
-  fontSizePt: number;
-  align: 'left' | 'center' | 'right' | string;
-}
-
-export interface PdfFormFieldUpdate {
-  pageIndex: number;
-  annotIndex: number;
-  fieldName: string;
-  value: string;
-}
-
-export interface PdfTextMatchHit {
-  pageIndex: number;
-  rect: [number, number, number, number];
-  matchedText: string;
-  snippet: string;
 }
 
 export interface PdfPageTextInspection {
@@ -466,119 +433,6 @@ export interface PdfPageTextInspection {
   pageHeightPt: number;
   isScannedHint: boolean;
   blocks: PdfTextBlock[];
-}
-
-export interface OcrLanguageInfo {
-  tag: string;
-  displayName: string;
-  nativeName: string;
-}
-
-export interface OcrCapabilities {
-  available: boolean;
-  engine: string;
-  languages: OcrLanguageInfo[];
-  defaultLanguage: string | null;
-}
-
-export interface PdfTextReplacement {
-  id: string;
-  pageIndex: number;
-  origPageIndex: number;
-  origRect: [number, number, number, number];
-  newRect: [number, number, number, number];
-  removeObjectIndices: number[];
-  paintCover: boolean;
-  coverColor: string;
-  newText: string;
-  renderedPngBase64?: string | null;
-  fontSizePt?: number | null;
-  origPdfRect?: [number, number, number, number] | null;
-  baselineYPt?: number | null;
-  originXPt?: number | null;
-  rightXPt?: number | null;
-  origFontName?: string | null;
-  fontFamily?: string | null;
-  bold?: boolean | null;
-  italic?: boolean | null;
-  underline?: boolean | null;
-  strikethrough?: boolean | null;
-  color?: string | null;
-  fillColor?: string | null;
-  align?: 'left' | 'center' | 'right' | null;
-  direction?: 'auto' | 'rtl' | 'ltr' | null;
-  lineHeight?: number | null;
-  opacity?: number | null;
-  movedOrResized?: boolean;
-}
-
-export interface PdfSearchableOcrLine {
-  pageIndex: number;
-  rect: [number, number, number, number];
-  text: string;
-  fontSizePt: number;
-}
-
-export type PdfPageOp =
-  | { op: 'rotate'; pageIndex: number; deltaDeg: number }
-  | { op: 'delete'; pageIndex: number }
-  | { op: 'reorder'; order: number[] }
-  | { op: 'mergeFile'; sourcePath: string; insertAt?: number | null }
-  | { op: 'duplicate'; pageIndex: number; insertAt?: number | null }
-  | { op: 'insertBlank'; insertAt: number; widthPt: number; heightPt: number };
-
-export interface PdfWatermarkSpec {
-  text: string;
-  fontSizePt: number;
-  color: string;
-  opacity: number;
-  angleDeg: number;
-  fontFamily?: string | null;
-  pageIndices: number[];
-}
-
-export interface PdfHeaderFooterSpec {
-  headerLeft: string;
-  headerCenter: string;
-  headerRight: string;
-  footerLeft: string;
-  footerCenter: string;
-  footerRight: string;
-  fontSizePt: number;
-  color: string;
-  marginPt: number;
-  startPageNumber: number;
-  fontFamily?: string | null;
-  pageIndices: number[];
-}
-
-export interface PdfExtractResult {
-  savedPath: string;
-  fileSizeBytes: number;
-  pageCount: number;
-}
-
-export interface PdfSplitResult {
-  createdPaths: string[];
-  partCount: number;
-}
-
-export type PdfCompressPreset = 'lossless' | 'balanced' | 'compact';
-
-export interface PdfExportImagesResult {
-  createdPaths: string[];
-  exportedCount: number;
-}
-
-export interface PdfCompressCommandResult {
-  savedPath: string;
-  beforeBytes: number;
-  afterBytes: number;
-  savedBytes: number;
-  recompressedImages: number;
-  inPlace: boolean;
-  meta: DocumentMeta | null;
-  session: EditSessionMeta | null;
 }
 
 export interface PdfDocumentDiffSummary {
@@ -603,27 +457,6 @@ export interface PdfDiffOverlayState {
   pageIndex: number;
   pngBase64: string;
   opacity: number;
-}
-
-export type SavePdfStatus = 'saved' | 'externalConflict' | 'readOnly' | 'error';
-
-export interface SavePdfResult {
-  status: SavePdfStatus;
-  fileSizeBytes: number | null;
-  pageCount: number | null;
-  meta: DocumentMeta | null;
-  session: EditSessionMeta | null;
-  backupCreated: boolean;
-  detail: string | null;
-}
-
-export interface SaveAsPdfResult {
-  savedPath: string;
-  fileSizeBytes: number;
-  pageCount: number;
-  rebound: boolean;
-  meta: DocumentMeta | null;
-  session: EditSessionMeta | null;
 }
 
 export interface OpenTab {
