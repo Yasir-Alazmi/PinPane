@@ -323,6 +323,9 @@ export interface UiStrings {
   saveDirectModeHint: string;
   exportFormatSelectLabel: string;
   recoveryDraftNotice: string;
+  recoveryDraftStaleNotice: string;
+  draftWriteFailedToast: string;
+  updateBlockedDirtyNotice: string;
   restoreDraftBtn: string;
   discardDraftBtn: string;
   externalConflictNotice: string;
@@ -922,6 +925,10 @@ const AR: UiStrings = {
   saveDirectModeHint: 'وضع الحفظ المباشر مفعّل (Ctrl+S يحفظ فوق الملف مباشرة)',
   exportFormatSelectLabel: 'صيغة التصدير',
   recoveryDraftNotice: 'تم العثور على مسودة عمل غير محفوظة من جلسة سابقة لهذا الملف.',
+  recoveryDraftStaleNotice:
+    'توجد مسودة أقدم، وقد تغيّر الملف بعدها. إن استعدتها وحفظت، حلّت محل النص الموجود في الملف الآن.',
+  draftWriteFailedToast: 'تعذر حفظ مسودة الاستعادة. احفظ الملف الآن.',
+  updateBlockedDirtyNotice: 'احفظ تعديلاتك أو تجاهلها أولًا، ثم ثبّت التحديث.',
   restoreDraftBtn: 'استعادة المسودة',
   discardDraftBtn: 'تجاهل المسودة',
   externalConflictNotice: 'تغيّر الملف على القرص بواسطة برنامج آخر أثناء تعديلك.',
@@ -1605,6 +1612,10 @@ const EN: UiStrings = {
   saveDirectModeHint: 'Direct Save enabled (Ctrl+S writes directly over the original file)',
   exportFormatSelectLabel: 'Target format',
   recoveryDraftNotice: 'An unsaved recovery draft from a previous session was found for this file.',
+  recoveryDraftStaleNotice:
+    "There's an older draft, and the file has changed since. If you restore it and save, it replaces what's in the file now.",
+  draftWriteFailedToast: "Couldn't save the recovery draft. Save the file now.",
+  updateBlockedDirtyNotice: 'Save or discard your changes first, then install the update.',
   restoreDraftBtn: 'Restore Draft',
   discardDraftBtn: 'Discard Draft',
   externalConflictNotice: 'This file was modified externally on disk while you were editing.',

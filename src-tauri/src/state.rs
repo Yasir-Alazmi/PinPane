@@ -278,7 +278,9 @@ impl AppState {
                     detail: "edit session lock poisoned".to_owned(),
                 })?;
             if let Some(session) = sessions.get_mut(doc_id) {
-                session.baseline = baseline;
+                if !keep_old_baseline(session.dirty, clear_dirty_and_history) {
+                    session.baseline = baseline;
+                }
                 if is_read_only {
                     session.capabilities.can_save_in_place = false;
                     if !session
@@ -1190,5 +1192,24 @@ pub fn recover_window_visibility(window: &WebviewWindow) {
             u32::try_from(safe.width.max(360)).unwrap_or(1120),
             u32::try_from(safe.height.max(280)).unwrap_or(760),
         ));
+    }
+}
+
+/// Unsaved edits stay tied to the file version they started from, so a later save still notices
+/// that another program changed the file.
+fn keep_old_baseline(dirty: bool, clear_dirty: bool) -> bool {
+    dirty && !clear_dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unsaved_edits_keep_the_old_baseline() {
+        assert!(keep_old_baseline(true, false));
+        assert!(!keep_old_baseline(true, true));
+        assert!(!keep_old_baseline(false, false));
+        assert!(!keep_old_baseline(false, true));
     }
 }

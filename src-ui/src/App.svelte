@@ -335,7 +335,12 @@
   let splitDragState = { startX: 0, startRatio: 0.5 };
 
   let activeTab = $derived(tabs.find((t) => t.meta.id === activeTabId) ?? null);
-  let secondaryTab = $derived(tabs.find((t) => t.meta.id === secondaryTabId) ?? null);
+  // One file never gets two live editors: the second pane stays empty instead of repeating the first.
+  let secondaryTab = $derived(
+    secondaryTabId === activeTabId
+      ? null
+      : (tabs.find((t) => t.meta.id === secondaryTabId) ?? null),
+  );
   let canCompareSplitPdfs = $derived(
     splitEnabled &&
       activeTab !== null &&
@@ -1271,7 +1276,10 @@
     try {
       await installUpdate();
     } catch (err) {
-      showErrorStatus(String(err));
+      const message = String(err);
+      showErrorStatus(
+        message.includes('UPDATE_BLOCKED_DIRTY') ? strings.updateBlockedDirtyNotice : message,
+      );
     } finally {
       installingUpdate = false;
     }

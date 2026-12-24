@@ -540,6 +540,7 @@ async fn check_public_release(
 }
 
 pub async fn install_pending_update(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    ensure_no_dirty(&state.list_dirty_doc_ids())?;
     let mut pending = state.take_pending_update();
     if pending.is_none() {
         let check = check_github_update(app, state).await;
@@ -558,8 +559,8 @@ pub async fn install_pending_update(app: &AppHandle, state: &AppState) -> Result
     let app_for_chunk = app.clone();
     let app_for_finish = app.clone();
 
-    update
-        .download_and_install(
+    let package = update
+        .download(
             move |chunk_len, total_bytes| {
                 let total_dl =
                     downloaded.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
@@ -589,7 +590,16 @@ pub async fn install_pending_update(app: &AppHandle, state: &AppState) -> Result
             },
         )
         .await
-        .map_err(|e| format!("Update download/install failed: {e}"))?;
+        .map_err(|e| format!("Update download failed: {e}"))?;
+
+    // On Windows `install` closes the app, and the user may have typed during the download.
+    if let Err(blocked) = ensure_no_dirty(&state.list_dirty_doc_ids()) {
+        state.set_pending_update(Some(update));
+        return Err(blocked);
+    }
+    update
+        .install(package)
+        .map_err(|e| format!("Update install failed: {e}"))?;
 
     let _ = app.emit(
         "app://update-progress",
@@ -609,9 +619,26 @@ pub async fn install_pending_update(app: &AppHandle, state: &AppState) -> Result
     Ok(())
 }
 
+fn ensure_no_dirty(dirty_doc_ids: &[String]) -> Result<(), String> {
+    if dirty_doc_ids.is_empty() {
+        Ok(())
+    } else {
+        Err("UPDATE_BLOCKED_DIRTY".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_edits_block_the_update() {
+        assert!(ensure_no_dirty(&[]).is_ok());
+        assert_eq!(
+            ensure_no_dirty(&["doc".to_owned()]),
+            Err("UPDATE_BLOCKED_DIRTY".to_owned())
+        );
+    }
 
     #[test]
     fn matches_asset_api_url_from_browser_download_url_or_encoded_name()

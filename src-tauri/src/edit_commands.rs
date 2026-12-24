@@ -105,26 +105,25 @@ pub fn exit_edit_mode(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    {
+    let was_dirty = {
         let mut guard = state
             .edit_sessions
             .write()
             .map_err(|_| "edit session lock poisoned".to_owned())?;
-        if let Some(session) = guard.get(&doc_id)
-            && session.dirty
-            && !discard_changes
-        {
+        let dirty = guard.get(&doc_id).is_some_and(|s| s.dirty);
+        if dirty && !discard_changes {
             return Err("UNSAVED_CHANGES".to_owned());
         }
         guard.remove(&doc_id);
-    }
+        dirty
+    };
 
     if let Ok(mut text_guard) = state.text_edit_meta.write() {
         text_guard.remove(&doc_id);
     }
     if let Ok(entry) = state.get_entry(&doc_id) {
         let draft_path = state.draft_path_for(&entry.canonical_path);
-        if draft_path.exists() {
+        if exit_deletes_draft(was_dirty) && draft_path.exists() {
             let _ = std::fs::remove_file(draft_path);
         }
     }
@@ -134,6 +133,12 @@ pub fn exit_edit_mode(
         o.edit_focus_override = keep_override;
     });
     Ok(())
+}
+
+/// Leaving with unsaved edits means the user chose to discard them. Without edits, a draft on disk
+/// is an older one the user has not decided about yet, so it stays.
+fn exit_deletes_draft(was_dirty: bool) -> bool {
+    was_dirty
 }
 
 /// Synchronize UI dirty/undo flags with Rust's authoritative close-guard registry.
