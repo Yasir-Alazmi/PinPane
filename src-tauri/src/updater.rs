@@ -597,9 +597,12 @@ pub async fn install_pending_update(app: &AppHandle, state: &AppState) -> Result
         state.set_pending_update(Some(update));
         return Err(blocked);
     }
-    update
-        .install(package)
-        .map_err(|e| format!("Update install failed: {e}"))?;
+    // The Windows installer ends the app without `RunEvent::Exit`, so stop the sidecars here.
+    state.packs.shutdown_all();
+    if let Err(err) = update.install(package) {
+        state.packs.cancel_shutdown();
+        return Err(format!("Update install failed: {err}"));
+    }
 
     let _ = app.emit(
         "app://update-progress",

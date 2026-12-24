@@ -168,6 +168,10 @@
     return null;
   }
 
+  function isPackStoppedError(err: unknown): boolean {
+    return String(err).includes('PACK_STOPPED:');
+  }
+
   function formatCompactMb(bytes: number | null | undefined): string {
     if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '0 MB';
     if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -704,6 +708,9 @@
   async function hydrateTab(target: OpenTab): Promise<string | null> {
     if (target.hydrated !== false) return target.meta.id;
     const oldId = target.meta.id;
+    if (target.error) {
+      tabs = tabs.map((t) => (t.meta.id === oldId ? { ...t, error: null } : t));
+    }
     try {
       const meta = await openDocument(target.meta.path);
       const vsPatch = viewStateToTabPatch(target.savedViewState);
@@ -724,6 +731,12 @@
       }
       return meta.id;
     } catch (err) {
+      if (isPackStoppedError(err)) {
+        tabs = tabs.map((t) =>
+          t.meta.id === oldId ? { ...t, error: strings.packStoppedNotice } : t,
+        );
+        return null;
+      }
       tabs = tabs.filter((t) => t.meta.id !== oldId);
       if (activeTabId === oldId) {
         activeTabId = tabs[0]?.meta.id ?? null;
@@ -931,7 +944,7 @@
         };
         return false;
       }
-      showErrorStatus(String(err));
+      showErrorStatus(isPackStoppedError(err) ? strings.packStoppedNotice : String(err));
       return false;
     }
   }
@@ -1223,6 +1236,8 @@
     settingsOpen = true;
     overlay = await setSettingsFocusOverride(true);
     if (tab === 'packs') {
+      // Local status first, so "stop" shows up even when the catalog request is slow or offline.
+      packs = await listPacks().catch(() => packs);
       void handleRefreshPacks();
     }
   }
@@ -2069,8 +2084,20 @@
         </div>
       {/if}
     {:else if paneTab.hydrated === false}
-      <div class="h-full w-full flex items-center justify-center p-4 text-xs" style="background-color: var(--pin-canvas); color: var(--pin-text-subtle);">
-        {strings.loadingDocument}
+      <div class="h-full w-full flex flex-col items-center justify-center gap-2 p-4 text-xs" style="background-color: var(--pin-canvas); color: var(--pin-text-subtle);">
+        {#if paneTab.error}
+          <p role="alert">{paneTab.error}</p>
+          <button
+            type="button"
+            onclick={() => void hydrateTab(paneTab)}
+            class="px-3 py-1 rounded-md font-medium cursor-pointer"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            {strings.retry}
+          </button>
+        {:else}
+          {strings.loadingDocument}
+        {/if}
       </div>
     {:else}
       {@const paneEdit = getTabEdit(paneTab.meta.id)}

@@ -18,6 +18,8 @@ use pack_sdk::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::state::FlagGuard;
+
 const GITHUB_OWNER: &str = "Yasir-Alazmi";
 const GITHUB_REPO: &str = "PinPane";
 const PACKS_HTTP_USER_AGENT: &str = "PinPane-Packs/0.3";
@@ -62,6 +64,12 @@ impl SidecarPack {
     const fn disabled_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_DISABLED:office-engine",
+        }
+    }
+
+    const fn stopped_error(self) -> &'static str {
+        match self {
+            Self::Office => "PACK_STOPPED:office-engine",
         }
     }
 
@@ -147,59 +155,98 @@ fn validate_sidecar_handshake(pack: SidecarPack, handshake: &PackHandshake) -> R
     Ok(())
 }
 
+/// Handle to the sidecar process that works while another thread is blocked reading its reply.
+#[derive(Clone)]
+struct SidecarControl {
+    pid: u32,
+    child: Arc<Mutex<Child>>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl SidecarControl {
+    fn kill(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Kill on purpose: the call in flight then reports `PACK_STOPPED` instead of a crash.
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.kill();
+    }
+
+    fn is_alive(&self) -> bool {
+        self.child
+            .lock()
+            .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)))
+    }
+}
+
 struct SidecarRuntime {
     pack_id: &'static str,
-    child: Child,
+    control: SidecarControl,
     stdin: BufWriter<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     next_req_id: u64,
     last_used_at: Instant,
-    pid: u32,
 }
 
 impl SidecarRuntime {
-    fn spawn(pack: SidecarPack, bin_path: &Path) -> Result<Self, String> {
+    /// Resolve and start the sidecar while holding `slot`, so a stop, disable or exit either
+    /// happens first (nothing starts) or finds the new process in `slot`.
+    fn spawn_command(
+        pack: SidecarPack,
+        make_cmd: impl FnOnce() -> Result<Command, String>,
+        slot: &Mutex<Option<SidecarControl>>,
+        blocked: impl FnOnce() -> bool,
+    ) -> Result<Self, String> {
         let pack_id = pack.pack_id();
-        let mut cmd = Command::new(bin_path);
+        let mut slot = slot
+            .lock()
+            .map_err(|_| format!("{pack_id} sidecar control lock poisoned"))?;
+        *slot = None;
+        if blocked() {
+            return Err(pack.stopped_error().to_owned());
+        }
+
+        let mut cmd = make_cmd()?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         configure_background_command(&mut cmd);
-
         let mut child = cmd.spawn().map_err(|err| {
             format!(
                 "Failed spawning {pack_id} sidecar at {}: {err}",
-                bin_path.display()
+                Path::new(cmd.get_program()).display()
             )
         })?;
-        let pid = child.id();
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| format!("{pack_id} sidecar stdin pipe unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| format!("{pack_id} sidecar stdout pipe unavailable"))?;
+        let pipes = child.stdin.take().zip(child.stdout.take());
+        let control = SidecarControl {
+            pid: child.id(),
+            child: Arc::new(Mutex::new(child)),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let Some((stdin, stdout)) = pipes else {
+            control.kill();
+            return Err(format!("{pack_id} sidecar pipes unavailable"));
+        };
+        *slot = Some(control.clone());
 
-        let mut runtime = Self {
+        Ok(Self {
             pack_id,
-            child,
+            control,
             stdin: BufWriter::new(stdin),
             stdout: BufReader::new(stdout),
             next_req_id: 1,
             last_used_at: Instant::now(),
-            pid,
-        };
+        })
+    }
 
-        let handshake: PackHandshake = runtime.call(PackMethod::Handshake)?;
-        if let Err(err) = validate_sidecar_handshake(pack, &handshake) {
-            runtime.shutdown_best_effort();
-            return Err(err);
-        }
-
-        runtime.last_used_at = Instant::now();
-        Ok(runtime)
+    fn handshake(&mut self, pack: SidecarPack) -> Result<(), String> {
+        let handshake: PackHandshake = self.call(PackMethod::Handshake)?;
+        validate_sidecar_handshake(pack, &handshake)
     }
 
     fn call<T: serde::de::DeserializeOwned>(&mut self, method: PackMethod) -> Result<T, String> {
@@ -249,29 +296,6 @@ impl SidecarRuntime {
         serde_json::from_value(result_val)
             .map_err(|e| format!("Failed decoding sidecar RPC payload: {e}"))
     }
-
-    fn shutdown_best_effort(&mut self) {
-        let req = PackRequest {
-            id: self.next_req_id,
-            method: PackMethod::Shutdown,
-        };
-        if serde_json::to_writer(&mut self.stdin, &req).is_ok()
-            && self.stdin.write_all(b"\n").is_ok()
-            && self.stdin.flush().is_ok()
-        {
-            let mut line = String::new();
-            let _ = self.stdout.read_line(&mut line);
-        }
-
-        for _ in 0..10 {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +316,10 @@ pub struct PackManager {
     office_downloading: AtomicBool,
     office_last_error: RwLock<Option<String>>,
     office_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
+    /// Separate short-lived lock: `office_runtime` stays locked for a whole conversion.
+    office_control: Mutex<Option<SidecarControl>>,
+    shutting_down: AtomicBool,
+    replacing: AtomicBool,
     watchdog_active: Arc<AtomicBool>,
     install_lock: tauri::async_runtime::Mutex<()>,
 }
@@ -319,6 +347,9 @@ impl PackManager {
             office_downloading: AtomicBool::new(false),
             office_last_error: RwLock::new(None),
             office_runtime: Arc::new(Mutex::new(None)),
+            office_control: Mutex::new(None),
+            shutting_down: AtomicBool::new(false),
+            replacing: AtomicBool::new(false),
             watchdog_active: Arc::new(AtomicBool::new(false)),
             install_lock: tauri::async_runtime::Mutex::new(()),
         }
@@ -344,20 +375,9 @@ impl PackManager {
             .map(|g| g.clone())
             .unwrap_or(None);
         let pid = self
-            .sidecar_runtime(pack)
-            .lock()
-            .ok()
-            .and_then(|mut g| {
-                if let Some(rt) = g.as_mut() {
-                    if let Ok(Some(_)) = rt.child.try_wait() {
-                        *g = None;
-                        return None;
-                    }
-                    Some(rt.pid)
-                } else {
-                    None
-                }
-            });
+            .current_control(pack)
+            .filter(SidecarControl::is_alive)
+            .map(|control| control.pid);
 
         let remote_entry = catalog.and_then(|m| m.find_pack(pack.pack_id())).cloned();
         let remote_artifact = remote_entry
@@ -566,7 +586,7 @@ impl PackManager {
         self.sidecar_downloading_flag(pack)
             .store(true, Ordering::SeqCst);
         self.clear_sidecar_error(pack);
-        self.emit_packs_changed(app);
+        self.emit_packs_changed(Some(app));
 
         let res = self.install_sidecar_pack_inner(pack, settings_token, app).await;
         self.sidecar_downloading_flag(pack)
@@ -574,7 +594,7 @@ impl PackManager {
 
         match res {
             Ok(status) => {
-                self.emit_packs_changed(app);
+                self.emit_packs_changed(Some(app));
                 Ok(status)
             }
             Err(err) => {
@@ -587,7 +607,7 @@ impl PackManager {
                     None,
                     Some(err.clone()),
                 );
-                self.emit_packs_changed(app);
+                self.emit_packs_changed(Some(app));
                 Err(err)
             }
         }
@@ -727,6 +747,7 @@ impl PackManager {
             }
         };
 
+        let _replacing = FlagGuard::activate(&self.replacing);
         self.stop_sidecar_internal(pack);
 
         let final_version_dir = pack_root.join(&remote_entry.version);
@@ -781,7 +802,11 @@ impl PackManager {
             .ok_or_else(|| format!("Installed pack '{pack_id}' status unavailable"))
     }
 
-    pub fn uninstall_pack(&self, pack_id: &str, app: &AppHandle) -> Result<PackStatusInfo, String> {
+    pub fn uninstall_pack(
+        &self,
+        pack_id: &str,
+        app: Option<&AppHandle>,
+    ) -> Result<PackStatusInfo, String> {
         if pack_id == TEXT_EDITOR_PACK_ID {
             return Err("Built-in text editor pack cannot be uninstalled; disable it instead.".to_owned());
         }
@@ -789,18 +814,21 @@ impl PackManager {
             return Err(format!("Pack '{pack_id}' is not installed."));
         };
 
-        self.stop_sidecar_internal(pack);
-        let pack_root = self.packs_dir.join(pack.pack_id());
-        if pack_root.exists() {
-            fs::remove_dir_all(&pack_root)
-                .map_err(|e| format!("Failed removing installed pack files: {e}"))?;
-        }
-
+        // Registry first: a call waiting for the sidecar must not start it again.
         self.update_and_persist_registry(|reg| {
             *reg.sidecar_record_mut(pack) = None;
         })?;
+        self.stop_sidecar_internal(pack);
+        let pack_root = self.packs_dir.join(pack.pack_id());
+        let removed = if pack_root.exists() {
+            fs::remove_dir_all(&pack_root)
+                .map_err(|e| format!("Failed removing installed pack files: {e}"))
+        } else {
+            Ok(())
+        };
         self.clear_sidecar_error(pack);
         self.emit_packs_changed(app);
+        removed?;
 
         self.find_pack_status(pack.pack_id())
             .ok_or_else(|| format!("Pack '{pack_id}' status unavailable"))
@@ -810,7 +838,7 @@ impl PackManager {
         &self,
         pack_id: &str,
         enabled: bool,
-        app: &AppHandle,
+        app: Option<&AppHandle>,
     ) -> Result<PackStatusInfo, String> {
         if pack_id == TEXT_EDITOR_PACK_ID {
             self.update_and_persist_registry(|reg| {
@@ -838,23 +866,27 @@ impl PackManager {
             return Err(pack.required_error().to_owned());
         }
 
-        if !enabled {
-            self.stop_sidecar_internal(pack);
-        }
-
         self.update_and_persist_registry(|reg| {
             if let Some(rec) = reg.sidecar_record_mut(pack).as_mut() {
                 rec.enabled = enabled;
             }
             reg.set_sideload_enabled(pack, enabled);
         })?;
+        // Registry first: a call waiting for the sidecar must not start it again.
+        if !enabled {
+            self.stop_sidecar_internal(pack);
+        }
         self.clear_sidecar_error(pack);
         self.emit_packs_changed(app);
         self.find_pack_status(pack.pack_id())
             .ok_or_else(|| format!("Pack '{pack_id}' status missing"))
     }
 
-    pub fn stop_pack_runtime(&self, pack_id: &str, app: &AppHandle) -> Result<PackStatusInfo, String> {
+    pub fn stop_pack_runtime(
+        &self,
+        pack_id: &str,
+        app: Option<&AppHandle>,
+    ) -> Result<PackStatusInfo, String> {
         let Some(pack) = SidecarPack::from_pack_id(pack_id) else {
             return self
                 .find_pack_status(pack_id)
@@ -868,7 +900,13 @@ impl PackManager {
 
     /// Cleanly terminate any running pack sidecars (window close, tray Quit, Drop).
     pub fn shutdown_all(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         self.stop_sidecar_internal(SidecarPack::Office);
+    }
+
+    /// Allow sidecars again when the app keeps running after `shutdown_all` (failed update install).
+    pub fn cancel_shutdown(&self) {
+        self.shutting_down.store(false, Ordering::SeqCst);
     }
 
     /// Clear Core's converted Office PDF cache directory without loading `engine-office`.
@@ -909,11 +947,7 @@ impl PackManager {
             return Err(format!("Not an Office format: {format:?}"));
         }
 
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
-            SidecarResolution::Missing => return Err(SidecarPack::Office.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Office.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
+        self.ready_binary(SidecarPack::Office)?;
 
         if format.is_ooxml_archive() {
             SafeArchiveGuard::default()
@@ -957,7 +991,6 @@ impl PackManager {
             }
 
             let mut meta: DocumentMeta = self.call_office_rpc(
-                &sidecar_bin,
                 PackMethod::OfficeInspect {
                     doc_id: doc_id.to_owned(),
                     path: path.to_path_buf(),
@@ -965,7 +998,6 @@ impl PackManager {
                 app,
             )?;
             let convert_res: OfficeConvertResult = self.call_office_rpc(
-                &sidecar_bin,
                 PackMethod::OfficeConvertToPdf {
                     path: path.to_path_buf(),
                     cache_dir: self.office_cache_dir.clone(),
@@ -982,7 +1014,6 @@ impl PackManager {
         }
 
         let meta: DocumentMeta = self.call_office_rpc(
-            &sidecar_bin,
             PackMethod::OfficeInspect {
                 doc_id: doc_id.to_owned(),
                 path: path.to_path_buf(),
@@ -997,13 +1028,8 @@ impl PackManager {
         path: &Path,
         app: Option<&AppHandle>,
     ) -> Result<String, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
-            SidecarResolution::Missing => return Err(SidecarPack::Office.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Office.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
+        self.ready_binary(SidecarPack::Office)?;
         let res: OfficeExtractTextResult = self.call_office_rpc(
-            &sidecar_bin,
             PackMethod::OfficeExtractText {
                 path: path.to_path_buf(),
             },
@@ -1014,57 +1040,85 @@ impl PackManager {
 
     fn call_office_rpc<T: serde::de::DeserializeOwned>(
         &self,
-        bin_path: &Path,
         method: PackMethod,
         app: Option<&AppHandle>,
     ) -> Result<T, String> {
-        self.call_sidecar_rpc(SidecarPack::Office, bin_path, method, app)
+        self.call_sidecar_rpc(SidecarPack::Office, method, app)
     }
 
     fn call_sidecar_rpc<T: serde::de::DeserializeOwned>(
         &self,
         pack: SidecarPack,
-        bin_path: &Path,
         method: PackMethod,
         app: Option<&AppHandle>,
     ) -> Result<T, String> {
-        let mut spawned_now = false;
+        self.call_sidecar_with(
+            pack,
+            || self.ready_binary(pack).map(Command::new),
+            method,
+            app,
+        )
+    }
+
+    fn call_sidecar_with<T: serde::de::DeserializeOwned>(
+        &self,
+        pack: SidecarPack,
+        make_cmd: impl FnOnce() -> Result<Command, String>,
+        method: PackMethod,
+        app: Option<&AppHandle>,
+    ) -> Result<T, String> {
+        let pack_id = pack.pack_id();
+        let method_name = method_name(&method);
+        let started_at = Instant::now();
+
         let result = {
             let mut guard = self
                 .sidecar_runtime(pack)
                 .lock()
-                .map_err(|_| format!("{} sidecar lock poisoned", pack.pack_id()))?;
-
-            let needs_spawn = match guard.as_mut() {
-                Some(rt) => matches!(rt.child.try_wait(), Ok(Some(_))),
-                None => true,
+                .map_err(|_| format!("{pack_id} sidecar lock poisoned"))?;
+            let reused = guard.take().filter(|rt| rt.control.is_alive());
+            let fresh = reused.is_none();
+            let runtime = match reused {
+                Some(rt) => Ok(rt),
+                None => SidecarRuntime::spawn_command(pack, make_cmd, self.control_slot(pack), || {
+                    self.shutting_down.load(Ordering::SeqCst)
+                        || self.replacing.load(Ordering::SeqCst)
+                }),
             };
-            if needs_spawn {
-                *guard = Some(SidecarRuntime::spawn(pack, bin_path)?);
-                spawned_now = true;
-            }
-
-            let rt = guard
-                .as_mut()
-                .ok_or_else(|| format!("{} sidecar unavailable", pack.pack_id()))?;
-            let call_res = rt.call(method);
-            if call_res.is_err() {
-                rt.shutdown_best_effort();
-                *guard = None;
-            }
-            call_res
+            runtime.and_then(|mut rt| {
+                if fresh && let Some(app_handle) = app {
+                    // Before the handshake, so the UI can offer "stop" during the first conversion.
+                    self.emit_packs_changed(app);
+                    self.ensure_idle_watchdog(app_handle.clone());
+                }
+                let res = if fresh { rt.handshake(pack) } else { Ok(()) }
+                    .and_then(|()| rt.call(method));
+                if res.is_ok() {
+                    *guard = Some(rt);
+                    return res;
+                }
+                // Read before our own kill, which is cleanup and not a user stop.
+                let stopped = rt.control.stopped.load(Ordering::SeqCst);
+                rt.control.kill();
+                self.release_control(pack, &rt.control);
+                if stopped {
+                    Err(pack.stopped_error().to_owned())
+                } else {
+                    res
+                }
+            })
         };
 
-        if spawned_now && let Some(app_handle) = app {
-            self.emit_packs_changed(app_handle);
-            self.ensure_idle_watchdog(app_handle.clone());
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(err) if err == pack.stopped_error() => "stopped",
+            Err(_) => "error",
+        };
+        let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tracing::info!(pack_id, method = method_name, duration_ms, outcome, "sidecar call");
+        if result.is_err() {
+            self.emit_packs_changed(app);
         }
-        if result.is_err()
-            && let Some(app_handle) = app
-        {
-            self.emit_packs_changed(app_handle);
-        }
-
         result
     }
 
@@ -1072,33 +1126,30 @@ impl PackManager {
         if self.watchdog_active.swap(true, Ordering::SeqCst) {
             return;
         }
-        let office_arc = Arc::clone(&self.office_runtime);
+        let runtime = Arc::clone(&self.office_runtime);
         let active_flag = Arc::clone(&self.watchdog_active);
 
         std::thread::spawn(move || {
-            let runtimes = [office_arc];
             loop {
                 std::thread::sleep(WATCHDOG_POLL_INTERVAL);
                 let mut did_shutdown = false;
                 let mut any_alive = false;
 
-                for runtime_arc in &runtimes {
-                    if let Ok(mut guard) = runtime_arc.try_lock() {
-                        if let Some(rt) = guard.as_mut() {
-                            if let Ok(Some(_)) = rt.child.try_wait() {
-                                *guard = None;
-                                did_shutdown = true;
-                            } else if rt.last_used_at.elapsed() >= SIDECAR_IDLE_TIMEOUT {
-                                rt.shutdown_best_effort();
-                                *guard = None;
-                                did_shutdown = true;
-                            } else {
-                                any_alive = true;
-                            }
+                if let Ok(mut guard) = runtime.try_lock() {
+                    if let Some(rt) = guard.as_ref() {
+                        if !rt.control.is_alive() {
+                            *guard = None;
+                            did_shutdown = true;
+                        } else if rt.last_used_at.elapsed() >= SIDECAR_IDLE_TIMEOUT {
+                            rt.control.kill();
+                            *guard = None;
+                            did_shutdown = true;
+                        } else {
+                            any_alive = true;
                         }
-                    } else {
-                        any_alive = true;
                     }
+                } else {
+                    any_alive = true;
                 }
 
                 if did_shutdown {
@@ -1110,9 +1161,7 @@ impl PackManager {
                 }
                 if !any_alive {
                     active_flag.store(false, Ordering::SeqCst);
-                    let rearmed = runtimes.iter().any(|r| {
-                        r.try_lock().map(|g| g.is_some()).unwrap_or(true)
-                    });
+                    let rearmed = runtime.try_lock().map(|g| g.is_some()).unwrap_or(true);
                     if rearmed && !active_flag.swap(true, Ordering::SeqCst) {
                         continue;
                     }
@@ -1140,11 +1189,38 @@ impl PackManager {
         }
     }
 
-    fn stop_sidecar_internal(&self, pack: SidecarPack) {
-        if let Ok(mut guard) = self.sidecar_runtime(pack).lock()
-            && let Some(mut rt) = guard.take()
+    fn control_slot(&self, pack: SidecarPack) -> &Mutex<Option<SidecarControl>> {
+        match pack {
+            SidecarPack::Office => &self.office_control,
+        }
+    }
+
+    fn current_control(&self, pack: SidecarPack) -> Option<SidecarControl> {
+        self.control_slot(pack).lock().ok().and_then(|g| g.clone())
+    }
+
+    fn release_control(&self, pack: SidecarPack, control: &SidecarControl) {
+        if let Ok(mut slot) = self.control_slot(pack).lock()
+            && slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(&current.child, &control.child))
         {
-            rt.shutdown_best_effort();
+            *slot = None;
+        }
+    }
+
+    /// Never waits for the runtime lock, which a hung conversion would hold forever.
+    fn stop_sidecar_internal(&self, pack: SidecarPack) {
+        if let Some(control) = self.current_control(pack) {
+            control.stop();
+        }
+    }
+
+    fn ready_binary(&self, pack: SidecarPack) -> Result<PathBuf, String> {
+        match self.resolve_sidecar_execution(pack) {
+            SidecarResolution::Missing => Err(pack.required_error().to_owned()),
+            SidecarResolution::Disabled => Err(pack.disabled_error().to_owned()),
+            SidecarResolution::Ready { binary_path } => Ok(binary_path),
         }
     }
 
@@ -1205,8 +1281,10 @@ impl PackManager {
         self.list_packs().into_iter().find(|p| p.id == pack_id)
     }
 
-    fn emit_packs_changed(&self, app: &AppHandle) {
-        let _ = app.emit("app://packs-changed", self.list_packs());
+    fn emit_packs_changed(&self, app: Option<&AppHandle>) {
+        if let Some(app) = app {
+            let _ = app.emit("app://packs-changed", self.list_packs());
+        }
     }
 
     fn clear_sidecar_error(&self, pack: SidecarPack) {
@@ -1238,6 +1316,17 @@ impl PackManager {
 impl Drop for PackManager {
     fn drop(&mut self) {
         self.shutdown_all();
+    }
+}
+
+/// Log-safe name: `PackMethod` itself carries file paths.
+const fn method_name(method: &PackMethod) -> &'static str {
+    match method {
+        PackMethod::Handshake => "handshake",
+        PackMethod::OfficeInspect { .. } => "officeInspect",
+        PackMethod::OfficeConvertToPdf { .. } => "officeConvertToPdf",
+        PackMethod::OfficeExtractText { .. } => "officeExtractText",
+        PackMethod::Shutdown => "shutdown",
     }
 }
 
@@ -1755,5 +1844,174 @@ mod tests {
             ..office_hs
         };
         assert!(validate_sidecar_handshake(SidecarPack::Office, &bad_proto).is_err());
+    }
+
+    /// A sidecar that never answers: the call hangs in the handshake holding the runtime lock.
+    fn silent_command() -> Result<Command, String> {
+        #[cfg(windows)]
+        let cmd = {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep 60"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("60");
+            cmd
+        };
+        Ok(cmd)
+    }
+
+    fn extract_method() -> PackMethod {
+        PackMethod::OfficeExtractText {
+            path: PathBuf::from("deck.ppt"),
+        }
+    }
+
+    type CallThread = std::thread::JoinHandle<Result<OfficeExtractTextResult, String>>;
+
+    type HungManager = (PathBuf, Arc<PackManager>, CallThread, SidecarControl);
+
+    /// Manager with one call already hanging in another thread, and that call's process.
+    fn hung_manager(label: &str) -> Result<HungManager, Box<dyn std::error::Error>> {
+        let root = make_temp_dir(label)?;
+        let mgr = Arc::new(PackManager::initialize(
+            "0.6.3".to_owned(),
+            root.join("cfg"),
+            root.join("data"),
+            root.join("cache"),
+        ));
+        let worker = Arc::clone(&mgr);
+        let call = std::thread::spawn(move || {
+            worker.call_sidecar_with(SidecarPack::Office, silent_command, extract_method(), None)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(control) = mgr.current_control(SidecarPack::Office) {
+                return Ok((root, mgr, call, control));
+            }
+            if Instant::now() > deadline {
+                return Err("sidecar did not start".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn join_error(call: CallThread) -> Result<String, Box<dyn std::error::Error>> {
+        call.join()
+            .map_err(|_| "call thread panicked")?
+            .err()
+            .ok_or_else(|| "expected an error".into())
+    }
+
+    #[test]
+    fn stopping_a_hung_sidecar_returns_quickly_and_reports_stopped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mgr, call, control) = hung_manager("hungstop")?;
+
+        let asked = Instant::now();
+        let status = mgr.find_pack_status(OFFICE_PACK_ID).ok_or("status")?;
+        assert!(asked.elapsed() < Duration::from_millis(200));
+        assert_eq!(status.pid, Some(control.pid));
+
+        let asked = Instant::now();
+        mgr.stop_sidecar_internal(SidecarPack::Office);
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert_eq!(join_error(call)?, "PACK_STOPPED:office-engine");
+        assert!(!control.is_alive());
+        assert!(mgr.current_control(SidecarPack::Office).is_none());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_kills_a_hung_sidecar_and_blocks_waiting_calls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mgr, call, control) = hung_manager("hungexit")?;
+        let worker = Arc::clone(&mgr);
+        let waiting: CallThread = std::thread::spawn(move || {
+            worker.call_sidecar_with(
+                SidecarPack::Office,
+                || Err("must not start a process".to_owned()),
+                extract_method(),
+                None,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(200));
+
+        let asked = Instant::now();
+        mgr.shutdown_all();
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        assert!(!control.is_alive());
+        assert_eq!(join_error(call)?, "PACK_STOPPED:office-engine");
+        assert_eq!(join_error(waiting)?, "PACK_STOPPED:office-engine");
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_the_pack_blocks_waiting_calls() -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mgr, call, _control) = hung_manager("hungoff")?;
+        let binary_path = root.join("fake-pack.exe");
+        fs::write(&binary_path, b"not a program")?;
+        mgr.update_and_persist_registry(|reg| {
+            reg.office_pack = Some(InstalledSidecarRecord {
+                version: "0.6.3".to_owned(),
+                enabled: true,
+                binary_path,
+                installed_bytes: 1,
+                sha256: String::new(),
+                supported_extensions: Vec::new(),
+                capabilities: Vec::new(),
+            });
+        })?;
+        let worker = Arc::clone(&mgr);
+        let waiting: CallThread = std::thread::spawn(move || {
+            worker.call_sidecar_rpc(SidecarPack::Office, extract_method(), None)
+        });
+        std::thread::sleep(Duration::from_millis(200));
+
+        mgr.set_pack_enabled(OFFICE_PACK_ID, false, None)?;
+        assert_eq!(join_error(call)?, "PACK_STOPPED:office-engine");
+        assert_eq!(join_error(waiting)?, "PACK_DISABLED:office-engine");
+        assert!(mgr.current_control(SidecarPack::Office).is_none());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn sidecar_that_exits_by_itself_is_a_plain_error() -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("selfexit")?;
+        let mgr = PackManager::initialize(
+            "0.6.3".to_owned(),
+            root.join("cfg"),
+            root.join("data"),
+            root.join("cache"),
+        );
+        let exits_at_once = || {
+            #[cfg(windows)]
+            let cmd = {
+                let mut cmd = Command::new("cmd");
+                cmd.args(["/C", "exit"]);
+                cmd
+            };
+            #[cfg(not(windows))]
+            let cmd = Command::new("true");
+            Ok(cmd)
+        };
+        let err = mgr
+            .call_sidecar_with::<OfficeExtractTextResult>(
+                SidecarPack::Office,
+                exits_at_once,
+                extract_method(),
+                None,
+            )
+            .err()
+            .ok_or("expected an error")?;
+        assert!(!err.contains("PACK_STOPPED"), "{err}");
+        assert!(mgr.current_control(SidecarPack::Office).is_none());
+        fs::remove_dir_all(&root)?;
+        Ok(())
     }
 }

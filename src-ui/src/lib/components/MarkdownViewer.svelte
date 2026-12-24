@@ -71,6 +71,8 @@
   let readerBodyRef = $state<HTMLDivElement | null>(null);
   let rawText = $state('');
   let loading = $state(true);
+  let loadError = $state('');
+  let loadAttempt = $state(0);
   let fontSize = $state(15);
   let constrainedWidth = $state(true);
   let viewMode = $state<'rendered' | 'raw'>('rendered');
@@ -124,13 +126,14 @@
   });
 
   let currentDocId = $derived(tab.meta.id);
-  let loadedDocId = '';
+  let loadedKey = '';
   let restoringScroll = false;
 
   $effect(() => {
     const docId = currentDocId;
-    if (docId === loadedDocId) return;
-    loadedDocId = docId;
+    const loadKey = `${docId}:${loadAttempt}`;
+    if (loadKey === loadedKey) return;
+    loadedKey = loadKey;
 
     // Read initial per-tab view state untracked so scroll/mode updates never re-trigger loading.
     const { fmt, savedMode, savedScroll } = untrack(() => ({
@@ -141,6 +144,7 @@
 
     viewMode = savedMode ?? (fmt === 'plaintext' ? 'raw' : 'rendered');
     rawText = '';
+    loadError = '';
     loading = true;
     restoringScroll = true;
     matchCursor = 0;
@@ -151,9 +155,10 @@
         if (cancelled) return;
         rawText = content;
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        rawText = '';
+        const message = String(err);
+        loadError = message.includes('PACK_STOPPED:') ? strings.packStoppedNotice : message;
       })
       .finally(() => {
         if (cancelled) return;
@@ -469,6 +474,18 @@
   >
     {#if loading}
       <div class="text-xs" style="color: var(--pin-text-subtle);">{strings.loadingDocument}</div>
+    {:else if loadError}
+      <div class="flex flex-col items-start gap-2 text-xs" style="color: var(--pin-text-subtle);">
+        <p role="alert">{loadError}</p>
+        <button
+          type="button"
+          onclick={() => (loadAttempt += 1)}
+          class="px-3 py-1 rounded-md font-medium cursor-pointer"
+          style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+        >
+          {strings.retry}
+        </button>
+      </div>
     {:else}
       <div class={constrainedWidth ? 'w-full max-w-[72ch] mx-auto min-w-0' : 'w-full min-w-0'}>
         {#if isLegacyOffice}

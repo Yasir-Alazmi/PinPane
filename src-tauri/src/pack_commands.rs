@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use pack_sdk::PackStatusInfo;
 use tauri::{AppHandle, State};
 
+use crate::packs::PackManager;
 use crate::state::AppState;
 
 #[tauri::command]
@@ -34,29 +37,40 @@ pub async fn install_pack(
 }
 
 #[tauri::command]
-pub fn uninstall_pack(
+pub async fn uninstall_pack(
     pack_id: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PackStatusInfo, String> {
-    state.packs.uninstall_pack(&pack_id, &app)
+    run_blocking(&state, move |packs| packs.uninstall_pack(&pack_id, Some(&app))).await
 }
 
 #[tauri::command]
-pub fn set_pack_enabled(
+pub async fn set_pack_enabled(
     pack_id: String,
     enabled: bool,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PackStatusInfo, String> {
-    state.packs.set_pack_enabled(&pack_id, enabled, &app)
+    run_blocking(&state, move |packs| packs.set_pack_enabled(&pack_id, enabled, Some(&app))).await
 }
 
 #[tauri::command]
-pub fn stop_pack_runtime(
+pub async fn stop_pack_runtime(
     pack_id: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PackStatusInfo, String> {
-    state.packs.stop_pack_runtime(&pack_id, &app)
+    run_blocking(&state, move |packs| packs.stop_pack_runtime(&pack_id, Some(&app))).await
+}
+
+/// These calls wait for the sidecar process to die, so they stay off the main thread.
+async fn run_blocking(
+    state: &AppState,
+    task: impl FnOnce(&PackManager) -> Result<PackStatusInfo, String> + Send + 'static,
+) -> Result<PackStatusInfo, String> {
+    let packs = Arc::clone(&state.packs);
+    tauri::async_runtime::spawn_blocking(move || task(&packs))
+        .await
+        .map_err(|e| format!("Pack task failed: {e}"))?
 }

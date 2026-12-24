@@ -373,6 +373,7 @@ export interface UiStrings {
   packPromptInstallBtn: string;
   packPromptEnableBtn: string;
   packPromptInstallingBtn: string;
+  packStoppedNotice: string;
   packPromptManageBtn: string;
 
   // PDF viewing
@@ -889,6 +890,7 @@ const AR: UiStrings = {
   packPromptInstallBtn: 'تثبيت والمتابعة',
   packPromptEnableBtn: 'تفعيل والمتابعة',
   packPromptInstallingBtn: 'جارٍ التجهيز...',
+  packStoppedNotice: 'أُوقف التحويل.',
   packPromptManageBtn: 'إدارة الحزم',
 
   pdfToolNote: 'ملاحظة',
@@ -1404,6 +1406,7 @@ const EN: UiStrings = {
   packPromptInstallBtn: 'Install & Continue',
   packPromptEnableBtn: 'Enable & Continue',
   packPromptInstallingBtn: 'Installing...',
+  packStoppedNotice: 'Conversion stopped.',
   packPromptManageBtn: 'Manage Packs',
 
   pdfToolNote: 'Sticky Note',
