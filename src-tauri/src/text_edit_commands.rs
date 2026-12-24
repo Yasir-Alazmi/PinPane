@@ -37,6 +37,8 @@ pub struct TextEditPayload {
     pub baseline_fingerprint: FileFingerprint,
     pub has_recovery_draft: bool,
     pub recovery_draft_content: Option<String>,
+    /// The file on disk changed after this draft was written.
+    pub recovery_draft_is_stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,18 +111,17 @@ fn read_text_payload_from_disk(
 
     let baseline_fingerprint = FileFingerprint::capture(&path).map_err(|e| e.to_string())?;
 
-    let (has_recovery_draft, recovery_draft_content) = if check_draft && draft_path.is_file() {
+    let recovery_draft = if check_draft && draft_path.is_file() {
         fs::read_to_string(&draft_path)
             .ok()
             .and_then(|raw| serde_json::from_str::<RecoveryDraftFile>(&raw).ok())
-            .filter(|draft| {
-                draft.baseline_blake3 == baseline_fingerprint.blake3_hex
-                    && draft.content != decoded.content
-            })
-            .map_or((false, None), |draft| (true, Some(draft.content)))
+            .filter(|draft| draft.content != decoded.content)
     } else {
-        (false, None)
+        None
     };
+    let recovery_draft_is_stale = recovery_draft
+        .as_ref()
+        .is_some_and(|draft| draft.baseline_blake3 != baseline_fingerprint.blake3_hex);
 
     let runtime = TextEditRuntimeMeta {
         encoding: decoded.encoding,
@@ -138,8 +139,9 @@ fn read_text_payload_from_disk(
         is_read_only,
         is_large_file: file_size_bytes > LARGE_TEXT_WARNING_BYTES,
         baseline_fingerprint,
-        has_recovery_draft,
-        recovery_draft_content,
+        has_recovery_draft: recovery_draft.is_some(),
+        recovery_draft_content: recovery_draft.map(|draft| draft.content),
+        recovery_draft_is_stale,
     };
 
     Ok(ReadDiskResult { payload, runtime })
@@ -188,15 +190,21 @@ pub async fn read_text_document_for_edit(
 pub async fn write_text_recovery_draft(
     doc_id: String,
     content: String,
+    conflicts_with_disk: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
     let draft_path = state.draft_path_for(&entry.canonical_path);
-    let baseline_blake3 = state
-        .edit_sessions
-        .read()
-        .ok()
-        .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.blake3_hex.clone()));
+    let baseline_blake3 = if conflicts_with_disk {
+        // Matches no file, so after a crash the draft is offered with the "file has changed" warning.
+        Some(String::new())
+    } else {
+        state
+            .edit_sessions
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.blake3_hex.clone()))
+    };
     let path_for_fallback = entry.original_path.clone();
 
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
@@ -534,10 +542,18 @@ pub async fn reload_text_document(
     let doc_id_clone = doc_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<ReadDiskResult, String> {
+        let result = read_text_payload_from_disk(
+            doc_id_clone,
+            path,
+            draft_path.clone(),
+            encoding_override,
+            false,
+        )?;
+        // Only after the read worked: until then the draft may be the only copy of the text.
         if draft_path.exists() {
             let _ = fs::remove_file(&draft_path);
         }
-        read_text_payload_from_disk(doc_id_clone, path, draft_path, encoding_override, false)
+        Ok(result)
     })
     .await
     .map_err(|e| format!("Failed reloading text document: {e}"))??;
@@ -597,4 +613,67 @@ pub async fn check_edit_file_status(
     })
     .await
     .map_err(|e| format!("Failed checking file status: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn read_with_draft(
+        name: &str,
+        file_text: &str,
+        draft_text: &str,
+        draft_matches_file: bool,
+    ) -> Result<TextEditPayload, Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "pinpane-draft-{name}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("note.txt");
+        let draft_path = dir.join("note.draft.json");
+        fs::write(&path, file_text)?;
+        let baseline_blake3 = if draft_matches_file {
+            FileFingerprint::capture(&path)?.blake3_hex
+        } else {
+            "fingerprint-of-an-older-version".to_owned()
+        };
+        let draft = RecoveryDraftFile {
+            baseline_blake3,
+            content: draft_text.to_owned(),
+        };
+        fs::write(&draft_path, serde_json::to_vec(&draft)?)?;
+        let result = read_text_payload_from_disk("doc".to_owned(), path, draft_path, None, true);
+        fs::remove_dir_all(&dir)?;
+        Ok(result?.payload)
+    }
+
+    #[test]
+    fn matching_draft_is_offered() -> TestResult {
+        let payload = read_with_draft("matching", "on disk", "typed", true)?;
+        assert!(payload.has_recovery_draft);
+        assert_eq!(payload.recovery_draft_content.as_deref(), Some("typed"));
+        assert!(!payload.recovery_draft_is_stale);
+        Ok(())
+    }
+
+    #[test]
+    fn draft_older_than_the_file_is_offered_as_stale() -> TestResult {
+        let payload = read_with_draft("stale", "changed on disk", "typed", false)?;
+        assert!(payload.has_recovery_draft);
+        assert_eq!(payload.recovery_draft_content.as_deref(), Some("typed"));
+        assert!(payload.recovery_draft_is_stale);
+        Ok(())
+    }
+
+    #[test]
+    fn draft_equal_to_the_file_is_not_offered() -> TestResult {
+        let payload = read_with_draft("equal", "same", "same", false)?;
+        assert!(!payload.has_recovery_draft);
+        assert!(payload.recovery_draft_content.is_none());
+        assert!(!payload.recovery_draft_is_stale);
+        Ok(())
+    }
 }

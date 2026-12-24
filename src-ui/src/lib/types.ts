@@ -61,6 +61,7 @@ export interface TextEditPayload {
   baselineFingerprint: FileFingerprint;
   hasRecoveryDraft: boolean;
   recoveryDraftContent: string | null;
+  recoveryDraftIsStale: boolean;
 }
 
 export interface SaveTextResult {

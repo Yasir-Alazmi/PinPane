@@ -274,8 +274,12 @@ export async function readTextDocumentForEdit(
   });
 }
 
-export async function writeTextRecoveryDraft(docId: string, content: string): Promise<void> {
-  return invoke<void>('write_text_recovery_draft', { docId, content });
+export async function writeTextRecoveryDraft(
+  docId: string,
+  content: string,
+  conflictsWithDisk: boolean,
+): Promise<void> {
+  return invoke<void>('write_text_recovery_draft', { docId, content, conflictsWithDisk });
 }
 
 export async function clearTextRecoveryDraft(docId: string): Promise<void> {

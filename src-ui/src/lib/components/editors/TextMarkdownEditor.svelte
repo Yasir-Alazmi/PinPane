@@ -54,14 +54,16 @@
     toggleTaskCheckboxLine,
   } from '../../markdown/parser';
   import {
+    fileOpsSettled,
     getDraftSnapshot,
+    getTabEdit,
     isTabActivelyEditing,
     patchTabEdit,
     registerTabEditorController,
     setDraftSnapshot,
     setTabEditFromSession,
+    trackFileOp,
     unregisterTabEditorController,
-    type TabEditEntry,
   } from '../../stores/editState.svelte';
   import type {
     DocumentMeta,
@@ -85,7 +87,6 @@
     isRtl: boolean;
     isDark: boolean;
     strings: UiStrings;
-    editState?: TabEditEntry;
     editSaveMode?: EditSaveMode;
     initialScrollRatio?: number;
     onTelemetry?: (info: { lineCount: number; wordCount: number; fontSize: number }) => void;
@@ -104,7 +105,6 @@
     isRtl,
     isDark,
     strings,
-    editState,
     editSaveMode = 'safeCopyPrompt',
     initialScrollRatio = 0,
     onTelemetry,
@@ -129,7 +129,8 @@
   let loadErrorDetail = $state('');
 
   let docContent = $state('');
-  let savedBaselineContent = $state('');
+  // Null when the file could not be read, so nothing counts as saved.
+  let savedBaselineContent = $state<string | null>('');
   let encoding = $state<TextEncoding>('utf8');
   let lineEnding = $state<LineEnding>('lf');
   let savedLineEnding: LineEnding = 'lf';
@@ -138,8 +139,10 @@
   let fileSizeBytes = $state(0);
 
   let recoveryDraftContent = $state<string | null>(null);
+  let recoveryDraftIsStale = $state(false);
   let externalConflictOpen = $state(false);
   let encodingLossPending = $state(false);
+  let encodingLossForced = false;
   let saveDecisionOpen = $state(false);
   let saveDecisionBusy = $state(false);
   let pendingExitAfterSave = $state(false);
@@ -165,7 +168,13 @@
   let syncingEditorScroll = false;
   let checkingExternal = false;
   let mountedDocId = '';
-  let lastSentDirty = false;
+  // After this the props describe whichever tab is on screen, not the one this editor opened.
+  let destroyed = false;
+  let draftPendingSince: number | null = null;
+  let draftFailureShown = false;
+  let draftQueue: Promise<void> = Promise.resolve();
+  // Null forces the next sync, for when Rust may have reset its own flag.
+  let lastSentDirty: boolean | null = null;
   let lastSentCanUndo = false;
   let lastSentCanRedo = false;
 
@@ -482,15 +491,55 @@
     }, delay);
   }
 
+  function editorReady(): boolean {
+    return !destroyed && !loading && loadErrorKind === 'none' && recoveryDraftContent === null;
+  }
+
+  function currentText(): string {
+    if (view) return view.state.doc.toString();
+    return getDraftSnapshot<string>(mountedDocId) ?? docContent;
+  }
+
+  function setExternalConflict(open: boolean) {
+    externalConflictOpen = open;
+    patchTabEdit(mountedDocId, { externalConflict: open });
+  }
+
+  // Draft writes and deletes run one at a time, so an old write cannot land after a newer delete.
+  function queueDraft(text: string | null) {
+    const docId = mountedDocId;
+    draftQueue = draftQueue.then(async () => {
+      if (!isTabActivelyEditing(docId)) return;
+      try {
+        if (text === null) {
+          await clearTextRecoveryDraft(docId);
+        } else {
+          await writeTextRecoveryDraft(docId, text, externalConflictOpen);
+        }
+      } catch {
+        if (text === null || draftFailureShown || !isTabActivelyEditing(docId)) return;
+        draftFailureShown = true;
+        onShowToast?.(strings.draftWriteFailedToast, 'error');
+      }
+    });
+  }
+
   function scheduleDraftWrite(text: string, dirty: boolean) {
     if (draftTimer) clearTimeout(draftTimer);
-    if (!dirty) return;
-    const docId = mountedDocId || tab.meta.id;
+    draftTimer = null;
+    if (!dirty) {
+      draftPendingSince = null;
+      queueDraft(null);
+      return;
+    }
+    // Wait for a pause in typing, but never leave more than 5 seconds of it unwritten.
+    draftPendingSince ??= Date.now();
+    const wait = Math.max(0, Math.min(1500, 5000 - (Date.now() - draftPendingSince)));
     draftTimer = setTimeout(() => {
       draftTimer = null;
-      if (!isTabActivelyEditing(docId)) return;
-      void writeTextRecoveryDraft(docId, text).catch(() => undefined);
-    }, 1500);
+      draftPendingSince = null;
+      queueDraft(text);
+    }, wait);
   }
 
   function syncDirtyAndTelemetry(text: string, cmState: EditorState) {
@@ -621,18 +670,29 @@
     });
   }
 
+  async function openEditor(text: string) {
+    docContent = text;
+    previewSource = text;
+    await tick();
+    if (destroyed || !isTabActivelyEditing(mountedDocId)) return;
+    mountEditor(text);
+    if (view) syncDirtyAndTelemetry(text, view.state);
+    runJsonValidation(text);
+  }
+
   async function applyLoadedPayload(payload: TextEditPayload) {
-    const docId = mountedDocId || tab.meta.id;
-    if (!isTabActivelyEditing(docId)) return;
-    const inMemoryDraft = editState?.isDirty ? getDraftSnapshot<string>(docId) : undefined;
-    const initialContent = inMemoryDraft !== undefined ? inMemoryDraft : payload.content;
+    const docId = mountedDocId;
+    const entry = getTabEdit(docId);
+    const inMemoryDraft = entry.isDirty ? getDraftSnapshot<string>(docId) : undefined;
 
     savedBaselineContent = payload.content;
-    docContent = initialContent;
-    previewSource = initialContent;
+    docContent = payload.content;
     encoding = payload.encoding;
-    lineEnding = payload.lineEnding;
     savedLineEnding = payload.lineEnding;
+    lineEnding =
+      inMemoryDraft !== undefined && entry.textFormat
+        ? entry.textFormat.lineEnding
+        : payload.lineEnding;
     isReadOnly = payload.isReadOnly;
     isLargeFile = payload.isLargeFile;
     fileSizeBytes = payload.fileSizeBytes;
@@ -640,13 +700,14 @@
       inMemoryDraft === undefined && payload.hasRecoveryDraft
         ? payload.recoveryDraftContent
         : null;
-    externalConflictOpen = false;
+    recoveryDraftIsStale = payload.recoveryDraftIsStale;
+    setExternalConflict(inMemoryDraft !== undefined && entry.externalConflict);
     encodingLossPending = false;
     loadErrorKind = 'none';
     loadErrorDetail = '';
-    lastSentDirty = Boolean(editState?.isDirty);
-    lastSentCanUndo = Boolean(editState?.canUndo);
-    lastSentCanRedo = Boolean(editState?.canRedo);
+    lastSentDirty = null;
+    lastSentCanUndo = entry.canUndo;
+    lastSentCanRedo = entry.canRedo;
 
     if (isMarkdownFile) {
       editorMode =
@@ -658,27 +719,45 @@
     }
 
     loading = false;
-    await tick();
-    if (!isTabActivelyEditing(docId)) return;
-    mountEditor(initialContent);
-    if (view) {
-      syncDirtyAndTelemetry(initialContent, view.state);
-    }
-    runJsonValidation(initialContent);
+    // The user decides about an old draft before typing, so the two never compete.
+    if (recoveryDraftContent !== null) return;
+    await openEditor(inMemoryDraft ?? payload.content);
   }
 
   async function loadDocument(encodingOverride: TextEncoding | null = null) {
-    const docId = mountedDocId || tab.meta.id;
+    const docId = mountedDocId;
     loading = true;
     loadErrorKind = 'none';
     loadErrorDetail = '';
+    await fileOpsSettled(docId);
+    if (destroyed || !isTabActivelyEditing(docId)) return;
+    const entry = getTabEdit(docId);
+    const unsavedFormat = entry.isDirty ? entry.textFormat : null;
     try {
-      const payload = await readTextDocumentForEdit(tab.meta.id, encodingOverride);
+      const payload = await readTextDocumentForEdit(
+        docId,
+        encodingOverride ?? unsavedFormat?.encoding ?? null,
+      );
+      if (destroyed || !isTabActivelyEditing(docId)) return;
       await applyLoadedPayload(payload);
     } catch (err) {
-      if (!isTabActivelyEditing(docId)) return;
-      const msg = String(err);
+      if (destroyed || !isTabActivelyEditing(docId)) return;
       loading = false;
+      const unsavedText = getTabEdit(docId).isDirty ? getDraftSnapshot<string>(docId) : undefined;
+      if (unsavedText !== undefined) {
+        // The file is gone or unreadable: keep the unsaved text on screen and let the user place it.
+        savedBaselineContent = null;
+        if (unsavedFormat) {
+          encoding = unsavedFormat.encoding;
+          lineEnding = unsavedFormat.lineEnding;
+          savedLineEnding = unsavedFormat.lineEnding;
+        }
+        lastSentDirty = null;
+        setExternalConflict(true);
+        await openEditor(unsavedText);
+        return;
+      }
+      const msg = String(err);
       if (msg.includes('INVALID_UTF8:')) {
         loadErrorKind = 'invalidUtf8';
       } else if (msg.includes('FILE_TOO_LARGE:')) {
@@ -690,6 +769,27 @@
       }
       loadErrorDetail = msg;
     }
+  }
+
+  async function handleRestoreDraft() {
+    const draft = recoveryDraftContent;
+    if (draft === null) return;
+    recoveryDraftContent = null;
+    await openEditor(draft);
+    if (view) scheduleDraftWrite(draft, true);
+  }
+
+  async function handleDiscardDraft() {
+    try {
+      await clearTextRecoveryDraft(mountedDocId);
+    } catch (err) {
+      onShowToast?.(String(err), 'error');
+      return;
+    }
+    // "Restore" may have been pressed while the delete was running.
+    if (destroyed || recoveryDraftContent === null) return;
+    recoveryDraftContent = null;
+    await openEditor(docContent);
   }
 
   function replaceEntireDoc(nextText: string, clearHistoryBaseline = false) {
@@ -705,6 +805,7 @@
       previewSource = nextText;
       mountEditor(nextText);
       if (view) syncDirtyAndTelemetry(nextText, view.state);
+      scheduleDraftWrite(nextText, false);
       runJsonValidation(nextText);
       return;
     }
@@ -728,34 +829,88 @@
     return `${dir}${stem}.${targetExt}`;
   }
 
-  async function finalizeSaveResult(res: SaveTextResult, writtenContent: string): Promise<boolean> {
+  /**
+   * Rust has just marked the tab clean with `diskText` on disk. Re-checks against what the user has
+   * now, and returns true only when nothing newer is left unsaved.
+   */
+  function settleAgainstDisk(diskText: string): boolean {
+    const docId = mountedDocId;
+    if (!isTabActivelyEditing(docId)) return true;
+    savedBaselineContent = diskText;
+    lastSentDirty = null;
+    const text = currentText();
+    const newer = text !== diskText || lineEnding !== savedLineEnding;
+    if (view) {
+      syncDirtyAndTelemetry(text, view.state);
+      scheduleDraftWrite(text, newer);
+    } else {
+      patchTabEdit(docId, { isDirty: newer, textFormat: { encoding, lineEnding } });
+      void setEditDirty(docId, newer, lastSentCanUndo, lastSentCanRedo).catch(() => undefined);
+      queueDraft(newer ? text : null);
+    }
+    return !newer;
+  }
+
+  /** Runs one write or reload at a time, and lets the tab's next editor wait for it to finish. */
+  async function runFileOp(op: () => Promise<boolean>): Promise<boolean> {
+    if (!editorReady() || saveDecisionBusy) return false;
+    const docId = mountedDocId;
+    saveDecisionBusy = true;
+    patchTabEdit(docId, { saving: true });
+    try {
+      await fileOpsSettled(docId);
+      if (!editorReady()) return false;
+      return await trackFileOp(
+        docId,
+        (async () => {
+          // A draft write still running would land after Rust deletes the draft.
+          await draftQueue;
+          try {
+            return await op();
+          } finally {
+            await draftQueue;
+          }
+        })(),
+      );
+    } catch (err) {
+      saveDecisionOpen = false;
+      pendingExitAfterSave = false;
+      onShowToast?.(String(err), 'error');
+      return false;
+    } finally {
+      saveDecisionBusy = false;
+      patchTabEdit(docId, { saving: false });
+    }
+  }
+
+  function finishPendingExit(settled: boolean) {
+    const exit = pendingExitAfterSave && settled && !destroyed;
+    pendingExitAfterSave = false;
+    if (exit) onExitComplete?.();
+  }
+
+  function finalizeSaveResult(
+    res: SaveTextResult,
+    writtenContent: string,
+    meta: DocumentMeta,
+    forced: boolean,
+  ): boolean {
     if (res.status === 'saved') {
-      savedBaselineContent = writtenContent;
       encoding = res.encoding ?? encoding;
-      lineEnding = res.lineEnding ?? lineEnding;
-      savedLineEnding = lineEnding;
+      savedLineEnding = res.lineEnding ?? savedLineEnding;
       fileSizeBytes = res.fileSizeBytes ?? fileSizeBytes;
-      externalConflictOpen = false;
+      setExternalConflict(false);
       encodingLossPending = false;
-      recoveryDraftContent = null;
-      if (draftTimer) {
-        clearTimeout(draftTimer);
-        draftTimer = null;
-      }
-      if (res.baseline) {
-        patchTabEdit(tab.meta.id, { isDirty: false });
-      }
-      if (view) {
-        syncDirtyAndTelemetry(writtenContent, view.state);
-      }
-      onTabMetaUpdated?.({ ...tab.meta, fileSizeBytes });
-      onContentSynced?.(writtenContent);
+      saveDecisionOpen = false;
+      const settled = settleAgainstDisk(writtenContent);
+      onTabMetaUpdated?.({ ...meta, fileSizeBytes });
+      if (!destroyed) onContentSynced?.(writtenContent);
       onShowToast?.(strings.savedToast, 'info');
-      return true;
+      finishPendingExit(settled);
+      return settled;
     }
     if (res.status === 'externalConflict') {
-      externalConflictOpen = true;
-      onShowToast?.(strings.externalConflictNotice, 'error');
+      showConflictInsteadOfSaving();
       return false;
     }
     if (res.status === 'readOnly') {
@@ -765,6 +920,7 @@
     }
     if (res.status === 'encodingLoss') {
       encodingLossPending = true;
+      encodingLossForced = forced;
       onShowToast?.(strings.encodingLossNotice, 'error');
       return false;
     }
@@ -772,106 +928,87 @@
     return false;
   }
 
+  function showConflictInsteadOfSaving() {
+    setExternalConflict(true);
+    saveDecisionOpen = false;
+    pendingExitAfterSave = false;
+    onShowToast?.(strings.externalConflictNotice, 'error');
+  }
+
   async function performReplaceOriginal(forceOverwrite = false, overrideEncoding?: TextEncoding): Promise<boolean> {
-    const content = view ? view.state.doc.toString() : docContent;
-    const targetEncoding = overrideEncoding ?? encoding;
-    saveDecisionBusy = true;
-    patchTabEdit(tab.meta.id, { saving: true });
-    try {
+    return runFileOp(async () => {
+      if (externalConflictOpen && !forceOverwrite) {
+        showConflictInsteadOfSaving();
+        return false;
+      }
+      const meta = tab.meta;
+      const content = currentText();
       const res = await saveTextDocument(
-        tab.meta.id,
+        mountedDocId,
         content,
         forceOverwrite,
         lineEnding,
-        targetEncoding,
+        overrideEncoding ?? encoding,
       );
-      const ok = await finalizeSaveResult(res, content);
-      if (ok) {
-        saveDecisionOpen = false;
-        if (pendingExitAfterSave) {
-          pendingExitAfterSave = false;
-          onExitComplete?.();
-        }
-      }
-      return ok;
-    } catch (err) {
-      saveDecisionOpen = false;
-      pendingExitAfterSave = false;
-      onShowToast?.(String(err), 'error');
-      return false;
-    } finally {
-      saveDecisionBusy = false;
-      patchTabEdit(tab.meta.id, { saving: false });
-    }
+      return finalizeSaveResult(res, content, meta, forceOverwrite);
+    });
   }
 
   async function performSaveAsNewFile(rebindTab = true, customExt?: string): Promise<boolean> {
-    const content = view ? view.state.doc.toString() : docContent;
-    const ext = customExt || fileExt || (isMarkdownFile ? 'md' : 'txt');
-    const chosen = await saveFileDialog({
-      defaultPath: suggestTargetPath(ext),
-      filters: [buildFilterForExt(ext)],
-    });
-    if (!chosen || typeof chosen !== 'string') return false;
+    return runFileOp(async () => {
+      const ext = customExt || fileExt || (isMarkdownFile ? 'md' : 'txt');
+      const chosen = await saveFileDialog({
+        defaultPath: suggestTargetPath(ext),
+        filters: [buildFilterForExt(ext)],
+      });
+      if (!chosen || typeof chosen !== 'string' || destroyed) return false;
 
-    let payloadToWrite = content;
-    if (!rebindTab && ext === 'html' && isMarkdownFile) {
-      payloadToWrite = renderStandaloneHtml(
-        tab.meta.title,
-        content,
-        isRtl || effectiveDirMode === 'rtl',
-        strings.blockedRemoteImage,
-      );
-    } else if (!rebindTab && ext === 'json' && isJsonFile) {
-      try {
-        payloadToWrite = `${JSON.stringify(JSON.parse(content), null, 2)}\n`;
-      } catch {
-        // Keep raw text if invalid
+      const content = currentText();
+      const writtenLineEnding = lineEnding;
+      let payloadToWrite = content;
+      if (!rebindTab && ext === 'html' && isMarkdownFile) {
+        payloadToWrite = renderStandaloneHtml(
+          tab.meta.title,
+          content,
+          isRtl || effectiveDirMode === 'rtl',
+          strings.blockedRemoteImage,
+        );
+      } else if (!rebindTab && ext === 'json' && isJsonFile) {
+        try {
+          payloadToWrite = `${JSON.stringify(JSON.parse(content), null, 2)}\n`;
+        } catch {
+          // Keep raw text if invalid
+        }
       }
-    }
 
-    saveDecisionBusy = true;
-    patchTabEdit(tab.meta.id, { saving: true });
-    try {
       const res = await saveTextDocumentAs(
-        tab.meta.id,
+        mountedDocId,
         chosen,
         payloadToWrite,
         rebindTab,
-        lineEnding,
+        writtenLineEnding,
         ext === 'html' ? 'utf8' : encoding,
       );
-      if (res.rebound && res.meta && res.session) {
-        savedBaselineContent = payloadToWrite;
-        savedLineEnding = lineEnding;
-        isReadOnly = false;
-        externalConflictOpen = false;
-        encodingLossPending = false;
-        recoveryDraftContent = null;
-        fileSizeBytes = res.fileSizeBytes;
-        setTabEditFromSession(res.session);
-        if (view) syncDirtyAndTelemetry(payloadToWrite, view.state);
-        onTabMetaUpdated?.(res.meta);
-        onContentSynced?.(payloadToWrite);
-        onShowToast?.(strings.savedToast, 'info');
-      } else {
-        onShowToast?.(strings.exportedToast, 'info');
-      }
       saveDecisionOpen = false;
-      if (rebindTab && pendingExitAfterSave) {
+      if (!res.rebound || !res.meta || !res.session) {
         pendingExitAfterSave = false;
-        onExitComplete?.();
+        onShowToast?.(strings.exportedToast, 'info');
+        return true;
       }
-      return true;
-    } catch (err) {
-      saveDecisionOpen = false;
-      pendingExitAfterSave = false;
-      onShowToast?.(String(err), 'error');
-      return false;
-    } finally {
-      saveDecisionBusy = false;
-      patchTabEdit(tab.meta.id, { saving: false });
-    }
+
+      savedLineEnding = writtenLineEnding;
+      isReadOnly = false;
+      encodingLossPending = false;
+      fileSizeBytes = res.fileSizeBytes;
+      if (isTabActivelyEditing(mountedDocId)) setTabEditFromSession(res.session);
+      setExternalConflict(false);
+      const settled = settleAgainstDisk(content);
+      onTabMetaUpdated?.(res.meta);
+      if (!destroyed) onContentSynced?.(content);
+      onShowToast?.(strings.savedToast, 'info');
+      finishPendingExit(settled);
+      return settled;
+    });
   }
 
   async function handleControllerSave(options?: {
@@ -879,7 +1016,7 @@
     forcePrompt?: boolean;
     directReplace?: boolean;
   }): Promise<boolean> {
-    if (loading || loadErrorKind !== 'none') return false;
+    if (!editorReady() || saveDecisionBusy) return false;
     pendingExitAfterSave = Boolean(options?.exitAfter);
 
     const direct =
@@ -894,30 +1031,10 @@
   }
 
   async function handleWindowFocusCheck() {
-    if (loading || loadErrorKind !== 'none' || checkingExternal) return;
+    if (!editorReady() || checkingExternal || saveDecisionBusy) return;
     checkingExternal = true;
     try {
-      const status = await checkEditFileStatus(tab.meta.id);
-      isReadOnly = status.diskReadOnly;
-      if (!status.matchesDisk) {
-        const curText = view ? view.state.doc.toString() : docContent;
-        const currentlyDirty =
-          curText !== savedBaselineContent || lineEnding !== savedLineEnding;
-        if (!currentlyDirty && status.diskExists) {
-          const refreshed = await reloadTextDocument(tab.meta.id, encoding);
-          savedLineEnding = refreshed.lineEnding;
-          lineEnding = refreshed.lineEnding;
-          replaceEntireDoc(refreshed.content, true);
-          fileSizeBytes = refreshed.fileSizeBytes;
-          encoding = refreshed.encoding;
-          isReadOnly = refreshed.isReadOnly;
-          onContentSynced?.(refreshed.content);
-          onTabMetaUpdated?.({ ...tab.meta, fileSizeBytes: refreshed.fileSizeBytes });
-          onShowToast?.(strings.externalAutoReloadToast, 'info');
-        } else {
-          externalConflictOpen = true;
-        }
-      }
+      await trackFileOp(mountedDocId, syncWithDiskOnFocus());
     } catch {
       // Ignore background focus check failures
     } finally {
@@ -925,11 +1042,56 @@
     }
   }
 
+  async function syncWithDiskOnFocus() {
+    const docId = mountedDocId;
+    const meta = tab.meta;
+    const status = await checkEditFileStatus(docId);
+    if (destroyed) return;
+    isReadOnly = status.diskReadOnly;
+    if (status.matchesDisk) return;
+    const textBefore = currentText();
+    if (
+      textBefore !== savedBaselineContent ||
+      lineEnding !== savedLineEnding ||
+      !status.diskExists
+    ) {
+      setExternalConflict(true);
+      return;
+    }
+
+    const refreshed = await reloadTextDocument(docId, encoding);
+    if (!isTabActivelyEditing(docId)) return;
+    savedLineEnding = refreshed.lineEnding;
+    fileSizeBytes = refreshed.fileSizeBytes;
+    encoding = refreshed.encoding;
+    isReadOnly = refreshed.isReadOnly;
+    onTabMetaUpdated?.({ ...meta, fileSizeBytes: refreshed.fileSizeBytes });
+    if (currentText() !== textBefore) {
+      // The user typed while the new version was loading: keep their text and ask.
+      const settled = settleAgainstDisk(refreshed.content);
+      setExternalConflict(!settled);
+      return;
+    }
+    if (destroyed) return;
+    lineEnding = refreshed.lineEnding;
+    setExternalConflict(false);
+    replaceEntireDoc(refreshed.content, true);
+    onContentSynced?.(refreshed.content);
+    onShowToast?.(strings.externalAutoReloadToast, 'info');
+  }
+
   async function handleReloadFromDisk() {
-    try {
-      const refreshed = await reloadTextDocument(tab.meta.id, encoding);
-      externalConflictOpen = false;
-      recoveryDraftContent = null;
+    await runFileOp(async () => {
+      const meta = tab.meta;
+      const refreshed = await reloadTextDocument(mountedDocId, encoding);
+      setExternalConflict(false);
+      onTabMetaUpdated?.({ ...meta, fileSizeBytes: refreshed.fileSizeBytes });
+      if (destroyed) {
+        // The user chose the disk version, so the tab's next editor must not bring the old text back.
+        patchTabEdit(mountedDocId, { isDirty: false });
+        queueDraft(null);
+        return true;
+      }
       fileSizeBytes = refreshed.fileSizeBytes;
       encoding = refreshed.encoding;
       lineEnding = refreshed.lineEnding;
@@ -937,10 +1099,8 @@
       isReadOnly = refreshed.isReadOnly;
       replaceEntireDoc(refreshed.content, true);
       onContentSynced?.(refreshed.content);
-      onTabMetaUpdated?.({ ...tab.meta, fileSizeBytes: refreshed.fileSizeBytes });
-    } catch (err) {
-      onShowToast?.(String(err), 'error');
-    }
+      return true;
+    });
   }
 
   // Markdown formatting actions dispatching clean CM6 transactions
@@ -1045,6 +1205,7 @@
   }
 
   function toggleLineEnding() {
+    if (!editorReady()) return;
     lineEnding = lineEnding === 'lf' ? 'crlf' : 'lf';
     if (view) {
       syncDirtyAndTelemetry(view.state.doc.toString(), view.state);
@@ -1157,18 +1318,18 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
     if (previewTimer) clearTimeout(previewTimer);
     if (draftTimer) clearTimeout(draftTimer);
     if (jsonCheckTimer) clearTimeout(jsonCheckTimer);
     const docId = mountedDocId || tab.meta.id;
     if (view) {
       if (isTabActivelyEditing(docId)) {
-        const currentText = view.state.doc.toString();
-        const dirty = currentText !== savedBaselineContent || lineEnding !== savedLineEnding;
-        setDraftSnapshot(docId, currentText);
-        if (dirty) {
-          void writeTextRecoveryDraft(docId, currentText).catch(() => undefined);
-        }
+        const text = view.state.doc.toString();
+        const dirty = text !== savedBaselineContent || lineEnding !== savedLineEnding;
+        setDraftSnapshot(docId, text);
+        patchTabEdit(docId, { textFormat: { encoding, lineEnding } });
+        if (dirty) queueDraft(text);
       }
       view.destroy();
       view = null;
@@ -1186,6 +1347,7 @@
   class="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden"
   style="background-color: var(--pin-canvas); color: var(--pin-text);"
 >
+  {#if recoveryDraftContent === null}
   <!-- Compact Editor Tools Strip (32px) -->
   <div
     class="min-h-8 shrink-0 px-2.5 py-1 border-b flex items-center justify-between gap-2 text-[11px] select-none overflow-x-auto no-scrollbar"
@@ -1437,42 +1599,6 @@
     </div>
   </div>
 
-  <!-- Conditional Recovery Draft Banner -->
-  {#if recoveryDraftContent !== null}
-    <div
-      class="shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px]"
-      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-text);"
-    >
-      <div class="flex items-center gap-2 min-w-0">
-        <Icon name="history" size={13} class="shrink-0" />
-        <span class="font-medium truncate">{strings.recoveryDraftNotice}</span>
-      </div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onclick={() => {
-            if (recoveryDraftContent !== null) {
-              replaceEntireDoc(recoveryDraftContent, false);
-              recoveryDraftContent = null;
-            }
-          }}
-          class="h-6 px-2.5 rounded font-semibold cursor-pointer"
-          style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-        >
-          {strings.restoreDraftBtn}
-        </button>
-        <button
-          type="button"
-          onclick={() => {
-            recoveryDraftContent = null;
-            void clearTextRecoveryDraft(tab.meta.id).catch(() => undefined);
-          }}
-          class="h-6 px-2 pin-btn-ghost"
-        >
-          {strings.discardDraftBtn}
-        </button>
-      </div>
-    </div>
   {/if}
 
   <!-- Conditional External Conflict Banner -->
@@ -1523,7 +1649,7 @@
       <div class="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
-          onclick={() => void performReplaceOriginal(false, 'utf8')}
+          onclick={() => void performReplaceOriginal(encodingLossForced, 'utf8')}
           class="h-6 px-2.5 rounded font-semibold cursor-pointer"
           style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
         >
@@ -1531,7 +1657,10 @@
         </button>
         <button
           type="button"
-          onclick={() => (encodingLossPending = false)}
+          onclick={() => {
+            encodingLossPending = false;
+            pendingExitAfterSave = false;
+          }}
           class="h-6 px-2 pin-btn-ghost"
         >
           {strings.dismiss}
@@ -1601,6 +1730,29 @@
         >
           {strings.exitEditMode}
         </button>
+      </div>
+    {:else if recoveryDraftContent !== null}
+      <div class="m-auto max-w-md p-5 rounded-xl border flex flex-col gap-3 text-xs" style="background-color: var(--pin-surface); border-color: var(--pin-border);">
+        <p class="font-medium">
+          {recoveryDraftIsStale ? strings.recoveryDraftStaleNotice : strings.recoveryDraftNotice}
+        </p>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            onclick={() => void handleRestoreDraft()}
+            class="h-8 px-3 rounded-lg font-semibold cursor-pointer"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            {strings.restoreDraftBtn}
+          </button>
+          <button
+            type="button"
+            onclick={() => void handleDiscardDraft()}
+            class="h-8 px-3 pin-btn-surface"
+          >
+            {strings.discardDraftBtn}
+          </button>
+        </div>
       </div>
     {:else}
       <div

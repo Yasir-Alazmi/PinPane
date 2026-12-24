@@ -1,4 +1,4 @@
-import type { EditCapabilities, EditSessionMeta } from '../types';
+import type { EditCapabilities, EditSessionMeta, LineEnding, TextEncoding } from '../types';
 
 export interface TabEditEntry {
   editMode: boolean;
@@ -9,6 +9,10 @@ export interface TabEditEntry {
   saving: boolean;
   dirtyConfirmOpen: boolean;
   capabilities: EditCapabilities | null;
+  /** The file changed on disk under unsaved text; saving waits until the user picks a side. */
+  externalConflict: boolean;
+  /** How the unsaved text was opened, kept for when the tab's editor is mounted again. */
+  textFormat: { encoding: TextEncoding; lineEnding: LineEnding } | null;
 }
 
 export interface TabEditorController {
@@ -31,6 +35,8 @@ const EMPTY_ENTRY: TabEditEntry = {
   saving: false,
   dirtyConfirmOpen: false,
   capabilities: null,
+  externalConflict: false,
+  textFormat: null,
 };
 
 let byDocId = $state<Record<string, TabEditEntry>>({});
@@ -38,6 +44,7 @@ let byDocId = $state<Record<string, TabEditEntry>>({});
 const activeEditDocs = new Set<string>();
 const draftStore = new Map<string, unknown>();
 const controllerStore = new Map<string, TabEditorController>();
+const fileOps = new Map<string, Promise<unknown>>();
 
 export function isTabActivelyEditing(docId: string | null | undefined): boolean {
   if (!docId) return false;
@@ -132,4 +139,20 @@ export function getDraftSnapshot<T>(docId: string): T | undefined {
 
 export function setDraftSnapshot<T>(docId: string, value: T): void {
   draftStore.set(docId, value);
+}
+
+/** Registers a save or reload so the tab's next editor can wait for it: switching tabs does not stop it. */
+export function trackFileOp<T>(docId: string, op: Promise<T>): Promise<T> {
+  fileOps.set(docId, op);
+  const release = () => {
+    if (fileOps.get(docId) === op) fileOps.delete(docId);
+  };
+  op.then(release, release);
+  return op;
+}
+
+export async function fileOpsSettled(docId: string): Promise<void> {
+  while (fileOps.has(docId)) {
+    await fileOps.get(docId)?.catch(() => undefined);
+  }
 }

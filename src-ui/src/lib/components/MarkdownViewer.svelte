@@ -432,7 +432,6 @@
           {isRtl}
           {isDark}
           {strings}
-          {editState}
           {editSaveMode}
           initialScrollRatio={editorScrollRatio}
           onTelemetry={(info: MarkdownTelemetry) => {
