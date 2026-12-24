@@ -2,10 +2,11 @@
 
 Thank you for your interest in contributing to **PinPane**! Bug reports, documentation improvements, translations (English & Arabic RTL), and Pull Requests are very welcome.
 
-## License & Developer Certificate of Origin (DCO)
+## License, CLA & Sign-off
 
-- **Permanent Open-Source License:** PinPane is licensed under the **GNU Affero General Public License, version 3 only (`AGPL-3.0-only`)**. By submitting a contribution, you agree that it stays permanently open source under `AGPL-3.0-only` (see [`LICENSE`](./LICENSE)).
-- **No CLA Required:** PinPane does **not** require a Contributor License Agreement (CLA). Instead, we use the lightweight **Developer Certificate of Origin (DCO 1.1)**.
+- **License:** PinPane is licensed under the **GNU Affero General Public License, version 3 only (`AGPL-3.0-only`)** (see [`LICENSE`](./LICENSE)). The project owner may also offer PinPane under other licenses, including commercial ones.
+- **CLA Required:** Every contributor signs the [Contributor License Agreement](./CLA.md) once, before the first pull request is merged. You keep your copyright. You allow the owner to license and sell PinPane with your contribution in it, without payment to you.
+- **Sign-off:** Commits also carry a **Developer Certificate of Origin (DCO 1.1)** line, which states where the work comes from.
 - **How to Sign Off Commits:** Add a `Signed-off-by:` line to your commit messages using `git commit -s`:
 
 ```bash
@@ -42,6 +43,7 @@ cargo test --workspace
 
 ### Pull Request Checklist
 
+- Every author has signed the [CLA](./CLA.md).
 - Commits are signed off with `git commit -s` (DCO 1.1).
 - Focused, minimal diff targeting one bug or feature.
 - Bilingual strings updated in `src-ui/src/lib/i18n.ts` when adding or changing UI text (English LTR & Arabic RTL).
