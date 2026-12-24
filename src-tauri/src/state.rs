@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 
 use crate::packs::PackManager;
 use crate::settings::{
-    PinPaneSettings, SavedWindowBounds, WindowStateInfo, load_settings, load_window_bounds,
+    PinPaneSettings, SavedSessionState, SavedWindowBounds, WindowStateInfo, load_settings, load_window_bounds,
     save_settings, save_window_bounds,
 };
 
@@ -87,6 +87,12 @@ pub struct AppState {
     pub applying_window_preset: AtomicBool,
     pub bounds_cache: Mutex<BoundsCache>,
     pub pending_open_paths: Mutex<Vec<String>>,
+    /// Settings tab the next main window should start on.
+    pub pending_settings_tab: Mutex<Option<String>>,
+    /// Open tabs, kept so they return after a stay in the background.
+    pub live_session: Mutex<Option<SavedSessionState>>,
+    /// The user asked to quit, so the unsaved-changes dialog must not end in the background.
+    pub quitting: AtomicBool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
     next_doc_seq: AtomicU64,
@@ -166,6 +172,9 @@ impl AppState {
             applying_window_preset: AtomicBool::new(false),
             bounds_cache: Mutex::new(bounds_cache),
             pending_open_paths: Mutex::new(Vec::new()),
+            pending_settings_tab: Mutex::new(None),
+            live_session: Mutex::new(None),
+            quitting: AtomicBool::new(false),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pending_update: Mutex::new(None),
             next_doc_seq: AtomicU64::new(1),
@@ -224,6 +233,16 @@ impl AppState {
         }
         self.sheet_cache.evict_doc(doc_id);
         Ok(())
+    }
+
+    /// Close every document, so no file stays locked while PinPane waits in the background.
+    pub fn close_all_documents(&self) {
+        let ids: Vec<String> =
+            self.documents.read().map(|docs| docs.keys().cloned().collect()).unwrap_or_default();
+        for id in ids {
+            self.pdf_actor.close_document(id.clone());
+            let _ = self.remove_entry(&id);
+        }
     }
 
     #[must_use]
@@ -493,6 +512,9 @@ impl AppState {
         }
 
         let _ = app.emit("app://settings-changed", &clean);
+        crate::tray::refresh_menu(app);
+        #[cfg(windows)]
+        crate::quick::apply_settings(app, &clean);
         Ok(clean)
     }
 

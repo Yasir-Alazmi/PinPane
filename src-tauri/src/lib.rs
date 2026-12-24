@@ -1,9 +1,16 @@
 mod commands;
 mod edit_commands;
+#[cfg(windows)]
+mod explorer;
+mod main_window;
 mod pack_commands;
 mod packs;
 mod pdf_view_commands;
 mod protocol;
+#[cfg(windows)]
+mod print;
+#[cfg(windows)]
+mod quick;
 mod settings;
 mod state;
 mod text_edit_commands;
@@ -13,7 +20,7 @@ mod updater;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -27,13 +34,13 @@ pub fn run() {
     let builder = tauri::Builder::default()
         // Must be registered first so double-clicked files reuse the running PinPane window.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                state::recover_window_visibility(&win);
-            }
-            for file_path in collect_cli_file_paths(argv.iter().skip(1)) {
-                let _ = app.emit("app://open-path", file_path);
+            let args = argv.get(1..).unwrap_or_default();
+            let paths = collect_cli_file_paths(args);
+            match launch_mode(args) {
+                #[cfg(windows)]
+                LaunchMode::Quick => quick::open_at_pointer(app, paths),
+                LaunchMode::Background => {}
+                _ => main_window::open_files(app, paths),
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -41,6 +48,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("pinpane", protocol::handle_protocol_request)
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if window.label() == quick::LABEL
+                && let WindowEvent::Focused(false) = event
+            {
+                quick::on_blur(window.app_handle());
+            }
             if window.label() != "main" {
                 return;
             }
@@ -50,10 +63,11 @@ pub fn run() {
                         state::persist_current_bounds_if_normal(window.app_handle(), &webview);
                     }
                 }
-                WindowEvent::CloseRequested { api, .. }
-                    if !commands::request_graceful_exit(window.app_handle()) =>
-                {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    if commands::request_graceful_exit(window.app_handle(), false) {
+                        main_window::leave(window.app_handle());
+                    }
                 }
                 _ => {}
             }
@@ -63,29 +77,32 @@ pub fn run() {
             let app_state = AppState::initialize(handle)?;
             app.manage(app_state);
 
-            if let Some(window) = app.get_webview_window("main") {
-                state::restore_or_apply_startup_bounds(handle, &window);
-                if let Ok(overlay) = app.state::<AppState>().read_overlay() {
-                    state::apply_overlay_to_window(&window, &overlay);
+            let args: Vec<_> = std::env::args_os().skip(1).collect();
+            let paths = collect_cli_file_paths(&args);
+            let mode = launch_mode(&args);
+            if mode == LaunchMode::Window {
+                if let Ok(mut pending) = app.state::<AppState>().pending_open_paths.lock() {
+                    pending.extend(paths.iter().cloned());
                 }
+                main_window::create(handle)?;
             }
 
             tray::setup_tray(handle)?;
+            #[cfg(windows)]
+            {
+                quick::setup(handle)?;
+                if mode == LaunchMode::Quick {
+                    quick::open_at_pointer(handle, paths);
+                }
+            }
             register_global_hotkeys(handle);
 
             #[cfg(target_os = "macos")]
             let _ = app.handle().plugin(tauri_nspanel::init());
 
-            let startup_paths = collect_cli_file_paths(std::env::args_os().skip(1));
-            if !startup_paths.is_empty()
-                && let Ok(mut pending) = app.state::<AppState>().pending_open_paths.lock()
-            {
-                pending.extend(startup_paths);
-            }
-
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(only_own_commands(tauri::generate_handler![
             commands::open_document,
             commands::close_document,
             commands::read_sheet_window,
@@ -104,6 +121,7 @@ pub fn run() {
             commands::save_session_state,
             commands::clear_saved_session,
             commands::take_pending_open_paths,
+            commands::take_pending_settings_tab,
             commands::get_settings,
             commands::update_settings,
             commands::reset_settings,
@@ -141,19 +159,66 @@ pub fn run() {
             pdf_view_commands::inspect_pdf_page_annotations,
             pdf_view_commands::compare_pdf_documents_summary,
             pdf_view_commands::render_pdf_page_diff,
-        ]);
+            #[cfg(windows)]
+            quick::quick_view,
+            #[cfg(windows)]
+            quick::quick_convert,
+            #[cfg(windows)]
+            quick::quick_close,
+            #[cfg(windows)]
+            quick::quick_office_preview,
+            #[cfg(windows)]
+            quick::quick_result,
+        ]));
 
     match builder.build(tauri::generate_context!()) {
-        Ok(app) => app.run(|app_handle, event| {
-            if let RunEvent::Exit = event
-                && let Some(state) = app_handle.try_state::<AppState>()
-            {
-                state.packs.shutdown_all();
+        Ok(app) => app.run(|app_handle, event| match event {
+            // No window is left, but `leave` decided to wait in the background.
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::Exit => {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.packs.shutdown_all();
+                }
             }
+            _ => {}
         }),
         Err(err) => {
             tracing::error!(error = %err, "PinPane exited with runtime error");
         }
+    }
+}
+
+/// The wheel shows content of files nobody chose to open, so its page may call `quick_*` only.
+fn only_own_commands(
+    handler: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let from_main = invoke.message.webview_ref().label() == "main";
+        if from_main || invoke.message.command().starts_with("quick_") {
+            return handler(invoke);
+        }
+        invoke.resolver.reject("not available in this window");
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchMode {
+    Window,
+    /// `--quick <file>`: only the wheel, from the right-click menu.
+    Quick,
+    /// `--background`: only the tray, when Windows starts.
+    Background,
+}
+
+fn launch_mode<S: AsRef<OsStr>>(args: &[S]) -> LaunchMode {
+    let has = |flag: &str| cfg!(windows) && args.iter().any(|a| a.as_ref() == flag);
+    if has("--quick") {
+        LaunchMode::Quick
+    } else if has("--background") {
+        LaunchMode::Background
+    } else {
+        LaunchMode::Window
     }
 }
 
@@ -244,7 +309,15 @@ fn init_local_tracing() {
 
 #[cfg(test)]
 mod tests {
-    use super::collect_cli_file_paths;
+    use super::{LaunchMode, collect_cli_file_paths, launch_mode};
+
+    #[cfg(windows)]
+    #[test]
+    fn launch_flags_choose_what_opens() {
+        assert_eq!(launch_mode(&["a.pdf"]), LaunchMode::Window);
+        assert_eq!(launch_mode(&["--quick", "a.pdf"]), LaunchMode::Quick);
+        assert_eq!(launch_mode(&["--background"]), LaunchMode::Background);
+    }
 
     #[test]
     fn collect_cli_file_paths_trims_quotes_and_skips_flags() -> Result<(), Box<dyn std::error::Error>> {

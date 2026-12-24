@@ -2,9 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use doc_core::{AtomicFileWriter, DocError, DocResult, DocumentFormat};
-use overlay_os::{WindowPreset, WindowRect};
+use overlay_os::{WindowPreset, WindowRect, is_usable_trigger};
 use serde::{Deserialize, Serialize};
 
+/// Alt. Ctrl would clash with Windows, which copies a file dropped while Ctrl is held.
+const DEFAULT_WHEEL_TRIGGER: u16 = 0x12;
 const SETTINGS_FILENAME: &str = "settings.json";
 const BOUNDS_FILENAME: &str = "window_bounds.json";
 const SESSION_FILENAME: &str = "session.json";
@@ -37,6 +39,13 @@ pub struct PinPaneSettings {
     pub edit_confirm_before_discard: bool,
     pub edit_image_jpeg_quality: u8,
     pub auto_check_updates: bool,
+    pub wheel_enabled: bool,
+    /// Windows virtual-key code of the key or mouse button that opens the quick wheel in a drag.
+    pub wheel_trigger: u16,
+    pub wheel_offer_seen: bool,
+    pub run_in_background: bool,
+    pub explorer_menu: bool,
+    pub start_with_system: bool,
     pub github_update_token: String,
     pub last_open_directory: String,
     pub last_open_filter: String,
@@ -69,6 +78,12 @@ impl Default for PinPaneSettings {
             edit_confirm_before_discard: true,
             edit_image_jpeg_quality: 92,
             auto_check_updates: true,
+            wheel_enabled: false,
+            wheel_trigger: DEFAULT_WHEEL_TRIGGER,
+            wheel_offer_seen: false,
+            run_in_background: true,
+            explorer_menu: false,
+            start_with_system: false,
             github_update_token: String::new(),
             last_open_directory: String::new(),
             last_open_filter: "all_supported".to_owned(),
@@ -77,6 +92,22 @@ impl Default for PinPaneSettings {
 }
 
 impl PinPaneSettings {
+    /// Language for text drawn outside the web UI: the tray and Explorer.
+    #[must_use]
+    pub fn is_english(&self) -> bool {
+        #[cfg(windows)]
+        if self.language == "auto" {
+            return !overlay_os::drag_windows::system_language_is_arabic();
+        }
+        self.language == "en"
+    }
+
+    /// Whether closing the window leaves PinPane waiting in the tray for the wheel.
+    #[must_use]
+    pub const fn stays_in_background(&self) -> bool {
+        cfg!(windows) && self.wheel_enabled && self.run_in_background
+    }
+
     /// Normalize any out-of-range user inputs safely.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
@@ -106,6 +137,9 @@ impl PinPaneSettings {
             "all_supported" | "pdf" | "sheets" | "text_md" | "office" | "images" | "all_files"
         ) {
             self.last_open_filter = "all_supported".to_owned();
+        }
+        if !is_usable_trigger(self.wheel_trigger) {
+            self.wheel_trigger = DEFAULT_WHEEL_TRIGGER;
         }
         self.default_opacity = self.default_opacity.clamp(0.20, 1.0);
         self.pdf_default_zoom_percent = self.pdf_default_zoom_percent.clamp(50, 300);
@@ -309,6 +343,21 @@ mod tests {
     #[test]
     fn default_always_on_top_is_disabled() {
         assert!(!PinPaneSettings::default().default_always_on_top);
+    }
+
+    #[test]
+    fn wheel_is_off_until_asked_for_and_keeps_only_working_triggers() {
+        let fresh = PinPaneSettings::default();
+        assert!(!fresh.wheel_enabled && !fresh.explorer_menu && !fresh.start_with_system);
+        assert!(!fresh.stays_in_background());
+        assert_eq!(fresh.wheel_trigger, 0x12);
+        let trigger = |vk| {
+            PinPaneSettings { wheel_trigger: vk, ..PinPaneSettings::default() }.sanitized().wheel_trigger
+        };
+        assert_eq!(trigger(0x51), 0x51);
+        assert_eq!(trigger(5), 5);
+        // The middle button makes Windows cancel the drag.
+        assert_eq!(trigger(4), DEFAULT_WHEEL_TRIGGER);
     }
 
     #[test]

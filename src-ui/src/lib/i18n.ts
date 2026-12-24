@@ -220,6 +220,46 @@ export interface UiStrings {
   // Auto-Updater
   updatesTitle: string;
   currentVersionLabel: string;
+  quickWheelTitle: string;
+  quickOfficePack: string;
+  quickLocked: string;
+  quickCloudOnly: string;
+  quickPreview: string;
+  quickPreviewing: string;
+  quickConverting: string;
+  quickDone: string;
+  quickOpen: string;
+  quickReveal: string;
+  quickFailed: string;
+  quickErrorPassword: string;
+  quickErrorNoText: string;
+  quickErrorTooLarge: string;
+  quickErrorTooLong: string;
+  quickErrorNotTable: string;
+  quickErrorToml: string;
+  quickErrorCodec: string;
+  quickErrorGeneric: string;
+  wheelSectionTitle: string;
+  wheelEnabledLabel: string;
+  wheelEnabledDesc: string;
+  wheelTriggerLabel: string;
+  wheelTriggerDesc: string;
+  wheelTriggerPress: string;
+  wheelTriggerRefused: string;
+  runInBackgroundLabel: string;
+  runInBackgroundDesc: string;
+  explorerMenuLabel: string;
+  explorerMenuDesc: string;
+  startWithSystemLabel: string;
+  startWithSystemDesc: string;
+  wheelOfferText: string;
+  wheelOfferEnable: string;
+  wheelOfferDismiss: string;
+  quickConvertTo: (format: string) => string;
+  quickNeedsPack: (format: string) => string;
+  quickMoreFiles: (count: number) => string;
+  quickFilesDone: (count: string) => string;
+  wheelMouseButton: (button: number) => string;
   autoCheckUpdatesLabel: string;
   autoCheckUpdatesDesc: string;
   privateTokenDisclosure: string;
@@ -629,6 +669,46 @@ const AR: UiStrings = {
 
   updatesTitle: 'التحديثات',
   currentVersionLabel: 'الإصدار المثبّت',
+  quickWheelTitle: 'عجلة المعاينة والتحويل',
+  quickOfficePack: 'حزمة Office',
+  quickLocked: 'محمي بكلمة مرور',
+  quickCloudOnly: 'الملف في السحابة فقط',
+  quickPreview: 'معاينة',
+  quickPreviewing: 'جارٍ التجهيز…',
+  quickConverting: 'جارٍ التحويل…',
+  quickDone: 'تم',
+  quickOpen: 'فتح',
+  quickReveal: 'إظهار في المجلد',
+  quickFailed: 'تعذّر التحويل',
+  quickErrorPassword: 'الملف محمي بكلمة مرور. افتحه في PinPane أولًا.',
+  quickErrorNoText: 'لا يوجد نص في الملف، فقد يكون صورًا ممسوحة.',
+  quickErrorTooLarge: 'الجدول أكبر من حد Excel.',
+  quickErrorTooLong: 'الملف أطول من أن يُطبع PDF. جرّب HTML.',
+  quickErrorNotTable: 'هذا الملف ليس جدولًا، فلا يصلح لـ Excel أو CSV.',
+  quickErrorToml: 'صيغة TOML لا تقبل قائمة مفردة ولا قيمة فارغة.',
+  quickErrorCodec: 'لا يملك ويندوز مفكّك هذه الصيغة. قد تجده في Microsoft Store.',
+  quickErrorGeneric: 'قد يكون الملف تالفًا أو مفتوحًا في برنامج آخر.',
+  wheelSectionTitle: 'العجلة السريعة',
+  wheelEnabledLabel: 'تفعيل العجلة السريعة',
+  wheelEnabledDesc: 'اسحب ملفًا واضغط الزر المحدد، فتظهر معاينته وصيغ التحويل حول المؤشر',
+  wheelTriggerLabel: 'زر إظهار العجلة أثناء السحب',
+  wheelTriggerDesc: 'أي مفتاح أو حرف، أو أحد زري الفأرة الجانبيين',
+  wheelTriggerPress: 'اضغط الزر الآن…',
+  wheelTriggerRefused: 'ويندوز يُلغي السحب بهذا الزر. اختر زرًا آخر.',
+  runInBackgroundLabel: 'البقاء في الخلفية عند إغلاق النافذة',
+  runInBackgroundDesc: 'تبقى العجلة جاهزة، وتجد PinPane بجانب الساعة. وللخروج نهائيًا اختر «خروج» من هناك',
+  explorerMenuLabel: 'إضافة PinPane إلى قائمة الزر الأيمن',
+  explorerMenuDesc: 'في ويندوز 11 تجده تحت «إظهار خيارات إضافية»',
+  startWithSystemLabel: 'التشغيل مع بدء ويندوز',
+  startWithSystemDesc: 'يبدأ بجانب الساعة دون فتح نافذة',
+  wheelOfferText: 'جديد: اسحب أي ملف واضغط Alt لتعاينه أو تحوّل صيغته. يبقى PinPane بجانب الساعة بعد إغلاق النافذة.',
+  wheelOfferEnable: 'تفعيل',
+  wheelOfferDismiss: 'ليس الآن',
+  quickConvertTo: (format) => `تحويل إلى ${format}`,
+  quickNeedsPack: (format) => `${format}: يحتاج إلى حزمة Office`,
+  quickMoreFiles: (count) => `و${count} غيره`,
+  quickFilesDone: (count) => `عدد الملفات: ${count}`,
+  wheelMouseButton: (button) => `زر الفأرة ${button}`,
   autoCheckUpdatesLabel: 'فحص التحديثات تلقائياً عند التشغيل',
   autoCheckUpdatesDesc: 'التحقق من إصدارات Yasir-Alazmi/PinPane الموقّعة',
   privateTokenDisclosure: 'رمز الوصول للمستودع الخاص PAT (اختياري)',
@@ -1145,6 +1225,46 @@ const EN: UiStrings = {
 
   updatesTitle: 'Updates',
   currentVersionLabel: 'Installed',
+  quickWheelTitle: 'Preview and conversion wheel',
+  quickOfficePack: 'Office pack',
+  quickLocked: 'Password protected',
+  quickCloudOnly: 'Stored online only',
+  quickPreview: 'Preview',
+  quickPreviewing: 'Preparing…',
+  quickConverting: 'Converting…',
+  quickDone: 'Done',
+  quickOpen: 'Open',
+  quickReveal: 'Show in folder',
+  quickFailed: 'Could not convert',
+  quickErrorPassword: 'This file has a password. Open it in PinPane instead.',
+  quickErrorNoText: 'No text found. The file may be a scan.',
+  quickErrorTooLarge: 'The table is larger than Excel allows.',
+  quickErrorTooLong: 'Too long to print as PDF. Try HTML.',
+  quickErrorNotTable: 'This file is not a table, so Excel and CSV do not fit.',
+  quickErrorToml: 'TOML cannot hold a bare list or an empty value.',
+  quickErrorCodec: 'Windows has no decoder for this type. Microsoft Store may have one.',
+  quickErrorGeneric: 'The file may be damaged or open in another app.',
+  wheelSectionTitle: 'Quick wheel',
+  wheelEnabledLabel: 'Turn on the quick wheel',
+  wheelEnabledDesc: 'Drag a file and press the chosen key to preview it and pick a format',
+  wheelTriggerLabel: 'Key that opens the wheel while dragging',
+  wheelTriggerDesc: 'Any key or letter, or a side mouse button',
+  wheelTriggerPress: 'Press it now…',
+  wheelTriggerRefused: 'Windows cancels a drag with this button. Choose another.',
+  runInBackgroundLabel: 'Keep running when the window is closed',
+  runInBackgroundDesc: 'The wheel stays ready and PinPane sits next to the clock. Choose Quit there to exit',
+  explorerMenuLabel: 'Add PinPane to the right-click menu',
+  explorerMenuDesc: 'On Windows 11 it is under “Show more options”',
+  startWithSystemLabel: 'Start with Windows',
+  startWithSystemDesc: 'Starts next to the clock without opening a window',
+  wheelOfferText: 'New: drag any file and press Alt to preview or convert it. PinPane then stays next to the clock when you close the window.',
+  wheelOfferEnable: 'Turn on',
+  wheelOfferDismiss: 'Not now',
+  quickConvertTo: (format) => `Convert to ${format}`,
+  quickNeedsPack: (format) => `${format}: needs the Office pack`,
+  quickMoreFiles: (count) => `and ${count} more`,
+  quickFilesDone: (count) => `${count} files`,
+  wheelMouseButton: (button) => `Mouse ${button}`,
   autoCheckUpdatesLabel: 'Auto-Check on Launch',
   autoCheckUpdatesDesc: 'Checks signed releases on Yasir-Alazmi/PinPane quietly at startup',
   privateTokenDisclosure: 'Private Repo PAT Token (Optional)',

@@ -955,39 +955,36 @@ impl PackManager {
                 .map_err(|e| e.to_string())?;
 
             // Cache-first fast path: if converted PDF already exists on disk, skip spawning sidecar!
-            if let Ok(cache_key) = office_cache_key_for_path(path, cfg) {
-                let cached_pdf = office_cached_pdf_path(&self.office_cache_dir, &cache_key);
-                if cached_pdf.is_file() {
-                    let pdf_meta = pdf_actor
-                        .open_document(doc_id.to_owned(), cached_pdf.clone())
-                        .map_err(|e| e.to_string())?;
-                    let is_rtl_hint = pdf_actor
-                        .extract_page_text(doc_id.to_owned(), 0)
-                        .ok()
-                        .is_some_and(|txt| {
-                            txt.chars()
-                                .take(500)
-                                .any(|c| ('\u{0590}'..='\u{06FF}').contains(&c))
-                        });
-                    let file_size_bytes = fs::metadata(path).map_err(|e| e.to_string())?.len();
-                    let title = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Document")
-                        .to_owned();
-                    let meta = DocumentMeta {
-                        id: doc_id.to_owned(),
-                        path: path.to_string_lossy().into_owned(),
-                        title,
-                        format,
-                        page_count: pdf_meta.page_count,
-                        sheet_names: Vec::new(),
-                        is_rtl_hint,
-                        file_size_bytes,
-                        page_dimensions: pdf_meta.page_dimensions,
-                    };
-                    return Ok((meta, Some(cached_pdf)));
-                }
+            if let Some(cached_pdf) = self.cached_office_pdf(path, cfg) {
+                let pdf_meta = pdf_actor
+                    .open_document(doc_id.to_owned(), cached_pdf.clone())
+                    .map_err(|e| e.to_string())?;
+                let is_rtl_hint = pdf_actor
+                    .extract_page_text(doc_id.to_owned(), 0)
+                    .ok()
+                    .is_some_and(|txt| {
+                        txt.chars()
+                            .take(500)
+                            .any(|c| ('\u{0590}'..='\u{06FF}').contains(&c))
+                    });
+                let file_size_bytes = fs::metadata(path).map_err(|e| e.to_string())?.len();
+                let title = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Document")
+                    .to_owned();
+                let meta = DocumentMeta {
+                    id: doc_id.to_owned(),
+                    path: path.to_string_lossy().into_owned(),
+                    title,
+                    format,
+                    page_count: pdf_meta.page_count,
+                    sheet_names: Vec::new(),
+                    is_rtl_hint,
+                    file_size_bytes,
+                    page_dimensions: pdf_meta.page_dimensions,
+                };
+                return Ok((meta, Some(cached_pdf)));
             }
 
             let mut meta: DocumentMeta = self.call_office_rpc(
@@ -1021,6 +1018,38 @@ impl PackManager {
             app,
         )?;
         Ok((meta, None))
+    }
+
+    #[must_use]
+    pub fn office_ready(&self) -> bool {
+        self.ready_binary(SidecarPack::Office).is_ok()
+    }
+
+    /// The PDF an earlier conversion of this exact file left in the cache.
+    #[must_use]
+    pub fn cached_office_pdf(&self, path: &Path, cfg: &OfficeConvertConfig) -> Option<PathBuf> {
+        let key = office_cache_key_for_path(path, cfg).ok()?;
+        Some(office_cached_pdf_path(&self.office_cache_dir, &key)).filter(|pdf| pdf.is_file())
+    }
+
+    /// Convert DOCX, PPTX or XLSX to PDF and return its place in the cache.
+    pub fn office_pdf(
+        &self,
+        path: &Path,
+        cfg: &OfficeConvertConfig,
+        app: &AppHandle,
+    ) -> Result<PathBuf, String> {
+        self.ready_binary(SidecarPack::Office)?;
+        if let Some(cached) = self.cached_office_pdf(path, cfg) {
+            return Ok(cached);
+        }
+        SafeArchiveGuard::default().validate_path(path).map_err(|e| e.to_string())?;
+        let method = PackMethod::OfficeConvertToPdf {
+            path: path.to_path_buf(),
+            cache_dir: self.office_cache_dir.clone(),
+            config: cfg.clone(),
+        };
+        self.call_office_rpc::<OfficeConvertResult>(method, Some(app)).map(|res| res.pdf_path)
     }
 
     pub fn extract_office_text(

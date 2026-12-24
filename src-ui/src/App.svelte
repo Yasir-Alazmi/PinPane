@@ -20,6 +20,8 @@
     getAppVersion,
     getOverlayState,
     getSavedSession,
+    isWindowsWebView,
+    takePendingSettingsTab,
     getSettings,
     getWindowState,
     installPack,
@@ -602,7 +604,7 @@
   }
 
   function scheduleSessionPersist() {
-    if (!sessionReady || !settings.restoreLastSession || !isTauriRuntime()) return;
+    if (!sessionReady || !isTauriRuntime()) return;
     if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       sessionSaveTimer = null;
@@ -615,7 +617,7 @@
       clearTimeout(sessionSaveTimer);
       sessionSaveTimer = null;
     }
-    if (!sessionReady || !settings.restoreLastSession || !isTauriRuntime()) return undefined;
+    if (!sessionReady || !isTauriRuntime()) return undefined;
     return saveSessionState(serializeSession()).catch(() => undefined);
   }
 
@@ -1231,6 +1233,10 @@
     overlay = await setSearchFocusOverride(false);
   }
 
+  async function answerWheelOffer(wheelEnabled: boolean) {
+    settings = await updateSettings({ ...settings, wheelEnabled, wheelOfferSeen: true });
+  }
+
   async function openSettingsModal(tab: SettingsTab = 'appearance') {
     settingsInitialTab = tab;
     settingsOpen = true;
@@ -1477,7 +1483,8 @@
       for (const p of pendingPaths) {
         await handleOpenPath(p);
       }
-      if (s.restoreLastSession) {
+      {
+        // Empty when the user turned restoring off, unless the app only waited in the background.
         const saved = await getSavedSession().catch(() => ({ activePath: null, tabs: [] }));
         if (saved.tabs.length > 0) {
           const restoredTabs: OpenTab[] = saved.tabs
@@ -1529,6 +1536,10 @@
         }
       }
       sessionReady = true;
+      // Files opened while starting were not recorded yet.
+      scheduleSessionPersist();
+      const tab = await takePendingSettingsTab().catch(() => null);
+      if (tab) await openSettingsModal(tab as SettingsTab);
     });
     void getOverlayState().then((s) => {
       overlay = s;
@@ -1545,6 +1556,9 @@
     });
     const unlistenWindowState = listen<WindowStateInfo>('app://window-state-changed', (ev) => {
       windowState = ev.payload;
+    });
+    const unlistenOpenSettings = listen<SettingsTab>('app://open-settings', (ev) => {
+      void openSettingsModal(ev.payload);
     });
     const unlistenOpen = listen<string>('app://open-path', (ev) => {
       void handleOpenPath(ev.payload);
@@ -1606,6 +1620,7 @@
       void unlistenOverlay.then((fn) => fn());
       void unlistenSettings.then((fn) => fn());
       void unlistenWindowState.then((fn) => fn());
+      void unlistenOpenSettings.then((fn) => fn());
       void unlistenOpen.then((fn) => fn());
       void unlistenUpdateProgress.then((fn) => fn());
       void unlistenPacksChanged.then((fn) => fn());
@@ -1736,6 +1751,31 @@
       menuOpen = open;
     }}
   />
+
+  {#if settingsLoaded && !settings.wheelOfferSeen && !settings.wheelEnabled && isWindowsWebView()}
+    <div
+      class="shrink-0 px-3 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2 border-b"
+      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border);"
+    >
+      <span>{strings.wheelOfferText}</span>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          class="h-7 px-2.5 font-medium pin-btn-surface"
+          onclick={() => void answerWheelOffer(true)}
+        >
+          {strings.wheelOfferEnable}
+        </button>
+        <button
+          type="button"
+          class="h-7 px-2.5 pin-btn-surface"
+          onclick={() => void answerWheelOffer(false)}
+        >
+          {strings.wheelOfferDismiss}
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <!-- Ghost Mode Anti-Lockout Banner -->
   {#if overlay.ghostMode}

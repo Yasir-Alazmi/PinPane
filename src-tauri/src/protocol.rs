@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use doc_core::DocumentFormat;
 use tauri::Manager;
+#[cfg(windows)]
+use tauri::http::HeaderValue;
 use tauri::http::{Request, Response, StatusCode};
 
 use crate::state::AppState;
@@ -66,6 +68,24 @@ pub fn handle_protocol_request(
 }
 
 fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
+    #[cfg(windows)]
+    if let Some(id) = uri.path().strip_prefix("/quick/") {
+        return match id.parse().ok().and_then(|id| crate::quick::preview_png(app, id)) {
+            Some(png) => ok_binary_response("image/png", png),
+            None => error_response(StatusCode::NOT_FOUND, "no such preview"),
+        };
+    }
+    #[cfg(windows)]
+    if uri.path() == "/print" {
+        let mut page = ok_binary_response("text/html; charset=utf-8", crate::print::current_page());
+        // Pictures on the internet stay out: printing must not contact anyone.
+        page.headers_mut().insert(
+            "Content-Security-Policy",
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+        );
+        return page;
+    }
+
     let Some((doc_id, page_index, width_px, generation, rotation_deg, hide_annots)) =
         parse_frame_route(uri)
     else {

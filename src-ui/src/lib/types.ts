@@ -206,6 +206,13 @@ export interface PinPaneSettings {
   editSaveMode: EditSaveMode;
   editImageJpegQuality: number;
   autoCheckUpdates: boolean;
+  wheelEnabled: boolean;
+  /** Windows virtual-key code. */
+  wheelTrigger: number;
+  wheelOfferSeen: boolean;
+  runInBackground: boolean;
+  explorerMenu: boolean;
+  startWithSystem: boolean;
   githubUpdateToken: string;
   lastOpenDirectory: string;
   lastOpenFilter: OpenFilterCategory;
@@ -236,10 +243,39 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   editSaveMode: 'safeCopyPrompt',
   editImageJpegQuality: 92,
   autoCheckUpdates: true,
+  wheelEnabled: false,
+  wheelTrigger: 0x12,
+  wheelOfferSeen: false,
+  runInBackground: true,
+  explorerMenu: false,
+  startWithSystem: false,
   githubUpdateToken: '',
   lastOpenDirectory: '',
   lastOpenFilter: 'all_supported',
 };
+
+/** Same names as `Target` in crates/convert. */
+export type QuickTarget =
+  | 'pdf' | 'png' | 'jpg' | 'webp' | 'tiff' | 'bmp' | 'gif' | 'ico'
+  | 'txt' | 'csv' | 'tsv' | 'xlsx' | 'markdown' | 'html' | 'json' | 'yaml' | 'toml'
+  | 'mp3' | 'm4a' | 'wav' | 'flac' | 'wma' | 'mp4' | 'wmv';
+
+/** Everything the quick wheel draws; mirrors `View` in src-tauri/src/quick.rs. */
+export interface QuickView {
+  id: number;
+  name: string;
+  badge: string;
+  count: number;
+  segments: Array<{ target: QuickTarget; needsPack: boolean }>;
+  hover: number | null;
+  phase:
+    | { kind: 'choose' }
+    | { kind: 'busy'; percent: number }
+    | { kind: 'done'; name: string }
+    | { kind: 'failed'; reason: string };
+  preview: { kind: 'none' | 'image' | 'office' | 'locked' | 'cloud' } | { kind: 'text'; text: string };
+  language: LanguageMode;
+}
 
 export interface SavedTabViewState {
   currentPage: number;

@@ -16,6 +16,8 @@
     WindowPreset,
     XlsxUiScript,
   } from '../types';
+  import { isWindowsWebView } from '../ipc';
+  import QuickWheelSettings from './QuickWheelSettings.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
   export type SettingsTab =
@@ -497,6 +499,9 @@
               />
             </div>
           </div>
+          {#if isWindowsWebView()}
+            <QuickWheelSettings {settings} {strings} onPatch={patchSettings} />
+          {/if}
         {:else if activeTab === 'viewers'}
           <!-- PDF Section -->
           <section class="space-y-2">

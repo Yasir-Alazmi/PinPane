@@ -17,6 +17,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     rollupOptions: {
+      input: ['index.html', 'quick.html'],
       output: {
         manualChunks(id) {
           if (

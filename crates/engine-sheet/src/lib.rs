@@ -5,11 +5,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use calamine::{Data, Reader, open_workbook_auto};
+use calamine::{Data, ExcelDateTime, Reader, open_workbook_auto};
 use doc_core::{
     AtomicFileWriter, DocError, DocResult, DocumentFormat, DocumentMeta, FileFingerprint,
     SafeArchiveGuard, SheetWindow,
 };
+
+// Fixed by the XLSX file format.
+const XLSX_MAX_ROWS: usize = 1_048_576;
+const XLSX_MAX_COLS: usize = 16_384;
 
 const MAX_CACHED_SHEETS: usize = 6;
 const MAX_CACHED_SHEET_BYTES: usize = 48 * 1024 * 1024;
@@ -541,7 +545,25 @@ pub fn decode_csv_bytes(raw: &[u8]) -> String {
 fn format_calamine_cell(cell: &Data) -> String {
     match cell {
         Data::Empty => String::new(),
+        Data::DateTime(value) => format_excel_datetime(value),
         other => other.to_string(),
+    }
+}
+
+fn format_excel_datetime(value: &ExcelDateTime) -> String {
+    let serial = value.as_f64();
+    if value.is_duration() {
+        let secs = (serial * 86_400.0).round() as i64;
+        let (sign, secs) = (if secs < 0 { "-" } else { "" }, secs.abs());
+        return format!("{sign}{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+    }
+    let (y, mo, d, h, mi, s, _) = value.to_ymd_hms_milli();
+    if serial < 1.0 {
+        format!("{h:02}:{mi:02}:{s:02}")
+    } else if (h, mi, s) == (0, 0, 0) {
+        format!("{y:04}-{mo:02}-{d:02}")
+    } else {
+        format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
     }
 }
 
@@ -551,19 +573,97 @@ pub fn contains_arabic_or_hebrew(text: &str) -> bool {
         .any(|c| ('\u{0590}'..='\u{06FF}').contains(&c) || ('\u{0750}'..='\u{077F}').contains(&c))
 }
 
+/// Serialize rows as CSV (or TSV) with a UTF-8 mark, without which Excel garbles Arabic.
+pub fn rows_to_csv(rows: &[Vec<String>], delimiter: u8) -> DocResult<Vec<u8>> {
+    let fail = |detail: String| DocError::EngineFailure {
+        detail: format!("failed writing CSV: {detail}"),
+    };
+    let mut writer = csv::WriterBuilder::new()
+        .flexible(true)
+        .delimiter(delimiter)
+        .terminator(csv::Terminator::CRLF)
+        .from_writer(vec![0xEF, 0xBB, 0xBF]);
+    for row in rows {
+        writer.write_record(row).map_err(|err| fail(err.to_string()))?;
+    }
+    writer.into_inner().map_err(|err| fail(err.to_string()))
+}
+
+/// Serialize named sheets as an XLSX workbook. Values only: there is no formatting to keep.
+pub fn sheets_to_xlsx(sheets: &[(String, Vec<Vec<String>>)]) -> DocResult<Vec<u8>> {
+    let fail = |detail: String| DocError::EngineFailure {
+        detail: format!("failed writing XLSX: {detail}"),
+    };
+    let mut book = umya_spreadsheet::new_file_empty_worksheet();
+    for (index, (name, rows)) in sheets.iter().enumerate() {
+        let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if rows.len() > XLSX_MAX_ROWS || widest > XLSX_MAX_COLS {
+            return Err(fail(format!("{} x {widest} cells exceed the Excel limit", rows.len())));
+        }
+        let taken = |name: &str| {
+            book.sheet_collection_no_check()
+                .iter()
+                .any(|sheet| sheet.name().to_lowercase() == name.to_lowercase())
+        };
+        let mut title = excel_sheet_name(name, "");
+        if taken(&title) {
+            title = excel_sheet_name(name, &format!(" ({})", index + 1));
+        }
+        let sheet = book.new_sheet(title).map_err(|err| fail(err.to_string()))?;
+        for (row, cells) in (1u32..).zip(rows) {
+            for (col, text) in (1u32..).zip(cells).filter(|(_, text)| !text.is_empty()) {
+                let cell = sheet.cell_mut((col, row));
+                match exact_number(text) {
+                    Some(number) => cell.set_value_number(number),
+                    None => cell.set_value_string(text.as_str()),
+                };
+            }
+        }
+    }
+    let mut out = Vec::new();
+    umya_spreadsheet::writer::xlsx::write_writer(&book, &mut out)
+        .map_err(|err| fail(err.to_string()))?;
+    Ok(out)
+}
+
+/// Excel refuses to open a workbook with a sheet name that is long, empty or has these signs.
+fn excel_sheet_name(name: &str, suffix: &str) -> String {
+    let clean = name.replace(|c: char| c.is_control() || r"[]:*?/\".contains(c), "_");
+    let clean = clean.trim().trim_matches('\'');
+    let clean = if clean.is_empty() { "Sheet" } else { clean };
+    // Excel counts UTF-16 units.
+    let mut left = 31 - suffix.len();
+    let kept = clean.chars().take_while(|c| {
+        let fits = c.len_utf16() <= left;
+        left = left.saturating_sub(c.len_utf16());
+        fits
+    });
+    kept.collect::<String>() + suffix
+}
+
+/// A number only when nothing is lost: `00123` and card numbers must stay text.
+#[must_use]
+pub fn exact_number(text: &str) -> Option<f64> {
+    let digits = text.bytes().filter(u8::is_ascii_digit).count();
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && digits <= 15 && n.to_string() == text)
+}
+
 /// Export a rectangular slice of cells to a Markdown table (`M4` copy helper).
 #[must_use]
 pub fn rows_to_markdown(rows: &[Vec<String>]) -> String {
     let Some(header) = rows.first() else {
         return String::new();
     };
-    let col_count = header.len().max(1);
+    let col_count = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
     let mut out = String::new();
 
     let push_row = |buf: &mut String, cols: &[String]| {
         buf.push('|');
         for idx in 0..col_count {
-            let val = cols.get(idx).map_or("", String::as_str).replace('|', "\\|");
+            let val = cols.get(idx).map_or("", String::as_str);
+            let val = val.replace('|', "\\|").replace("\r\n", "<br>").replace('\n', "<br>");
             buf.push(' ');
             buf.push_str(&val);
             buf.push_str(" |");
@@ -669,6 +769,77 @@ mod tests {
         assert!(md.contains("| الاسم | القيمة |"));
         assert!(md.contains("| --- | --- |"));
         assert!(md.contains("| أ | 10 |"));
+    }
+
+    #[test]
+    fn markdown_table_keeps_long_rows_and_multiline_cells() {
+        let rows = vec![
+            vec!["a".to_owned()],
+            vec!["1".to_owned(), "two\r\nlines".to_owned()],
+        ];
+        assert_eq!(
+            rows_to_markdown(&rows),
+            "| a |  |\n| --- | --- |\n| 1 | two<br>lines |\n"
+        );
+    }
+
+    #[test]
+    fn excel_dates_read_as_dates_not_serial_numbers() {
+        use calamine::{ExcelDateTime, ExcelDateTimeType};
+        let cell = |value, kind| {
+            format_calamine_cell(&Data::DateTime(ExcelDateTime::new(value, kind, false)))
+        };
+        assert_eq!(cell(45_000.0, ExcelDateTimeType::DateTime), "2023-03-15");
+        assert_eq!(cell(45_000.5, ExcelDateTimeType::DateTime), "2023-03-15 12:00:00");
+        assert_eq!(cell(0.25, ExcelDateTimeType::DateTime), "06:00:00");
+        assert_eq!(cell(1.5, ExcelDateTimeType::TimeDelta), "36:00:00");
+    }
+
+    #[test]
+    fn xlsx_export_keeps_codes_as_text_and_numbers_as_numbers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_toxlsx_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("out.xlsx");
+        let row: Vec<String> = ["مرحبا", "00123", "12345678901234567890", "42", "3.5", "=1+1", "TRUE"]
+            .map(str::to_owned)
+            .to_vec();
+        fs::write(&path, sheets_to_xlsx(&[("Sheet1".to_owned(), vec![row.clone()])])?)?;
+
+        let mut book = open_workbook_auto(&path)?;
+        let range = book.worksheet_range("Sheet1")?;
+        let cells: Vec<Data> = range.rows().next().map(<[Data]>::to_vec).unwrap_or_default();
+        assert_eq!(cells[3], Data::Float(42.0));
+        assert_eq!(cells[4], Data::Float(3.5));
+        for i in [0, 1, 2, 5, 6] {
+            assert_eq!(cells[i], Data::String(row[i].clone()));
+        }
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn xlsx_sheet_names_are_always_ones_excel_accepts() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("pinpane_names_{}.xlsx", std::process::id()));
+        let long = "ورقة".repeat(12);
+        let sheet = |name: &str| (name.to_owned(), vec![vec![name.to_owned()]]);
+        let names = ["a/b", "A?B", "", long.as_str(), long.as_str()].map(sheet);
+        fs::write(&path, sheets_to_xlsx(&names)?)?;
+        let got = open_workbook_auto(&path)?.sheet_names();
+        fs::remove_file(&path)?;
+        assert_eq!(got[..3], ["a_b", "A_B (2)", "Sheet"]);
+        assert_eq!((got.len(), got[3].chars().count(), got[4].chars().count()), (5, 31, 31));
+        Ok(())
+    }
+
+    #[test]
+    fn csv_export_opens_as_utf8_in_excel() -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = rows_to_csv(&[
+            vec!["اسم".to_owned(), "a,b".to_owned()],
+            vec!["x".to_owned()],
+        ], b',')?;
+        assert_eq!(bytes, "\u{feff}اسم,\"a,b\"\r\nx\r\n".as_bytes());
+        Ok(())
     }
 
     #[test]

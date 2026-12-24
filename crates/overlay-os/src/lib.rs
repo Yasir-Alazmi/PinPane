@@ -1,3 +1,7 @@
+#[cfg(target_os = "windows")]
+pub mod drag;
+#[cfg(target_os = "windows")]
+pub mod drag_windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
@@ -7,6 +11,13 @@ pub mod windows;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Virtual-key codes that can open the wheel. Windows itself ends a drag on the left, right and
+/// middle mouse buttons and on Esc, so those can never work.
+#[must_use]
+pub const fn is_usable_trigger(vk: u16) -> bool {
+    !matches!(vk, 0..=4 | 7 | 0x1B | 0xFF..)
+}
 
 /// Errors raised by OS window overlay operations.
 #[derive(Debug, Error)]
@@ -249,6 +260,16 @@ mod tests {
             is_primary: true,
             scale_factor: 1.0,
         }]
+    }
+
+    #[test]
+    fn buttons_that_cancel_a_drag_are_refused() {
+        for vk in [0, 1, 2, 4, 0x1B] {
+            assert!(!is_usable_trigger(vk), "{vk}");
+        }
+        for vk in [5, 6, 0x11, 0x51, 0x77] {
+            assert!(is_usable_trigger(vk), "{vk}");
+        }
     }
 
     #[test]

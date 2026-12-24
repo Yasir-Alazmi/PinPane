@@ -28,7 +28,7 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function isWindowsWebView(): boolean {
+export function isWindowsWebView(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('windows');
 }
 
@@ -47,6 +47,15 @@ export function buildFrameUrl(
   const clampedWidth = Math.max(120, Math.min(3840, Math.round(widthPx)));
   const path = `frame/${encodeURIComponent(docId)}/${pageIndex}/${clampedWidth}?gen=${generation}&rot=${rot}`;
   return isWindowsWebView() ? `http://pinpane.localhost/${path}` : `pinpane://localhost/${path}`;
+}
+
+/** The quick wheel exists on Windows only. */
+export function quickPreviewUrl(sessionId: number): string {
+  return `http://pinpane.localhost/quick/${sessionId}`;
+}
+
+export async function takePendingSettingsTab(): Promise<string | null> {
+  return invoke<string | null>('take_pending_settings_tab');
 }
 
 export async function openDocument(

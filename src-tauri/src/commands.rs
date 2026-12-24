@@ -3,12 +3,14 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use doc_core::{DocumentFormat, DocumentMeta, SheetWindow};
 use overlay_os::{OverlayState, WindowPreset};
 use tauri::ipc::Response as IpcResponse;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::main_window;
 use crate::settings::{
     PinPaneSettings, SavedSessionState, WindowStateInfo, clear_saved_session as clear_session_file,
     load_saved_session, save_session_state as write_session_file,
@@ -303,6 +305,9 @@ pub fn set_settings_focus_override(
 
 #[tauri::command]
 pub fn get_saved_session(state: State<'_, AppState>) -> Result<SavedSessionState, String> {
+    if let Some(live) = state.live_session.lock().ok().and_then(|live| live.clone()) {
+        return Ok(live);
+    }
     let settings = state.read_settings().map_err(|e| e.to_string())?;
     if !settings.restore_last_session {
         return Ok(SavedSessionState::default());
@@ -315,6 +320,9 @@ pub fn save_session_state(
     session: SavedSessionState,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if let Ok(mut live) = state.live_session.lock() {
+        *live = Some(session.clone());
+    }
     let settings = state.read_settings().map_err(|e| e.to_string())?;
     if !settings.restore_last_session {
         return Ok(());
@@ -334,6 +342,11 @@ pub fn take_pending_open_paths(state: State<'_, AppState>) -> Vec<String> {
         .lock()
         .map(|mut paths| std::mem::take(&mut *paths))
         .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn take_pending_settings_tab(state: State<'_, AppState>) -> Option<String> {
+    state.pending_settings_tab.lock().ok().and_then(|mut tab| tab.take())
 }
 
 #[tauri::command]
@@ -510,8 +523,9 @@ pub fn window_toggle_fullscreen(
 }
 
 /// Shared exit helper honoring dirty Edit Mode tabs across close button, tray Quit, and OS close.
-pub fn request_graceful_exit(app: &AppHandle) -> bool {
+pub fn request_graceful_exit(app: &AppHandle, quit: bool) -> bool {
     let state = app.state::<AppState>();
+    state.quitting.store(quit, Ordering::SeqCst);
     let confirm = state
         .read_settings()
         .map(|s| s.edit_confirm_before_discard)
@@ -542,8 +556,8 @@ pub fn request_graceful_exit(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub fn window_close(app: AppHandle) -> Result<(), String> {
-    if request_graceful_exit(&app) {
-        app.exit(0);
+    if request_graceful_exit(&app, false) {
+        main_window::leave(&app);
     }
     Ok(())
 }
@@ -554,7 +568,7 @@ pub fn force_window_close(app: AppHandle) -> Result<(), String> {
         crate::state::persist_window_bounds_now(&app, &window);
     }
     app.state::<AppState>().packs.shutdown_all();
-    app.exit(0);
+    main_window::leave(&app);
     Ok(())
 }
 

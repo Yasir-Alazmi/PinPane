@@ -1,0 +1,38 @@
+[package]
+name = "convert"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+doc-core = { path = "../doc-core" }
+engine-pdf = { path = "../engine-pdf" }
+engine-sheet = { path = "../engine-sheet" }
+image = { workspace = true, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "pnm", "qoi", "tga", "tiff"] }
+lopdf.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+resvg = "0.47"
+serde.workspace = true
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
+# Columns keep the order they have in the file.
+serde_json = { workspace = true, features = ["preserve_order"] }
+toml = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Graphics_Imaging",
+    "Media_MediaProperties",
+    "Media_Transcoding",
+    "Storage",
+    "Storage_FileProperties",
+    "Storage_Streams",
+] }
+windows-future = "0.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Foundation_Collections", "Media_Editing", "Storage_FileProperties"] }
