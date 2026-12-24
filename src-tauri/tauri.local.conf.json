@@ -1,0 +1,8 @@
+{
+  "productName": "PinPane Local",
+  "version": "99.0.0",
+  "identifier": "io.pinpane.desktop.local",
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}

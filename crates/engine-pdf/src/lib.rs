@@ -3853,8 +3853,14 @@ mod tests {
             .join("..")
             .join("src-tauri")
             .join("resources");
-        if !res_dir.join(PdfiumLocator::library_filename()).is_file() {
-            return Ok(None);
+        let library = res_dir.join(PdfiumLocator::library_filename());
+        if !library.is_file() {
+            return Err(DocError::EngineFailure {
+                detail: format!(
+                    "PDFium is missing at {}; run scripts/fetch-pdfium first",
+                    library.display()
+                ),
+            });
         }
         if let Some(existing) = ACTOR.get() {
             return Ok(existing.clone());

@@ -33,12 +33,16 @@ $cargoRaw = (Get-Content -Raw $cargoToml) -replace '(?m)^version\s*=\s*"[^"]+"',
 $pkgRaw = (Get-Content -Raw $uiPkg) -replace '("version"\s*:\s*")[^"]+(")', "`${1}$nextVersion`${2}"
 [System.IO.File]::WriteAllText($uiPkg, $pkgRaw, $utf8NoBom)
 
+# Cargo.lock records the workspace version, so --locked builds fail unless it moves too.
+cargo update --workspace --manifest-path $cargoToml
+if ($LASTEXITCODE -ne 0) { throw 'cargo update --workspace failed' }
+
 Write-Output "Bumped PinPane version from $($conf.version) -> $nextVersion across workspace."
 
 if ($Push) {
     Push-Location $root
     try {
-        git add Cargo.toml src-tauri/tauri.conf.json src-ui/package.json
+        git add Cargo.toml Cargo.lock src-tauri/tauri.conf.json src-ui/package.json
         git commit -m "chore(release): v$nextVersion"
         git push origin main
     } finally {
