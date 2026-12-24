@@ -107,7 +107,6 @@ pub async fn open_document(
             original_path: PathBuf::from(&meta.path),
             canonical_path,
             render_pdf_path,
-            pdf_password: if format == DocumentFormat::Pdf { password } else { None },
         })
         .map_err(|e| e.to_string())?;
 

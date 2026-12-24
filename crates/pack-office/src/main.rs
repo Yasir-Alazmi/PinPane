@@ -93,14 +93,6 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
             PackResponse::success(req.id, serde_json::json!({ "shuttingDown": true })),
             true,
         ),
-        _ => (
-            PackResponse::err(
-                req.id,
-                "unsupported_method",
-                "Method is not supported by pinpane-pack-office",
-            ),
-            false,
-        ),
     }
 }
 

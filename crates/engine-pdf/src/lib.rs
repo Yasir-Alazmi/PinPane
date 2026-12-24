@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -8,18 +8,17 @@ use std::thread;
 
 use bytes::Bytes;
 use doc_core::{
-    AtomicFileWriter, ByteLruCache, DEFAULT_FRAME_CACHE_BYTES, DocError, DocResult, DocumentFormat,
-    DocumentMeta, PageDimension, RenderedFrame,
+    ByteLruCache, DEFAULT_FRAME_CACHE_BYTES, DocError, DocResult, DocumentFormat, DocumentMeta,
+    PageDimension, RenderedFrame,
 };
 use image::ImageEncoder;
-use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use pdfium_render::prelude::*;
 use serde::{Deserialize, Serialize};
 
 const MAX_IN_MEMORY_PDF_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Editable text block extracted either natively via PDFium or via OS OCR.
+/// Editable text block extracted natively via PDFium.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfTextBlock {
@@ -129,61 +128,7 @@ pub struct PdfPageAnnotationInspection {
     pub annotations: Vec<PdfExistingAnnotation>,
 }
 
-/// Interactive AcroForm widget metadata discovered on a PDF page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfFormFieldInfo {
-    pub id: String,
-    pub page_index: usize,
-    pub annot_index: usize,
-    pub field_name: String,
-    /// `"text"` | `"checkbox"` | `"radio"` | `"choice"`
-    pub kind: String,
-    pub rect: [f64; 4],
-    pub value: String,
-    pub checked: bool,
-    pub on_state: String,
-    pub options: Vec<String>,
-    pub multiline: bool,
-    pub read_only: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_len: Option<usize>,
-    pub font_size_pt: f64,
-    pub align: String,
-}
-
-/// Exact text occurrence hit with display-normalized bounding box (used for Search & Redact All).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfTextMatchHit {
-    pub page_index: usize,
-    pub rect: [f64; 4],
-    pub matched_text: String,
-    pub snippet: String,
-}
-
-/// Character-level redaction strip or surviving unredacted sub-span planned via PDFium.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PdfRedactionEdit {
-    pub id: String,
-    pub page_index: usize,
-    pub orig_rect: [f64; 4],
-    pub new_rect: [f64; 4],
-    pub new_text: String,
-    pub font_size_pt: f64,
-    pub orig_pdf_rect: [f64; 4],
-    pub baseline_y_pt: f64,
-    pub origin_x_pt: f64,
-    pub right_x_pt: f64,
-    pub orig_font_name: String,
-    pub font_family: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub color: String,
-    pub is_rtl: bool,
-}
-
-/// Raw RGBA rendered PDF page buffer used for zero-PNG-overhead OCR.
+/// Raw RGBA rendered PDF page buffer used by the visual diff.
 #[derive(Debug, Clone)]
 pub struct RenderedRgbaFrame {
     pub width: u32,
@@ -219,7 +164,7 @@ pub struct PdfPageDiffResult {
 }
 
 #[must_use]
-pub fn text_has_rtl(text: &str) -> bool {
+fn text_has_rtl(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c as u32,
@@ -261,7 +206,7 @@ fn read_rgba_pixel(rgba: &[u8], w: u32, h: u32, x: i64, y: i64) -> Option<[u8; 3
 
 /// Sample the median perimeter background RGB around a normalized top-left bounding box.
 #[must_use]
-pub fn sample_perimeter_bg_hex(rgba: &[u8], w: u32, h: u32, rect_norm: [f64; 4]) -> String {
+fn sample_perimeter_bg_hex(rgba: &[u8], w: u32, h: u32, rect_norm: [f64; 4]) -> String {
     if w == 0 || h == 0 || rgba.len() < (w as usize).saturating_mul(h as usize).saturating_mul(4) {
         return "#ffffff".to_owned();
     }
@@ -300,7 +245,7 @@ pub fn sample_perimeter_bg_hex(rgba: &[u8], w: u32, h: u32, rect_norm: [f64; 4])
 
 /// Sample the highest-contrast foreground text color inside a normalized bounding box.
 #[must_use]
-pub fn sample_foreground_fg_hex(
+fn sample_foreground_fg_hex(
     rgba: &[u8],
     w: u32,
     h: u32,
@@ -493,20 +438,6 @@ enum ActorJob {
         password: Option<String>,
         reply: mpsc::Sender<DocResult<DocumentMeta>>,
     },
-    ReloadDocument {
-        doc_id: String,
-        path: PathBuf,
-        password: Option<String>,
-        reply: mpsc::Sender<DocResult<DocumentMeta>>,
-    },
-    ExportPageImage {
-        doc_id: String,
-        page_index: usize,
-        dpi: u16,
-        format: String,
-        jpeg_quality: u8,
-        reply: mpsc::Sender<DocResult<Vec<u8>>>,
-    },
     CompareDocumentsSummary {
         left_doc_id: String,
         right_doc_id: String,
@@ -547,35 +478,6 @@ enum ActorJob {
         doc_id: String,
         page_index: usize,
         reply: mpsc::Sender<DocResult<PdfPageAnnotationInspection>>,
-    },
-    InspectDocumentForms {
-        doc_id: String,
-        reply: mpsc::Sender<DocResult<Vec<PdfFormFieldInfo>>>,
-    },
-    FindTextOccurrences {
-        doc_id: String,
-        query: String,
-        case_sensitive: bool,
-        whole_word: bool,
-        reply: mpsc::Sender<DocResult<Vec<PdfTextMatchHit>>>,
-    },
-    PlanRedactionSurvivors {
-        doc_id: String,
-        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
-        reply: mpsc::Sender<DocResult<Vec<PdfRedactionEdit>>>,
-    },
-    RenderPageRgba {
-        doc_id: String,
-        page_index: usize,
-        target_width_px: u32,
-        reply: mpsc::Sender<DocResult<RenderedRgbaFrame>>,
-    },
-    StripTextObjectsToTemp {
-        doc_id: String,
-        removals_by_page: HashMap<usize, Vec<usize>>,
-        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
-        temp_out_path: PathBuf,
-        reply: mpsc::Sender<DocResult<usize>>,
     },
     Close {
         doc_id: String,
@@ -644,62 +546,6 @@ impl PdfActorHandle {
 
         reply_rx.recv().map_err(|_| DocError::EngineFailure {
             detail: "PDFium actor dropped reply".to_owned(),
-        })?
-    }
-
-    /// Evict cached frames and reload bytes/metadata after an atomic save or Office re-render.
-    pub fn reload_document(&self, doc_id: String, path: PathBuf) -> DocResult<DocumentMeta> {
-        self.reload_document_with_password(doc_id, path, None)
-    }
-
-    pub fn reload_document_with_password(
-        &self,
-        doc_id: String,
-        path: PathBuf,
-        password: Option<String>,
-    ) -> DocResult<DocumentMeta> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::ReloadDocument {
-                doc_id,
-                path,
-                password,
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped reload reply".to_owned(),
-        })?
-    }
-
-    /// Render a single PDF page at `dpi` (72..=300) and encode as PNG or JPEG bytes.
-    pub fn export_page_image(
-        &self,
-        doc_id: String,
-        page_index: usize,
-        dpi: u16,
-        format: String,
-        jpeg_quality: u8,
-    ) -> DocResult<Vec<u8>> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::ExportPageImage {
-                doc_id,
-                page_index,
-                dpi: dpi.clamp(72, 300),
-                format,
-                jpeg_quality: jpeg_quality.clamp(60, 100),
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped image export reply".to_owned(),
         })?
     }
 
@@ -882,116 +728,6 @@ impl PdfActorHandle {
         })?
     }
 
-    pub fn inspect_document_forms(&self, doc_id: String) -> DocResult<Vec<PdfFormFieldInfo>> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::InspectDocumentForms {
-                doc_id,
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped form inspection reply".to_owned(),
-        })?
-    }
-
-    pub fn find_text_occurrences(
-        &self,
-        doc_id: String,
-        query: String,
-        case_sensitive: bool,
-        whole_word: bool,
-    ) -> DocResult<Vec<PdfTextMatchHit>> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::FindTextOccurrences {
-                doc_id,
-                query,
-                case_sensitive,
-                whole_word,
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped text occurrence search reply".to_owned(),
-        })?
-    }
-
-    pub fn plan_redaction_survivors(
-        &self,
-        doc_id: String,
-        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
-    ) -> DocResult<Vec<PdfRedactionEdit>> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::PlanRedactionSurvivors {
-                doc_id,
-                redact_rects_by_page,
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped redaction planner reply".to_owned(),
-        })?
-    }
-
-    pub fn render_page_rgba(
-        &self,
-        doc_id: String,
-        page_index: usize,
-        target_width_px: u32,
-    ) -> DocResult<RenderedRgbaFrame> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::RenderPageRgba {
-                doc_id,
-                page_index,
-                target_width_px: target_width_px.clamp(600, 2400),
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped RGBA render reply".to_owned(),
-        })?
-    }
-
-    pub fn strip_text_objects_to_temp(
-        &self,
-        doc_id: String,
-        removals_by_page: HashMap<usize, Vec<usize>>,
-        redact_rects_by_page: HashMap<usize, Vec<[f64; 4]>>,
-        temp_out_path: PathBuf,
-    ) -> DocResult<usize> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.sender
-            .send(ActorJob::StripTextObjectsToTemp {
-                doc_id,
-                removals_by_page,
-                redact_rects_by_page,
-                temp_out_path,
-                reply: reply_tx,
-            })
-            .map_err(|_| DocError::EngineFailure {
-                detail: "PDFium actor channel closed".to_owned(),
-            })?;
-
-        reply_rx.recv().map_err(|_| DocError::EngineFailure {
-            detail: "PDFium actor dropped text-strip reply".to_owned(),
-        })?
-    }
-
     pub fn close_document(&self, doc_id: String) {
         let _ = self.sender.send(ActorJob::Close { doc_id });
     }
@@ -1041,48 +777,6 @@ fn run_actor_loop(
                         })
                     })
                 });
-                let _ = reply.send(res);
-            }
-            ActorJob::ReloadDocument {
-                doc_id,
-                path,
-                password,
-                reply,
-            } => {
-                let prev_pw = docs.get(&doc_id).and_then(|d| d.password.clone());
-                let eff_pw = password.or(prev_pw);
-                let next_rev = docs.get(&doc_id).map_or(1, |d| d.revision.saturating_add(1));
-                frame_cache.retain_by_key(|k| k.doc_id != doc_id);
-                let res = CachedPdfDoc::from_path(path, next_rev, eff_pw).and_then(|cached| {
-                    ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        inspect_pdf(pdfium, &doc_id, &cached).inspect(|_| {
-                            docs.insert(doc_id, cached);
-                        })
-                    })
-                });
-                let _ = reply.send(res);
-            }
-            ActorJob::ExportPageImage {
-                doc_id,
-                page_index,
-                dpi,
-                format,
-                jpeg_quality,
-                reply,
-            } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        export_pdf_page_image(
-                            pdfium,
-                            &cached_doc,
-                            page_index,
-                            dpi,
-                            &format,
-                            jpeg_quality,
-                        )
-                    }),
-                };
                 let _ = reply.send(res);
             }
             ActorJob::CompareDocumentsSummary {
@@ -1223,82 +917,6 @@ fn run_actor_loop(
                 let res = match docs.get(&doc_id).cloned() {
                     None => Err(DocError::NotFound { id: doc_id }),
                     Some(cached_doc) => inspect_pdf_page_annotations(&cached_doc, page_index),
-                };
-                let _ = reply.send(res);
-            }
-            ActorJob::InspectDocumentForms { doc_id, reply } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => inspect_pdf_document_forms(&cached_doc),
-                };
-                let _ = reply.send(res);
-            }
-            ActorJob::FindTextOccurrences {
-                doc_id,
-                query,
-                case_sensitive,
-                whole_word,
-                reply,
-            } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        find_pdf_text_occurrences(
-                            pdfium,
-                            &cached_doc,
-                            &query,
-                            case_sensitive,
-                            whole_word,
-                        )
-                    }),
-                };
-                let _ = reply.send(res);
-            }
-            ActorJob::PlanRedactionSurvivors {
-                doc_id,
-                redact_rects_by_page,
-                reply,
-            } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        plan_pdf_redaction_survivors(pdfium, &cached_doc, &redact_rects_by_page)
-                    }),
-                };
-                let _ = reply.send(res);
-            }
-            ActorJob::RenderPageRgba {
-                doc_id,
-                page_index,
-                target_width_px,
-                reply,
-            } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        render_pdf_page_rgba(pdfium, &cached_doc, page_index, target_width_px)
-                    }),
-                };
-                let _ = reply.send(res);
-            }
-            ActorJob::StripTextObjectsToTemp {
-                doc_id,
-                removals_by_page,
-                redact_rects_by_page,
-                temp_out_path,
-                reply,
-            } => {
-                let res = match docs.get(&doc_id).cloned() {
-                    None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
-                        strip_pdf_text_objects(
-                            pdfium,
-                            &cached_doc,
-                            &removals_by_page,
-                            &redact_rects_by_page,
-                            &temp_out_path,
-                        )
-                    }),
                 };
                 let _ = reply.send(res);
             }
@@ -2227,430 +1845,6 @@ fn render_pdf_page_rgba(
     })
 }
 
-fn rects_overlap_for_redaction(obj: [f64; 4], redact: [f64; 4]) -> bool {
-    let ox0 = obj[0];
-    let oy0 = obj[1];
-    let ox1 = obj[0] + obj[2];
-    let oy1 = obj[1] + obj[3];
-    let rx0 = redact[0];
-    let ry0 = redact[1];
-    let rx1 = redact[0] + redact[2];
-    let ry1 = redact[1] + redact[3];
-
-    let cx = (ox0 + ox1) * 0.5;
-    let cy = (oy0 + oy1) * 0.5;
-    if cx >= rx0 && cx <= rx1 && cy >= ry0 && cy <= ry1 {
-        return true;
-    }
-
-    let ix = (ox1.min(rx1) - ox0.max(rx0)).max(0.0);
-    let iy = (oy1.min(ry1) - oy0.max(ry0)).max(0.0);
-    let obj_area = (obj[2] * obj[3]).max(1e-6);
-    (ix * iy) / obj_area >= 0.30
-}
-
-fn strip_pdf_text_objects(
-    pdfium: &Pdfium,
-    cached: &CachedPdfDoc,
-    removals_by_page: &HashMap<usize, Vec<usize>>,
-    redact_rects_by_page: &HashMap<usize, Vec<[f64; 4]>>,
-    temp_out_path: &Path,
-) -> DocResult<usize> {
-    let doc =
-        pdfium
-            .load_pdf_from_file(&cached.path, None)
-            .map_err(|err| DocError::CorruptedDocument {
-                detail: format!("failed opening PDF for text stripping: {err}"),
-            })?;
-
-    let mut affected_pages: Vec<usize> = removals_by_page
-        .keys()
-        .chain(redact_rects_by_page.keys())
-        .copied()
-        .collect();
-    affected_pages.sort_unstable();
-    affected_pages.dedup();
-
-    let mut total_removed = 0usize;
-    for page_index in affected_pages {
-        let Ok(index_i32) = i32::try_from(page_index) else {
-            continue;
-        };
-        let Ok(mut page) = doc.pages().get(index_i32) else {
-            continue;
-        };
-
-        let mut indices: Vec<usize> = removals_by_page
-            .get(&page_index)
-            .cloned()
-            .unwrap_or_default();
-
-        if let Some(redacts) = redact_rects_by_page.get(&page_index)
-            && !redacts.is_empty()
-        {
-            let crop_box = page_crop_box(&page);
-            let rot_deg = page_inherent_rot_deg(&page);
-            for (obj_idx, obj) in page.objects().iter().enumerate() {
-                if obj.as_text_object().is_some()
-                    && let Ok(quad) = obj.bounds()
-                {
-                    let norm = pdf_rect_to_display_norm(
-                        f64::from(quad.left().value),
-                        f64::from(quad.bottom().value),
-                        f64::from(quad.right().value),
-                        f64::from(quad.top().value),
-                        crop_box,
-                        rot_deg,
-                    );
-                    if redacts.iter().any(|&r| rects_overlap_for_redaction(norm, r)) {
-                        indices.push(obj_idx);
-                    }
-                }
-            }
-        }
-
-        if indices.is_empty() {
-            continue;
-        }
-        indices.sort_unstable();
-        indices.dedup();
-        indices.reverse();
-
-        let obj_len = page.objects().len();
-        let mut page_changed = false;
-        for idx in indices {
-            if idx < obj_len
-                && page.objects_mut().remove_object_at_index(idx).is_ok()
-            {
-                total_removed += 1;
-                page_changed = true;
-            }
-        }
-
-        if page_changed {
-            page.regenerate_content().map_err(|err| DocError::EngineFailure {
-                detail: format!("PDFium regenerate_content failed on page {page_index}: {err}"),
-            })?;
-        }
-    }
-
-    doc.save_to_file(temp_out_path)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("PDFium save_to_file failed for stripped staging PDF: {err}"),
-        })?;
-    drop(doc);
-    Ok(total_removed)
-}
-
-fn char_overlaps_any_redact(ch_norm: [f64; 4], redacts: &[[f64; 4]]) -> bool {
-    let cx0 = ch_norm[0];
-    let cy0 = ch_norm[1];
-    let cx1 = cx0 + ch_norm[2];
-    let cy1 = cy0 + ch_norm[3];
-    let mid_x = (cx0 + cx1) * 0.5;
-    let mid_y = (cy0 + cy1) * 0.5;
-    for r in redacts {
-        let rx0 = r[0];
-        let ry0 = r[1];
-        let rx1 = r[0] + r[2];
-        let ry1 = r[1] + r[3];
-        if mid_x >= rx0 && mid_x <= rx1 && mid_y >= ry0 && mid_y <= ry1 {
-            return true;
-        }
-        let ix = (cx1.min(rx1) - cx0.max(rx0)).max(0.0);
-        let iy = (cy1.min(ry1) - cy0.max(ry0)).max(0.0);
-        let area = (ch_norm[2] * ch_norm[3]).max(1e-7);
-        if (ix * iy) / area >= 0.20 {
-            return true;
-        }
-    }
-    false
-}
-
-/// Character-level permanent redaction planner: strips any baseline span overlapped by a redaction
-/// box and re-emits ONLY the surviving unredacted characters as crisp vector text sub-spans so
-/// zero redacted characters survive behind the black box and surrounding text stays intact.
-fn plan_pdf_redaction_survivors(
-    pdfium: &Pdfium,
-    cached: &CachedPdfDoc,
-    redact_rects_by_page: &HashMap<usize, Vec<[f64; 4]>>,
-) -> DocResult<Vec<PdfRedactionEdit>> {
-    if redact_rects_by_page.is_empty() {
-        return Ok(Vec::new());
-    }
-    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed loading PDF for redaction planning: {err}"),
-    })?;
-
-    let mut edits: Vec<PdfRedactionEdit> = Vec::new();
-    let mut seq = 0usize;
-
-    for (&page_index, redacts) in redact_rects_by_page {
-        if redacts.is_empty() {
-            continue;
-        }
-        let Ok(index_i32) = i32::try_from(page_index) else {
-            continue;
-        };
-        let Ok(page) = doc.pages().get(index_i32) else {
-            continue;
-        };
-        let Ok(page_text) = page.text() else {
-            continue;
-        };
-        let crop_box = page_crop_box(&page);
-        let rot_deg = page_inherent_rot_deg(&page);
-
-        let mut all_chars: Vec<CharInfo> = Vec::new();
-        for (obj_idx, obj) in page.objects().iter().enumerate() {
-            let Some(text_obj) = obj.as_text_object() else {
-                continue;
-            };
-            if !text_obj.is_visible() {
-                continue;
-            }
-            let obj_font = text_obj.font();
-            let obj_font_family_raw = obj_font.family();
-            let obj_fill = obj
-                .fill_color()
-                .map(|c| format_hex_rgb(c.red(), c.green(), c.blue()))
-                .unwrap_or_else(|_| "#111827".to_owned());
-            let Ok(obj_chars) = page_text.chars_for_object(text_obj) else {
-                continue;
-            };
-            for ch in obj_chars.iter() {
-                let Some(c) = ch.unicode_char() else {
-                    continue;
-                };
-                if c.is_whitespace() || c.is_control() {
-                    continue;
-                }
-                let angle = f64::from(ch.angle_degrees().unwrap_or(0.0));
-                if angle.abs() > 25.0 {
-                    continue;
-                }
-                let (ox, oy) = ch.origin().unwrap_or((PdfPoints::ZERO, PdfPoints::ZERO));
-                let b = ch
-                    .loose_bounds()
-                    .or_else(|_| ch.tight_bounds())
-                    .unwrap_or(PdfRect::zero());
-                let fs = f64::from(ch.scaled_font_size().value).clamp(5.0, 96.0);
-                let color = ch
-                    .fill_color()
-                    .map(|col| format_hex_rgb(col.red(), col.green(), col.blue()))
-                    .unwrap_or_else(|_| obj_fill.clone());
-                let font_name = ch.font_name();
-                let nl = font_name.to_ascii_lowercase();
-                let weight_bold = matches!(
-                    ch.font_weight(),
-                    Some(
-                        PdfFontWeight::Weight600
-                            | PdfFontWeight::Weight700Bold
-                            | PdfFontWeight::Weight800
-                            | PdfFontWeight::Weight900
-                    )
-                ) || matches!(ch.font_weight(), Some(PdfFontWeight::Custom(w)) if w >= 600);
-                let bold = weight_bold
-                    || ch.font_is_bold_reenforced()
-                    || nl.contains("bold")
-                    || nl.contains("medi")
-                    || nl.contains("semi")
-                    || nl.contains("demi")
-                    || nl.contains("black")
-                    || nl.contains("heavy")
-                    || nl.contains("bx");
-                let italic = ch.font_is_italic()
-                    || nl.contains("ital")
-                    || nl.contains("obli")
-                    || nl.contains("slant")
-                    || nl.contains("cmti");
-                let mapped_family = smart_font_family(
-                    &font_name,
-                    &obj_font_family_raw,
-                    ch.font_is_serif(),
-                    ch.font_is_fixed_pitch(),
-                    is_rtl_char(c),
-                );
-                all_chars.push(CharInfo {
-                    ch: c,
-                    object_index: obj_idx,
-                    ox: f64::from(ox.value),
-                    oy: f64::from(oy.value),
-                    left: f64::from(b.left().value),
-                    bottom: f64::from(b.bottom().value),
-                    right: f64::from(b.right().value),
-                    top: f64::from(b.top().value),
-                    fs,
-                    color,
-                    font_name,
-                    font_family_raw: obj_font_family_raw.clone(),
-                    mapped_family,
-                    bold,
-                    italic,
-                });
-            }
-        }
-
-        // Group into baseline rows & homogeneous spans (identical to inspect_pdf_page_text_blocks).
-        all_chars.sort_by(|a, b| b.oy.total_cmp(&a.oy).then_with(|| a.left.total_cmp(&b.left)));
-        let mut rows: Vec<Vec<CharInfo>> = Vec::new();
-        for c in all_chars {
-            let tol = (c.fs * 0.22).clamp(1.5, 4.0);
-            if let Some(row) = rows.iter_mut().find(|r| (r[0].oy - c.oy).abs() <= tol) {
-                row.push(c);
-            } else {
-                rows.push(vec![c]);
-            }
-        }
-
-        let mut spans: Vec<Vec<CharInfo>> = Vec::new();
-        for mut row in rows {
-            row.sort_by(|a, b| a.left.total_cmp(&b.left));
-            let mut cur: Vec<CharInfo> = Vec::new();
-            for c in row {
-                if let Some(last) = cur.last() {
-                    let gap = c.left - last.right;
-                    let max_gap = (last.fs.max(c.fs) * 1.15).max(10.0);
-                    let same_obj = last.object_index == c.object_index;
-                    let same_style = last.color == c.color
-                        && last.bold == c.bold
-                        && last.italic == c.italic
-                        && (last.fs - c.fs).abs() <= last.fs.max(c.fs) * 0.14
-                        && last.mapped_family == c.mapped_family;
-                    if (gap <= max_gap && same_style) || (same_obj && gap <= max_gap * 1.5) {
-                        cur.push(c);
-                    } else {
-                        if !cur.is_empty() {
-                            spans.push(cur);
-                        }
-                        cur = vec![c];
-                    }
-                } else {
-                    cur.push(c);
-                }
-            }
-            if !cur.is_empty() {
-                spans.push(cur);
-            }
-        }
-
-        for sp in spans {
-            let flags: Vec<bool> = sp
-                .iter()
-                .map(|c| {
-                    let cn = pdf_rect_to_display_norm(
-                        c.left, c.bottom, c.right, c.top, crop_box, rot_deg,
-                    );
-                    char_overlaps_any_redact(cn, redacts)
-                })
-                .collect();
-            if !flags.iter().any(|&hit| hit) {
-                continue;
-            }
-
-            let mut pl = f64::INFINITY;
-            let mut pb = f64::INFINITY;
-            let mut pr = f64::NEG_INFINITY;
-            let mut pt = f64::NEG_INFINITY;
-            let mut oy_list: Vec<f64> = Vec::with_capacity(sp.len());
-            let mut fs_sum = 0.0;
-            for c in &sp {
-                pl = pl.min(c.left);
-                pb = pb.min(c.bottom);
-                pr = pr.max(c.right);
-                pt = pt.max(c.top);
-                oy_list.push(c.oy);
-                fs_sum += c.fs;
-            }
-            oy_list.sort_by(|a, b| a.total_cmp(b));
-            let baseline_y_pt = oy_list[oy_list.len() / 2];
-            let avg_fs = (fs_sum / (sp.len().max(1) as f64)).clamp(5.0, 96.0);
-            let span_norm = pdf_rect_to_display_norm(pl, pb, pr, pt, crop_box, rot_deg);
-            let first = &sp[0];
-            let orig_font_name = strip_subset_prefix(&first.font_name).to_owned();
-
-            // 1. Emit strip-only entry removing the full overlapped span cleanly.
-            seq += 1;
-            edits.push(PdfRedactionEdit {
-                id: format!("redact-strip-p{page_index}-{seq}"),
-                page_index,
-                orig_rect: span_norm,
-                new_rect: span_norm,
-                new_text: String::new(),
-                font_size_pt: avg_fs,
-                orig_pdf_rect: [pl, pb, pr, pt],
-                baseline_y_pt,
-                origin_x_pt: pl,
-                right_x_pt: pr,
-                orig_font_name: orig_font_name.clone(),
-                font_family: first.mapped_family.clone(),
-                bold: first.bold,
-                italic: first.italic,
-                color: first.color.clone(),
-                is_rtl: false,
-            });
-
-            // 2. Partition remaining unredacted characters into surviving vector sub-spans.
-            let mut idx = 0usize;
-            while idx < sp.len() {
-                if flags[idx] {
-                    idx += 1;
-                    continue;
-                }
-                let start = idx;
-                while idx < sp.len() && !flags[idx] {
-                    idx += 1;
-                }
-                let sub = &sp[start..idx];
-                let sub_text = reconstruct_logical_line(sub);
-                if sub_text.trim().is_empty() {
-                    continue;
-                }
-                let mut spl = f64::INFINITY;
-                let mut spb = f64::INFINITY;
-                let mut spr = f64::NEG_INFINITY;
-                let mut spt = f64::NEG_INFINITY;
-                for c in sub {
-                    spl = spl.min(c.left);
-                    spb = spb.min(c.bottom);
-                    spr = spr.max(c.right);
-                    spt = spt.max(c.top);
-                }
-                let sub_norm = pdf_rect_to_display_norm(spl, spb, spr, spt, crop_box, rot_deg);
-                let is_rtl = text_has_rtl(&sub_text);
-                let font_family = smart_font_family(
-                    &sub[0].font_name,
-                    &sub[0].font_family_raw,
-                    false,
-                    false,
-                    is_rtl,
-                );
-                seq += 1;
-                edits.push(PdfRedactionEdit {
-                    id: format!("redact-survivor-p{page_index}-{seq}"),
-                    page_index,
-                    orig_rect: sub_norm,
-                    new_rect: sub_norm,
-                    new_text: sub_text,
-                    font_size_pt: avg_fs,
-                    orig_pdf_rect: [spl, spb, spr, spt],
-                    baseline_y_pt,
-                    origin_x_pt: spl,
-                    right_x_pt: spr,
-                    orig_font_name: orig_font_name.clone(),
-                    font_family,
-                    bold: sub[0].bold,
-                    italic: sub[0].italic,
-                    color: sub[0].color.clone(),
-                    is_rtl,
-                });
-            }
-        }
-    }
-
-    Ok(edits)
-}
-
 fn pdf_point_to_display_norm(px: f64, py: f64, crop_box: [f64; 4], rot_deg: u16) -> (f64, f64) {
     let [bx0, by0, bx1, by1] = crop_box;
     let bw = (bx1 - bx0).max(1.0);
@@ -3126,557 +2320,6 @@ fn extract_stamp_ap_png_base64(
     })
 }
 
-fn resolve_field_attr<'a>(
-    doc: &'a lopdf::Document,
-    dict: &'a lopdf::Dictionary,
-    key: &[u8],
-) -> Option<&'a lopdf::Object> {
-    let mut cur = dict;
-    for _ in 0..8 {
-        if let Ok(obj) = cur.get(key) {
-            return Some(obj);
-        }
-        let parent_ref = cur.get(b"Parent").ok()?.as_reference().ok()?;
-        cur = doc.get_dictionary(parent_ref).ok()?;
-    }
-    None
-}
-
-fn resolve_full_field_name(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut cur = dict;
-    for _ in 0..8 {
-        if let Ok(lopdf::Object::String(bytes, _)) = cur.get(b"T") {
-            let s = decode_pdf_string_bytes(bytes);
-            if !s.trim().is_empty() {
-                parts.push(s);
-            }
-        }
-        let Ok(parent_ref) = cur.get(b"Parent").and_then(|o| o.as_reference()) else {
-            break;
-        };
-        let Ok(parent_dict) = doc.get_dictionary(parent_ref) else {
-            break;
-        };
-        cur = parent_dict;
-    }
-    parts.reverse();
-    parts.join(".")
-}
-
-fn parse_da_font_size(da: &str) -> f64 {
-    let tokens: Vec<&str> = da.split_whitespace().collect();
-    for win in tokens.windows(2) {
-        if win[1] == "Tf"
-            && let Ok(sz) = win[0].parse::<f64>()
-            && sz > 1.0
-        {
-            return sz.clamp(6.0, 48.0);
-        }
-    }
-    11.0
-}
-
-fn detect_widget_on_state(doc: &lopdf::Document, dict: &lopdf::Dictionary) -> String {
-    let ap_dict = match dict.get(b"AP").ok() {
-        Some(lopdf::Object::Dictionary(d)) => Some(d),
-        Some(lopdf::Object::Reference(r)) => doc.get_dictionary(*r).ok(),
-        _ => None,
-    };
-    if let Some(ap) = ap_dict {
-        let n_dict = match ap.get(b"N").ok() {
-            Some(lopdf::Object::Dictionary(d)) => Some(d),
-            Some(lopdf::Object::Reference(r)) => doc.get_dictionary(*r).ok(),
-            _ => None,
-        };
-        if let Some(nd) = n_dict {
-            for (k, _) in nd {
-                let name = String::from_utf8_lossy(k);
-                if name != "Off" {
-                    return name.into_owned();
-                }
-            }
-        }
-    }
-    "Yes".to_owned()
-}
-
-fn inspect_pdf_document_forms(cached: &CachedPdfDoc) -> DocResult<Vec<PdfFormFieldInfo>> {
-    let doc = match cached.password.as_deref() {
-        Some(pw) => lopdf::Document::load_with_password(&cached.path, pw),
-        None => lopdf::Document::load(&cached.path),
-    }
-    .map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed loading PDF for form inspection: {err}"),
-    })?;
-    let pages = doc.get_pages();
-    let mut out: Vec<PdfFormFieldInfo> = Vec::new();
-
-    for (page_index, (_, &page_id)) in pages.iter().enumerate() {
-        let page_box = lopdf_find_inherited_attr(&doc, page_id, b"CropBox")
-            .or_else(|| lopdf_find_inherited_attr(&doc, page_id, b"MediaBox"))
-            .and_then(|o| o.as_array().ok().cloned())
-            .filter(|a| a.len() == 4)
-            .and_then(|a| {
-                Some([
-                    lopdf_num(&a[0])?,
-                    lopdf_num(&a[1])?,
-                    lopdf_num(&a[2])?,
-                    lopdf_num(&a[3])?,
-                ])
-            })
-            .unwrap_or([0.0, 0.0, 612.0, 792.0]);
-        let rot_deg = lopdf_find_inherited_attr(&doc, page_id, b"Rotate")
-            .and_then(|o| o.as_i64().ok())
-            .map_or(0u16, |v| u16::try_from(v.rem_euclid(360)).unwrap_or(0));
-
-        let Ok(page_dict) = doc.get_dictionary(page_id) else {
-            continue;
-        };
-        let annots_arr: Vec<lopdf::Object> = match page_dict.get(b"Annots").ok() {
-            Some(lopdf::Object::Array(arr)) => arr.clone(),
-            Some(lopdf::Object::Reference(r)) => doc
-                .get_object(*r)
-                .ok()
-                .and_then(|o| o.as_array().ok().cloned())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
-
-        for (annot_idx, item) in annots_arr.iter().enumerate() {
-            let dict = match item {
-                lopdf::Object::Reference(r) => match doc.get_dictionary(*r) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
-                lopdf::Object::Dictionary(d) => d,
-                _ => continue,
-            };
-            let is_widget = dict
-                .get(b"Subtype")
-                .ok()
-                .and_then(|o| o.as_name().ok())
-                .is_some_and(|n| n == b"Widget");
-            if !is_widget {
-                continue;
-            }
-            let Some(ft_name) = resolve_field_attr(&doc, dict, b"FT")
-                .and_then(|o| o.as_name().ok())
-                .map(|n| String::from_utf8_lossy(n).into_owned())
-            else {
-                continue;
-            };
-            let Some(pdf_rect) = dict
-                .get(b"Rect")
-                .ok()
-                .and_then(|o| o.as_array().ok())
-                .filter(|a| a.len() == 4)
-                .and_then(|a| {
-                    Some([
-                        lopdf_num(&a[0])?,
-                        lopdf_num(&a[1])?,
-                        lopdf_num(&a[2])?,
-                        lopdf_num(&a[3])?,
-                    ])
-                })
-            else {
-                continue;
-            };
-            let norm_rect = pdf_rect_to_display_norm(
-                pdf_rect[0],
-                pdf_rect[1],
-                pdf_rect[2],
-                pdf_rect[3],
-                page_box,
-                rot_deg,
-            );
-            if norm_rect[2] < 0.004 || norm_rect[3] < 0.004 {
-                continue;
-            }
-
-            let ff = resolve_field_attr(&doc, dict, b"Ff")
-                .and_then(|o| o.as_i64().ok())
-                .unwrap_or(0);
-            let read_only = (ff & 1) != 0;
-            let field_name = {
-                let resolved = resolve_full_field_name(&doc, dict);
-                if resolved.is_empty() {
-                    format!("field_p{page_index}_a{annot_idx}")
-                } else {
-                    resolved
-                }
-            };
-            let id = format!("form-p{page_index}-a{annot_idx}");
-
-            let raw_val = resolve_field_attr(&doc, dict, b"V").and_then(|o| match o {
-                lopdf::Object::String(b, _) => Some(decode_pdf_string_bytes(b)),
-                lopdf::Object::Name(n) => Some(String::from_utf8_lossy(n).into_owned()),
-                _ => None,
-            });
-            let da_str = resolve_field_attr(&doc, dict, b"DA").and_then(|o| match o {
-                lopdf::Object::String(b, _) => Some(String::from_utf8_lossy(b).into_owned()),
-                _ => None,
-            });
-            let font_size_pt = da_str.as_deref().map_or(11.0, parse_da_font_size);
-            let align = match resolve_field_attr(&doc, dict, b"Q")
-                .and_then(|o| o.as_i64().ok())
-                .unwrap_or(0)
-            {
-                1 => "center",
-                2 => "right",
-                _ => "left",
-            }
-            .to_owned();
-
-            match ft_name.as_str() {
-                "Tx" => {
-                    let multiline = (ff & (1 << 12)) != 0;
-                    let max_len = resolve_field_attr(&doc, dict, b"MaxLen")
-                        .and_then(|o| o.as_i64().ok())
-                        .and_then(|v| usize::try_from(v).ok())
-                        .filter(|&v| v > 0);
-                    out.push(PdfFormFieldInfo {
-                        id,
-                        page_index,
-                        annot_index: annot_idx,
-                        field_name,
-                        kind: "text".to_owned(),
-                        rect: norm_rect,
-                        value: raw_val.unwrap_or_default(),
-                        checked: false,
-                        on_state: String::new(),
-                        options: Vec::new(),
-                        multiline,
-                        read_only,
-                        max_len,
-                        font_size_pt,
-                        align,
-                    });
-                }
-                "Btn" => {
-                    let is_push = (ff & (1 << 16)) != 0;
-                    if is_push {
-                        continue;
-                    }
-                    let is_radio = (ff & (1 << 15)) != 0;
-                    let on_state = detect_widget_on_state(&doc, dict);
-                    let as_name = dict
-                        .get(b"AS")
-                        .ok()
-                        .and_then(|o| o.as_name().ok())
-                        .map(|n| String::from_utf8_lossy(n).into_owned());
-                    let active_state = as_name.or(raw_val);
-                    let checked = active_state
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty() && s != "Off" && s == on_state);
-                    out.push(PdfFormFieldInfo {
-                        id,
-                        page_index,
-                        annot_index: annot_idx,
-                        field_name,
-                        kind: if is_radio { "radio" } else { "checkbox" }.to_owned(),
-                        rect: norm_rect,
-                        value: if checked { on_state.clone() } else { String::new() },
-                        checked,
-                        on_state,
-                        options: Vec::new(),
-                        multiline: false,
-                        read_only,
-                        max_len: None,
-                        font_size_pt,
-                        align,
-                    });
-                }
-                "Ch" => {
-                    let mut options: Vec<String> = Vec::new();
-                    if let Some(opt_obj) = resolve_field_attr(&doc, dict, b"Opt") {
-                        let arr_opt = match opt_obj {
-                            lopdf::Object::Array(a) => Some(a),
-                            lopdf::Object::Reference(r) => {
-                                doc.get_object(*r).ok().and_then(|o| o.as_array().ok())
-                            }
-                            _ => None,
-                        };
-                        if let Some(arr) = arr_opt {
-                            for entry in arr {
-                                match entry {
-                                    lopdf::Object::String(b, _) => {
-                                        options.push(decode_pdf_string_bytes(b));
-                                    }
-                                    lopdf::Object::Array(pair) => {
-                                        if let Some(lopdf::Object::String(b, _)) =
-                                            pair.get(1).or_else(|| pair.first())
-                                        {
-                                            options.push(decode_pdf_string_bytes(b));
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    out.push(PdfFormFieldInfo {
-                        id,
-                        page_index,
-                        annot_index: annot_idx,
-                        field_name,
-                        kind: "choice".to_owned(),
-                        rect: norm_rect,
-                        value: raw_val.unwrap_or_default(),
-                        checked: false,
-                        on_state: String::new(),
-                        options,
-                        multiline: false,
-                        read_only,
-                        max_len: None,
-                        font_size_pt,
-                        align,
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-
-    Ok(out)
-}
-
-fn find_pdf_text_occurrences(
-    pdfium: &Pdfium,
-    cached: &CachedPdfDoc,
-    query: &str,
-    case_sensitive: bool,
-    whole_word: bool,
-) -> DocResult<Vec<PdfTextMatchHit>> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let needle_chars: Vec<char> = if case_sensitive {
-        trimmed.chars().collect()
-    } else {
-        trimmed.to_lowercase().chars().collect()
-    };
-    if needle_chars.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed loading PDF for occurrence search: {err}"),
-    })?;
-    let pages = doc.pages();
-    let mut hits: Vec<PdfTextMatchHit> = Vec::new();
-
-    for p_idx in 0..pages.len() {
-        let Ok(page) = pages.get(p_idx) else {
-            continue;
-        };
-        let Ok(page_text) = page.text() else {
-            continue;
-        };
-        let crop_box = page_crop_box(&page);
-        let rot_deg = page_inherent_rot_deg(&page);
-
-        struct PageCharEntry {
-            orig: char,
-            norm: char,
-            bounds: Option<[f64; 4]>,
-        }
-        let mut entries: Vec<PageCharEntry> = Vec::new();
-        for ch in page_text.chars().iter() {
-            let Some(c) = ch.unicode_char() else {
-                continue;
-            };
-            if c == '\r' {
-                continue;
-            }
-            let b_opt = ch
-                .loose_bounds()
-                .or_else(|_| ch.tight_bounds())
-                .ok()
-                .map(|r| {
-                    [
-                        f64::from(r.left().value),
-                        f64::from(r.bottom().value),
-                        f64::from(r.right().value),
-                        f64::from(r.top().value),
-                    ]
-                })
-                .filter(|b| b[2] > b[0] && b[3] > b[1]);
-
-            if case_sensitive {
-                entries.push(PageCharEntry {
-                    orig: c,
-                    norm: c,
-                    bounds: b_opt,
-                });
-            } else {
-                for lc in c.to_lowercase() {
-                    entries.push(PageCharEntry {
-                        orig: c,
-                        norm: lc,
-                        bounds: b_opt,
-                    });
-                }
-            }
-        }
-
-        let n_len = needle_chars.len();
-        if entries.len() < n_len {
-            continue;
-        }
-        let page_index = usize::try_from(p_idx).unwrap_or(0);
-        let mut i = 0usize;
-        while i + n_len <= entries.len() {
-            let matched = (0..n_len).all(|k| entries[i + k].norm == needle_chars[k]);
-            if !matched {
-                i += 1;
-                continue;
-            }
-            if whole_word {
-                let left_ok = i == 0 || !entries[i - 1].orig.is_alphanumeric();
-                let right_ok =
-                    i + n_len >= entries.len() || !entries[i + n_len].orig.is_alphanumeric();
-                if !left_ok || !right_ok {
-                    i += 1;
-                    continue;
-                }
-            }
-
-            let matched_text: String = entries[i..i + n_len].iter().map(|e| e.orig).collect();
-            let snip_start = i.saturating_sub(26);
-            let snip_end = (i + n_len + 26).min(entries.len());
-            let snippet: String = entries[snip_start..snip_end]
-                .iter()
-                .map(|e| if e.orig == '\n' { ' ' } else { e.orig })
-                .collect::<String>()
-                .trim()
-                .to_owned();
-
-            // Group char boxes by visual line so matches wrapping across a line break emit clean rects.
-            let mut line_boxes: Vec<[f64; 4]> = Vec::new();
-            for entry in &entries[i..i + n_len] {
-                let Some(b) = entry.bounds else {
-                    continue;
-                };
-                if let Some(last) = line_boxes.last_mut() {
-                    let cy_last = (last[1] + last[3]) * 0.5;
-                    let cy_cur = (b[1] + b[3]) * 0.5;
-                    let h_ref = (last[3] - last[1]).max(b[3] - b[1]).max(6.0);
-                    if (cy_cur - cy_last).abs() <= h_ref * 0.65 {
-                        last[0] = last[0].min(b[0]);
-                        last[1] = last[1].min(b[1]);
-                        last[2] = last[2].max(b[2]);
-                        last[3] = last[3].max(b[3]);
-                    } else {
-                        line_boxes.push(b);
-                    }
-                } else {
-                    line_boxes.push(b);
-                }
-            }
-
-            for lb in line_boxes {
-                let nr = pdf_rect_to_display_norm(lb[0], lb[1], lb[2], lb[3], crop_box, rot_deg);
-                let pad_x = 0.0015;
-                let pad_y = 0.001;
-                let x = (nr[0] - pad_x).max(0.0);
-                let y = (nr[1] - pad_y).max(0.0);
-                let w = (nr[2] + pad_x * 2.0).min(1.0 - x);
-                let h = (nr[3] + pad_y * 2.0).min(1.0 - y);
-                hits.push(PdfTextMatchHit {
-                    page_index,
-                    rect: [x, y, w, h],
-                    matched_text: matched_text.clone(),
-                    snippet: snippet.clone(),
-                });
-            }
-
-            i += n_len;
-        }
-    }
-
-    Ok(hits)
-}
-
-/// Surgical PDF page deletion (M5) backed by `lopdf` and crash-safe `AtomicFileWriter`.
-pub fn delete_pages_atomic(path: &Path, one_based_pages: &[u32], create_backup: bool) -> DocResult<()> {
-    let mut doc = lopdf::Document::load(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed loading PDF via lopdf: {err}"),
-    })?;
-    doc.delete_pages(one_based_pages);
-    doc.prune_objects();
-
-    let mut out = Vec::new();
-    doc.save_to(&mut out).map_err(|err| DocError::EngineFailure {
-        detail: format!("failed serializing modified PDF: {err}"),
-    })?;
-    AtomicFileWriter::write_atomic(path, &out, create_backup)
-}
-
-fn export_pdf_page_image(
-    pdfium: &Pdfium,
-    cached: &CachedPdfDoc,
-    page_index: usize,
-    dpi: u16,
-    format: &str,
-    jpeg_quality: u8,
-) -> DocResult<Vec<u8>> {
-    let doc = load_pdf_readonly(pdfium, cached).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed loading PDF for image export: {err}"),
-    })?;
-    let index_i32 = i32::try_from(page_index).map_err(|_| DocError::EngineFailure {
-        detail: format!("page index out of range: {page_index}"),
-    })?;
-    let page = doc
-        .pages()
-        .get(index_i32)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("page {page_index} unavailable: {err}"),
-        })?;
-
-    let w_pt = f64::from(page.width().value.max(72.0));
-    let target_w = ((w_pt / 72.0) * f64::from(dpi.clamp(72, 300)))
-        .round()
-        .clamp(300.0, 4096.0) as i32;
-    let config = PdfRenderConfig::new()
-        .set_target_width(target_w)
-        .render_annotations(true)
-        .render_form_data(true);
-    let bitmap = page
-        .render_with_config(&config)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("PDFium export render failed on page {page_index}: {err}"),
-        })?;
-    let width = u32::try_from(bitmap.width()).unwrap_or(1);
-    let height = u32::try_from(bitmap.height()).unwrap_or(1);
-    let img = bitmap.as_image().map_err(|err| DocError::EngineFailure {
-        detail: format!("failed converting PDF bitmap to image: {err}"),
-    })?;
-
-    let mut out = Vec::new();
-    if format.eq_ignore_ascii_case("jpeg") || format.eq_ignore_ascii_case("jpg") {
-        let rgb = img.to_rgb8();
-        JpegEncoder::new_with_quality(Cursor::new(&mut out), jpeg_quality.clamp(60, 100))
-            .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
-            .map_err(|err| DocError::EngineFailure {
-                detail: format!("failed encoding JPEG image: {err}"),
-            })?;
-    } else {
-        let rgba = img.to_rgba8();
-        PngEncoder::new_with_quality(
-            Cursor::new(&mut out),
-            CompressionType::Default,
-            FilterType::Adaptive,
-        )
-        .write_image(rgba.as_raw(), width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("failed encoding PNG image: {err}"),
-        })?;
-    }
-    Ok(out)
-}
-
 fn encode_base64_standard(data: &[u8]) -> String {
     const TABLE: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -3901,7 +2544,7 @@ mod tests {
     }
 
     #[test]
-    fn lopdf_deletes_page_atomically_and_pdfium_inspects_dims_rotates_and_searches()
+    fn pdfium_inspects_dims_rotates_and_searches()
     -> Result<(), Box<dyn std::error::Error>> {
         use lopdf::{Dictionary, Document, Object, Stream, content::Content, dictionary};
 
@@ -3957,23 +2600,15 @@ mod tests {
             let hits = actor.search_document_pages("test-pdf".to_owned(), "nonexistent".to_owned())?;
             assert!(hits.is_empty());
 
-            delete_pages_atomic(&pdf_path, &[2], true)?;
-            let reloaded_meta = actor.reload_document("test-pdf".to_owned(), pdf_path.clone())?;
-            assert_eq!(reloaded_meta.page_count, 1);
-
             actor.close_document("test-pdf".to_owned());
-        } else {
-            delete_pages_atomic(&pdf_path, &[2], true)?;
         }
 
-        let reloaded = Document::load(&pdf_path)?;
-        assert_eq!(reloaded.get_pages().len(), 1);
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 
     #[test]
-    fn inspect_text_blocks_and_strip_text_objects_via_pdfium()
+    fn inspect_text_blocks_via_pdfium()
     -> Result<(), Box<dyn std::error::Error>> {
         use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
@@ -3981,11 +2616,10 @@ mod tests {
             return Ok(());
         };
 
-        let dir = std::env::temp_dir().join(format!("pinpane_pdf_strip_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pinpane_pdf_blocks_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let pdf_path = dir.join("two_lines.pdf");
-        let stripped_path = dir.join("stripped.pdf");
 
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
@@ -4021,8 +2655,8 @@ mod tests {
         doc.trailer.set("Root", catalog_id);
         doc.save(&pdf_path)?;
 
-        let _meta = actor.open_document("strip-test".to_owned(), pdf_path)?;
-        let inspection = actor.inspect_page_text_blocks("strip-test".to_owned(), 0)?;
+        let _meta = actor.open_document("blocks-test".to_owned(), pdf_path)?;
+        let inspection = actor.inspect_page_text_blocks("blocks-test".to_owned(), 0)?;
         assert!(!inspection.is_scanned_hint);
         assert_eq!(inspection.blocks.len(), 2);
         let first_block = inspection
@@ -4033,29 +2667,7 @@ mod tests {
         assert!(!first_block.object_indices.is_empty());
         assert_eq!(first_block.bg_color, "#ffffff");
 
-        let mut removals = HashMap::new();
-        removals.insert(0usize, first_block.object_indices.clone());
-        let removed = actor.strip_text_objects_to_temp(
-            "strip-test".to_owned(),
-            removals,
-            HashMap::new(),
-            stripped_path.clone(),
-        )?;
-        assert!(removed >= 1);
-
-        let _ = actor.open_document("stripped-doc".to_owned(), stripped_path)?;
-        let remaining_text = actor.extract_page_text("stripped-doc".to_owned(), 0)?;
-        assert!(
-            !remaining_text.contains("Original First Line"),
-            "stripped text must not remain in PDF: {remaining_text}"
-        );
-        assert!(
-            remaining_text.contains("Keep Second Line"),
-            "untouched text must remain in PDF: {remaining_text}"
-        );
-
-        actor.close_document("strip-test".to_owned());
-        actor.close_document("stripped-doc".to_owned());
+        actor.close_document("blocks-test".to_owned());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
@@ -4075,7 +2687,7 @@ mod tests {
         let pdf_path = dir.join("unicode_3tr.pdf");
 
         let sample = "تقرير مالي PinPane 2026";
-        // Match pack-pdf's visual-order RTL encoding so PDFium BiDi extraction returns logical Arabic.
+        // Store Arabic in visual order, as many PDF writers do, so PDFium BiDi extraction returns logical Arabic.
         let visual_sample = format!(
             "{} PinPane 2026",
             "تقرير مالي".chars().rev().collect::<String>()
@@ -4176,7 +2788,7 @@ mod tests {
     }
 
     #[test]
-    fn v052_annot_search_inspect_and_redaction_survivors() -> Result<(), Box<dyn std::error::Error>> {
+    fn v052_annot_search_and_inspect() -> Result<(), Box<dyn std::error::Error>> {
         use lopdf::{Dictionary, Document, Object, Stream, StringFormat, dictionary};
 
         let Some(actor) = shared_test_actor()? else {
@@ -4351,174 +2963,13 @@ mod tests {
             "Stamp /AP /N RGB+SMask must round-trip as base64 PNG"
         );
 
-        // 3. plan_redaction_survivors strips middle "SECRET" while keeping "Alpha" and "Omega"
-        let blocks = actor.inspect_page_text_blocks("v052-doc".to_owned(), 0)?;
-        let blk = blocks.blocks.first().ok_or("expected text block")?;
-        let mid_rect = [
-            blk.rect[0] + blk.rect[2] * 0.30,
-            blk.rect[1] - 0.004,
-            blk.rect[2] * 0.36,
-            blk.rect[3] + 0.008,
-        ];
-        let mut redact_map = HashMap::new();
-        redact_map.insert(0usize, vec![mid_rect]);
-        let edits = actor.plan_redaction_survivors("v052-doc".to_owned(), redact_map)?;
-        assert!(
-            edits.iter().any(|e| e.id.starts_with("redact-strip-") && e.new_text.is_empty()),
-            "Expected strip-only edit for overlapped span: {edits:?}"
-        );
-        let survivors: String = edits
-            .iter()
-            .filter(|e| e.id.starts_with("redact-survivor-"))
-            .map(|e| e.new_text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            survivors.contains("Alpha") && survivors.contains("Omega"),
-            "Expected surviving unredacted words Alpha & Omega, got: {survivors:?}"
-        );
-        assert!(
-            !survivors.contains("SECRET"),
-            "Redacted word SECRET must NOT appear in survivors: {survivors:?}"
-        );
-
         actor.close_document("v052-doc".to_owned());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 
     #[test]
-    fn v060_inspect_forms_and_find_text_occurrences() -> Result<(), Box<dyn std::error::Error>> {
-        use lopdf::{Dictionary, Document, Object, Stream, StringFormat, dictionary};
-
-        let Some(actor) = shared_test_actor()? else {
-            return Ok(());
-        };
-        let dir = std::env::temp_dir().join(format!(
-            "pinpane-engine-pdf-v060-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let pdf_path = dir.join("v060_forms.pdf");
-
-        let mut doc = Document::with_version("1.5");
-        let pages_id = doc.new_object_id();
-        let font_id = doc.add_object(dictionary! {
-            "Type" => "Font",
-            "Subtype" => "Type1",
-            "BaseFont" => "Helvetica",
-        });
-        let content_id = doc.add_object(Stream::new(
-            Dictionary::new(),
-            b"BT /F1 12 Tf 72 720 Td (Confidential token: AlphaBeta and alphabetaX) Tj ET\n".to_vec(),
-        ));
-
-        let tx_id = doc.add_object(dictionary! {
-            "Type" => "Annot",
-            "Subtype" => "Widget",
-            "FT" => "Tx",
-            "T" => Object::String(b"fullName".to_vec(), StringFormat::Literal),
-            "V" => Object::String(b"Yasir".to_vec(), StringFormat::Literal),
-            "DA" => Object::String(b"/Helv 12 Tf 0 g".to_vec(), StringFormat::Literal),
-            "Rect" => vec![72.into(), 650.into(), 260.into(), 674.into()],
-        });
-        let cb_id = doc.add_object(dictionary! {
-            "Type" => "Annot",
-            "Subtype" => "Widget",
-            "FT" => "Btn",
-            "T" => Object::String(b"agreeTerms".to_vec(), StringFormat::Literal),
-            "V" => "Yes",
-            "AS" => "Yes",
-            "AP" => dictionary! { "N" => dictionary! { "Yes" => 0, "Off" => 0 } },
-            "Rect" => vec![72.into(), 610.into(), 90.into(), 628.into()],
-        });
-        let ch_id = doc.add_object(dictionary! {
-            "Type" => "Annot",
-            "Subtype" => "Widget",
-            "FT" => "Ch",
-            "T" => Object::String(b"country".to_vec(), StringFormat::Literal),
-            "V" => Object::String(b"KSA".to_vec(), StringFormat::Literal),
-            "Opt" => vec![
-                Object::String(b"KSA".to_vec(), StringFormat::Literal),
-                Object::String(b"UAE".to_vec(), StringFormat::Literal),
-            ],
-            "Rect" => vec![72.into(), 560.into(), 220.into(), 584.into()],
-        });
-
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
-            "Contents" => content_id,
-            "Annots" => vec![
-                Object::Reference(tx_id),
-                Object::Reference(cb_id),
-                Object::Reference(ch_id),
-            ],
-        });
-        doc.objects.insert(
-            pages_id,
-            Object::Dictionary(dictionary! {
-                "Type" => "Pages",
-                "Count" => 1,
-                "Kids" => vec![Object::Reference(page_id)],
-            }),
-        );
-        let catalog_id = doc.add_object(dictionary! {
-            "Type" => "Catalog",
-            "Pages" => pages_id,
-            "AcroForm" => dictionary! {
-                "Fields" => vec![
-                    Object::Reference(tx_id),
-                    Object::Reference(cb_id),
-                    Object::Reference(ch_id),
-                ],
-            },
-        });
-        doc.trailer.set("Root", catalog_id);
-        doc.save(&pdf_path)?;
-
-        let _ = actor.open_document("v060-doc".to_owned(), pdf_path)?;
-
-        let forms = actor.inspect_document_forms("v060-doc".to_owned())?;
-        assert_eq!(forms.len(), 3);
-        assert_eq!(forms[0].kind, "text");
-        assert_eq!(forms[0].field_name, "fullName");
-        assert_eq!(forms[0].value, "Yasir");
-        assert_eq!(forms[1].kind, "checkbox");
-        assert!(forms[1].checked);
-        assert_eq!(forms[1].on_state, "Yes");
-        assert_eq!(forms[2].kind, "choice");
-        assert_eq!(forms[2].options, vec!["KSA".to_owned(), "UAE".to_owned()]);
-
-        // Case-insensitive substring finds both "AlphaBeta" and "alphabeta" inside "alphabetaX"
-        let all_hits = actor.find_text_occurrences(
-            "v060-doc".to_owned(),
-            "alphabeta".to_owned(),
-            false,
-            false,
-        )?;
-        assert_eq!(all_hits.len(), 2);
-
-        // Whole-word search finds ONLY "AlphaBeta" (not "alphabetaX")
-        let word_hits = actor.find_text_occurrences(
-            "v060-doc".to_owned(),
-            "alphabeta".to_owned(),
-            false,
-            true,
-        )?;
-        assert_eq!(word_hits.len(), 1);
-        assert_eq!(word_hits[0].matched_text, "AlphaBeta");
-        assert!(word_hits[0].rect[2] > 0.02 && word_hits[0].rect[3] > 0.005);
-
-        actor.close_document("v060-doc".to_owned());
-        std::fs::remove_dir_all(&dir)?;
-        Ok(())
-    }
-
-    #[test]
-    fn v062_password_protected_pdf_export_image_and_visual_diff()
+    fn v062_password_protected_pdf_renders_and_visual_diff()
     -> Result<(), Box<dyn std::error::Error>> {
         use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
         use lopdf::{
@@ -4599,7 +3050,7 @@ mod tests {
             "expected PDF_PASSWORD_REQUIRED, got: {no_pw:?}"
         );
 
-        // 2. Opening with correct password succeeds & exports crisp PNG and JPEG
+        // 2. Opening with correct password succeeds & renders the page
         let meta = actor.open_document_with_password(
             "v062-locked-ok".to_owned(),
             pdf_locked,
@@ -4607,23 +3058,9 @@ mod tests {
         )?;
         assert_eq!(meta.page_count, 1);
 
-        let png_bytes = actor.export_page_image(
-            "v062-locked-ok".to_owned(),
-            0,
-            150,
-            "png".to_owned(),
-            90,
-        )?;
-        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
-
-        let jpg_bytes = actor.export_page_image(
-            "v062-locked-ok".to_owned(),
-            0,
-            150,
-            "jpeg".to_owned(),
-            85,
-        )?;
-        assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let generation = actor.next_generation();
+        let frame = actor.render_page("v062-locked-ok".to_owned(), 0, 600, 0, generation)?;
+        assert!(frame.data.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         // 3. Visual PDF Diff detects 0% diff on identical docs and > 0% with PNG overlay on modified docs
         let _ = actor.open_document("v062-a".to_owned(), pdf_a)?;

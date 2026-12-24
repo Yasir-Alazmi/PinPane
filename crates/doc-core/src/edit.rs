@@ -10,7 +10,6 @@ use crate::atomic::FileFingerprint;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EditSubFormat {
-    Pdf,
     Docx,
     Pptx,
     Doc,
@@ -37,7 +36,6 @@ impl EditSubFormat {
     pub fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
-            "pdf" => Some(Self::Pdf),
             "docx" => Some(Self::Docx),
             "pptx" => Some(Self::Pptx),
             "doc" => Some(Self::Doc),
@@ -115,14 +113,6 @@ impl EditSubFormat {
                 save_as_extensions: str_list(&["xlsx", "csv"]),
                 warnings: str_list(&["legacy_sheet_save_as_xlsx"]),
             },
-            Self::Pdf => EditCapabilities {
-                capability: EditCapability::StructuralAndAnnot,
-                sub_format: self,
-                can_save_in_place: true,
-                can_save_as: true,
-                save_as_extensions: str_list(&["pdf"]),
-                warnings: Vec::new(),
-            },
             Self::Png | Self::Jpg | Self::Webp | Self::Bmp => EditCapabilities {
                 capability: EditCapability::FullNative,
                 sub_format: self,
@@ -176,7 +166,6 @@ impl EditSubFormat {
 #[serde(rename_all = "camelCase")]
 pub enum EditCapability {
     FullNative,
-    StructuralAndAnnot,
     TargetedTextPatch,
     ConvertOnly,
 }
@@ -238,5 +227,7 @@ mod tests {
 
         let json = EditSubFormat::from_path(Path::new("config.json"));
         assert_eq!(json, Some(EditSubFormat::PlainText));
+
+        assert_eq!(EditSubFormat::from_path(Path::new("a.pdf")), None);
     }
 }

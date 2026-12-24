@@ -8,7 +8,6 @@ members = [
     "crates/engine-office",
     "crates/pack-sdk",
     "crates/pack-office",
-    "crates/pack-pdf",
     "src-tauri",
 ]
 
@@ -36,7 +35,7 @@ tracing-appender = "0.2"
 blake3 = "1.8"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 bytes = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 calamine = "0.39"
 csv = "1"
 encoding_rs = "0.8"

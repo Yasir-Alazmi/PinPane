@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 use doc_core::{AtomicFileWriter, DocError, DocResult, DocumentFormat, DocumentMeta, SafeArchiveGuard};
 use pack_sdk::{
     FORMAT_CONVERTER_PACK_ID, IMAGE_STUDIO_PACK_ID, OFFICE_PACK_ID, OfficeConvertConfig,
-    OfficeConvertResult, OfficeExtractTextResult, PDF_STUDIO_PACK_ID, PROTOCOL_VERSION,
+    OfficeConvertResult, OfficeExtractTextResult, PROTOCOL_VERSION,
     PackHandshake, PackKind, PackMethod, PackProgressEvent, PackProgressPhase, PackRequest,
-    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, PdfApplyResult,
-    PdfCompressPreset, PdfCompressResult, PdfEditPlan, SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID,
+    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID,
     current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
     verify_sha256_hex,
 };
@@ -28,23 +27,16 @@ const MAX_UNPACKED_PACK_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 65_536;
 const REGISTRY_FILENAME: &str = "installed-packs.json";
 const OFFICE_BINARY_BASE: &str = "pinpane-pack-office";
-const PDF_BINARY_BASE: &str = "pinpane-pack-pdf";
-
-const fn default_true() -> bool {
-    true
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidecarPack {
     Office,
-    Pdf,
 }
 
 impl SidecarPack {
     fn from_pack_id(pack_id: &str) -> Option<Self> {
         match pack_id {
             OFFICE_PACK_ID => Some(Self::Office),
-            PDF_STUDIO_PACK_ID => Some(Self::Pdf),
             _ => None,
         }
     }
@@ -52,42 +44,36 @@ impl SidecarPack {
     const fn pack_id(self) -> &'static str {
         match self {
             Self::Office => OFFICE_PACK_ID,
-            Self::Pdf => PDF_STUDIO_PACK_ID,
         }
     }
 
     const fn binary_base(self) -> &'static str {
         match self {
             Self::Office => OFFICE_BINARY_BASE,
-            Self::Pdf => PDF_BINARY_BASE,
         }
     }
 
     const fn required_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_REQUIRED:office-engine",
-            Self::Pdf => "PACK_REQUIRED:pdf-studio",
         }
     }
 
     const fn disabled_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_DISABLED:office-engine",
-            Self::Pdf => "PACK_DISABLED:pdf-studio",
         }
     }
 
     fn default_exts(self) -> Vec<String> {
         match self {
             Self::Office => default_office_exts(),
-            Self::Pdf => default_pdf_exts(),
         }
     }
 
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
-            Self::Pdf => default_pdf_caps(),
         }
     }
 }
@@ -112,10 +98,6 @@ struct PackRegistryFile {
     pub text_editor_enabled: bool,
     pub office_sideload_enabled: bool,
     pub office_pack: Option<InstalledSidecarRecord>,
-    #[serde(default = "default_true")]
-    pub pdf_sideload_enabled: bool,
-    #[serde(default)]
-    pub pdf_pack: Option<InstalledSidecarRecord>,
 }
 
 impl Default for PackRegistryFile {
@@ -124,8 +106,6 @@ impl Default for PackRegistryFile {
             text_editor_enabled: true,
             office_sideload_enabled: true,
             office_pack: None,
-            pdf_sideload_enabled: true,
-            pdf_pack: None,
         }
     }
 }
@@ -134,28 +114,24 @@ impl PackRegistryFile {
     fn sidecar_record(&self, pack: SidecarPack) -> Option<&InstalledSidecarRecord> {
         match pack {
             SidecarPack::Office => self.office_pack.as_ref(),
-            SidecarPack::Pdf => self.pdf_pack.as_ref(),
         }
     }
 
     fn sidecar_record_mut(&mut self, pack: SidecarPack) -> &mut Option<InstalledSidecarRecord> {
         match pack {
             SidecarPack::Office => &mut self.office_pack,
-            SidecarPack::Pdf => &mut self.pdf_pack,
         }
     }
 
     const fn sideload_enabled(&self, pack: SidecarPack) -> bool {
         match pack {
             SidecarPack::Office => self.office_sideload_enabled,
-            SidecarPack::Pdf => self.pdf_sideload_enabled,
         }
     }
 
     fn set_sideload_enabled(&mut self, pack: SidecarPack, enabled: bool) {
         match pack {
             SidecarPack::Office => self.office_sideload_enabled = enabled,
-            SidecarPack::Pdf => self.pdf_sideload_enabled = enabled,
         }
     }
 }
@@ -316,9 +292,6 @@ pub struct PackManager {
     office_downloading: AtomicBool,
     office_last_error: RwLock<Option<String>>,
     office_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
-    pdf_downloading: AtomicBool,
-    pdf_last_error: RwLock<Option<String>>,
-    pdf_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
     watchdog_active: Arc<AtomicBool>,
     install_lock: tauri::async_runtime::Mutex<()>,
 }
@@ -346,9 +319,6 @@ impl PackManager {
             office_downloading: AtomicBool::new(false),
             office_last_error: RwLock::new(None),
             office_runtime: Arc::new(Mutex::new(None)),
-            pdf_downloading: AtomicBool::new(false),
-            pdf_last_error: RwLock::new(None),
-            pdf_runtime: Arc::new(Mutex::new(None)),
             watchdog_active: Arc::new(AtomicBool::new(false)),
             install_lock: tauri::async_runtime::Mutex::new(()),
         }
@@ -518,7 +488,6 @@ impl PackManager {
                 error: None,
             },
             self.build_sidecar_status(SidecarPack::Office, &reg, catalog.as_ref()),
-            self.build_sidecar_status(SidecarPack::Pdf, &reg, catalog.as_ref()),
             coming_soon_pack(
                 SHEET_EDITOR_PACK_ID,
                 &["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"],
@@ -569,7 +538,6 @@ impl PackManager {
             *guard = Some(manifest);
         }
         self.clear_sidecar_error(SidecarPack::Office);
-        self.clear_sidecar_error(SidecarPack::Pdf);
 
         let packs = self.list_packs();
         if let Some(app_handle) = app {
@@ -901,152 +869,6 @@ impl PackManager {
     /// Cleanly terminate any running pack sidecars (window close, tray Quit, Drop).
     pub fn shutdown_all(&self) {
         self.stop_sidecar_internal(SidecarPack::Office);
-        self.stop_sidecar_internal(SidecarPack::Pdf);
-    }
-
-    /// Pre-flight check before entering PDF Studio Edit Mode.
-    pub fn ensure_pdf_ready(&self) -> Result<(), String> {
-        match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { .. } => Ok(()),
-        }
-    }
-
-    /// Apply PDF page operations and annotations via the isolated `pinpane-pack-pdf` sidecar.
-    pub fn pdf_apply_edits(
-        &self,
-        plan: PdfEditPlan,
-        app: Option<&AppHandle>,
-    ) -> Result<PdfApplyResult, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
-        self.call_sidecar_rpc(
-            SidecarPack::Pdf,
-            &sidecar_bin,
-            PackMethod::PdfApplyEdits {
-                plan: Box::new(plan),
-            },
-            app,
-        )
-    }
-
-    /// Extract selected 0-based pages into a standalone PDF via `pinpane-pack-pdf`.
-    pub fn pdf_extract_pages(
-        &self,
-        source_path: PathBuf,
-        target_path: PathBuf,
-        page_indices: Vec<usize>,
-        password: Option<String>,
-        app: Option<&AppHandle>,
-    ) -> Result<PdfApplyResult, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
-        self.call_sidecar_rpc(
-            SidecarPack::Pdf,
-            &sidecar_bin,
-            PackMethod::PdfExtractPages {
-                source_path,
-                target_path,
-                page_indices,
-                password,
-            },
-            app,
-        )
-    }
-
-    /// Compress and optimize a PDF via `pinpane-pack-pdf`.
-    pub fn pdf_compress(
-        &self,
-        source_path: PathBuf,
-        target_path: PathBuf,
-        preset: PdfCompressPreset,
-        password: Option<String>,
-        app: Option<&AppHandle>,
-    ) -> Result<PdfCompressResult, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
-        self.call_sidecar_rpc(
-            SidecarPack::Pdf,
-            &sidecar_bin,
-            PackMethod::PdfCompress {
-                source_path,
-                target_path,
-                preset,
-                password,
-            },
-            app,
-        )
-    }
-
-    /// Encrypt a PDF with AES-256 password protection via `pinpane-pack-pdf`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn pdf_protect(
-        &self,
-        source_path: PathBuf,
-        target_path: PathBuf,
-        current_password: Option<String>,
-        user_password: String,
-        owner_password: Option<String>,
-        allow_print: bool,
-        allow_copy: bool,
-        allow_modify: bool,
-        app: Option<&AppHandle>,
-    ) -> Result<PdfApplyResult, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
-        self.call_sidecar_rpc(
-            SidecarPack::Pdf,
-            &sidecar_bin,
-            PackMethod::PdfProtect {
-                source_path,
-                target_path,
-                current_password,
-                user_password,
-                owner_password,
-                allow_print,
-                allow_copy,
-                allow_modify,
-            },
-            app,
-        )
-    }
-
-    /// Remove password protection from a PDF via `pinpane-pack-pdf`.
-    pub fn pdf_unlock(
-        &self,
-        source_path: PathBuf,
-        target_path: PathBuf,
-        password: String,
-        app: Option<&AppHandle>,
-    ) -> Result<PdfApplyResult, String> {
-        let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Pdf) {
-            SidecarResolution::Missing => return Err(SidecarPack::Pdf.required_error().to_owned()),
-            SidecarResolution::Disabled => return Err(SidecarPack::Pdf.disabled_error().to_owned()),
-            SidecarResolution::Ready { binary_path } => binary_path,
-        };
-        self.call_sidecar_rpc(
-            SidecarPack::Pdf,
-            &sidecar_bin,
-            PackMethod::PdfUnlock {
-                source_path,
-                target_path,
-                password,
-            },
-            app,
-        )
     }
 
     /// Clear Core's converted Office PDF cache directory without loading `engine-office`.
@@ -1088,8 +910,8 @@ impl PackManager {
         }
 
         let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
-            SidecarResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
-            SidecarResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
+            SidecarResolution::Missing => return Err(SidecarPack::Office.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Office.disabled_error().to_owned()),
             SidecarResolution::Ready { binary_path } => binary_path,
         };
 
@@ -1176,8 +998,8 @@ impl PackManager {
         app: Option<&AppHandle>,
     ) -> Result<String, String> {
         let sidecar_bin = match self.resolve_sidecar_execution(SidecarPack::Office) {
-            SidecarResolution::Missing => return Err("PACK_REQUIRED:office-engine".to_owned()),
-            SidecarResolution::Disabled => return Err("PACK_DISABLED:office-engine".to_owned()),
+            SidecarResolution::Missing => return Err(SidecarPack::Office.required_error().to_owned()),
+            SidecarResolution::Disabled => return Err(SidecarPack::Office.disabled_error().to_owned()),
             SidecarResolution::Ready { binary_path } => binary_path,
         };
         let res: OfficeExtractTextResult = self.call_office_rpc(
@@ -1251,11 +1073,10 @@ impl PackManager {
             return;
         }
         let office_arc = Arc::clone(&self.office_runtime);
-        let pdf_arc = Arc::clone(&self.pdf_runtime);
         let active_flag = Arc::clone(&self.watchdog_active);
 
         std::thread::spawn(move || {
-            let runtimes = [office_arc, pdf_arc];
+            let runtimes = [office_arc];
             loop {
                 std::thread::sleep(WATCHDOG_POLL_INTERVAL);
                 let mut did_shutdown = false;
@@ -1304,21 +1125,18 @@ impl PackManager {
     fn sidecar_runtime(&self, pack: SidecarPack) -> &Arc<Mutex<Option<SidecarRuntime>>> {
         match pack {
             SidecarPack::Office => &self.office_runtime,
-            SidecarPack::Pdf => &self.pdf_runtime,
         }
     }
 
     fn sidecar_downloading_flag(&self, pack: SidecarPack) -> &AtomicBool {
         match pack {
             SidecarPack::Office => &self.office_downloading,
-            SidecarPack::Pdf => &self.pdf_downloading,
         }
     }
 
     fn sidecar_error_lock(&self, pack: SidecarPack) -> &RwLock<Option<String>> {
         match pack {
             SidecarPack::Office => &self.office_last_error,
-            SidecarPack::Pdf => &self.pdf_last_error,
         }
     }
 
@@ -1450,17 +1268,6 @@ fn default_office_exts() -> Vec<String> {
 
 fn default_office_caps() -> Vec<String> {
     ["inspect", "convertToPdf", "extractText"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-}
-
-fn default_pdf_exts() -> Vec<String> {
-    vec!["pdf".to_owned()]
-}
-
-fn default_pdf_caps() -> Vec<String> {
-    ["annotate", "pageOps", "merge", "save"]
         .into_iter()
         .map(str::to_owned)
         .collect()
@@ -1809,7 +1616,7 @@ mod tests {
         let mgr = PackManager::initialize("0.3.0".to_owned(), cfg_dir.clone(), app_data, cache);
         assert!(mgr.is_text_editor_enabled());
         let initial = mgr.list_packs();
-        assert_eq!(initial.len(), 6);
+        assert_eq!(initial.len(), 5);
         assert_eq!(initial[0].id, TEXT_EDITOR_PACK_ID);
         assert_eq!(initial[0].kind, PackKind::BuiltinLazy);
         assert_eq!(initial[1].id, OFFICE_PACK_ID);
@@ -1892,32 +1699,16 @@ mod tests {
     }
 
     #[test]
-    fn pdf_studio_pack_is_sidecar_and_enforces_required_error()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = make_temp_dir("pdf_req")?;
-        let cfg_dir = root.join("cfg");
-        fs::create_dir_all(&cfg_dir)?;
+    fn registry_with_removed_pack_fields_still_loads() -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("oldreg")?;
         fs::write(
-            cfg_dir.join(REGISTRY_FILENAME),
-            r#"{"textEditorEnabled":true,"officeSideloadEnabled":true,"officePack":null}"#,
+            root.join(REGISTRY_FILENAME),
+            r#"{"textEditorEnabled":false,"officeSideloadEnabled":true,"officePack":null,
+                "pdfSideloadEnabled":true,"pdfPack":{"version":"0.6.3","enabled":true,
+                "binaryPath":"x","installedBytes":1,"sha256":"00"}}"#,
         )?;
-        let mgr = PackManager::initialize(
-            "0.4.0".to_owned(),
-            cfg_dir,
-            root.join("data"),
-            root.join("cache"),
-        );
-        let packs = mgr.list_packs();
-        let pdf = packs
-            .iter()
-            .find(|p| p.id == PDF_STUDIO_PACK_ID)
-            .ok_or("pdf-studio pack missing")?;
-        assert_eq!(pdf.kind, PackKind::SidecarBinary);
-        assert_eq!(pdf.state, PackRuntimeState::NotInstalled);
-        assert_eq!(
-            mgr.ensure_pdf_ready().err().as_deref(),
-            Some("PACK_REQUIRED:pdf-studio")
-        );
+        // A parse failure would fall back to defaults, where the text editor is enabled.
+        assert!(!load_registry(&root).text_editor_enabled);
         fs::remove_dir_all(&root)?;
         Ok(())
     }
@@ -1944,16 +1735,6 @@ mod tests {
 
     #[test]
     fn sidecar_handshake_validates_requested_pack_id() {
-        let pdf_hs = PackHandshake {
-            pack_id: PDF_STUDIO_PACK_ID.to_owned(),
-            pack_version: "0.4.1".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            capabilities: vec!["annotate".to_owned()],
-            supported_extensions: vec!["pdf".to_owned()],
-        };
-        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &pdf_hs).is_ok());
-        assert!(validate_sidecar_handshake(SidecarPack::Office, &pdf_hs).is_err());
-
         let office_hs = PackHandshake {
             pack_id: OFFICE_PACK_ID.to_owned(),
             pack_version: "0.4.1".to_owned(),
@@ -1962,12 +1743,17 @@ mod tests {
             supported_extensions: vec!["docx".to_owned()],
         };
         assert!(validate_sidecar_handshake(SidecarPack::Office, &office_hs).is_ok());
-        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &office_hs).is_err());
+
+        let wrong_id = PackHandshake {
+            pack_id: "other-pack".to_owned(),
+            ..office_hs.clone()
+        };
+        assert!(validate_sidecar_handshake(SidecarPack::Office, &wrong_id).is_err());
 
         let bad_proto = PackHandshake {
             protocol_version: PROTOCOL_VERSION + 1,
-            ..pdf_hs
+            ..office_hs
         };
-        assert!(validate_sidecar_handshake(SidecarPack::Pdf, &bad_proto).is_err());
+        assert!(validate_sidecar_handshake(SidecarPack::Office, &bad_proto).is_err());
     }
 }

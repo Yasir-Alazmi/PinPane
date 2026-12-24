@@ -4548,24 +4548,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pack-pdf"
-version = "0.6.3"
-dependencies = [
- "doc-core",
- "fontdb",
- "getrandom 0.4.4",
- "image",
- "lopdf",
- "pack-sdk",
- "rustybuzz",
- "serde",
- "serde_json",
- "subsetter",
- "ttf-parser",
- "unicode-bidi",
-]
-
-[[package]]
 name = "pack-sdk"
 version = "0.6.3"
 dependencies = [
@@ -4944,7 +4926,6 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
- "windows",
  "zip",
 ]
 

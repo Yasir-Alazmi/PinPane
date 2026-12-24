@@ -13,7 +13,6 @@ export type DocumentFormat =
   | 'plaintext';
 
 export type EditSubFormat =
-  | 'pdf'
   | 'docx'
   | 'pptx'
   | 'doc'
@@ -35,7 +34,6 @@ export type EditSubFormat =
 
 export type EditCapability =
   | 'fullNative'
-  | 'structuralAndAnnot'
   | 'targetedTextPatch'
   | 'convertOnly';
 

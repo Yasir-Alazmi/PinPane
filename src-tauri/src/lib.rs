@@ -1,9 +1,8 @@
 mod commands;
 mod edit_commands;
-mod ocr;
 mod pack_commands;
 mod packs;
-mod pdf_edit_commands;
+mod pdf_view_commands;
 mod protocol;
 mod settings;
 mod state;
@@ -138,23 +137,10 @@ pub fn run() {
             text_edit_commands::save_text_document_as,
             text_edit_commands::reload_text_document,
             text_edit_commands::check_edit_file_status,
-            pdf_edit_commands::inspect_pdf_page_text,
-            pdf_edit_commands::inspect_pdf_page_annotations,
-            pdf_edit_commands::inspect_pdf_forms,
-            pdf_edit_commands::find_pdf_text_occurrences,
-            pdf_edit_commands::get_ocr_capabilities,
-            pdf_edit_commands::ocr_pdf_page,
-            pdf_edit_commands::save_pdf_edits,
-            pdf_edit_commands::save_pdf_edits_as,
-            pdf_edit_commands::extract_pdf_pages,
-            pdf_edit_commands::split_pdf_pages,
-            pdf_edit_commands::export_pdf_pages_as_images,
-            pdf_edit_commands::compress_pdf_document,
-            pdf_edit_commands::protect_pdf_document,
-            pdf_edit_commands::unlock_pdf_document,
-            pdf_edit_commands::is_pdf_protected,
-            pdf_edit_commands::compare_pdf_documents_summary,
-            pdf_edit_commands::render_pdf_page_diff,
+            pdf_view_commands::inspect_pdf_page_text,
+            pdf_view_commands::inspect_pdf_page_annotations,
+            pdf_view_commands::compare_pdf_documents_summary,
+            pdf_view_commands::render_pdf_page_diff,
         ]);
 
     match builder.build(tauri::generate_context!()) {

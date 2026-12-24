@@ -801,12 +801,6 @@ const AR: UiStrings = {
           desc: 'عملية جانبية منفصلة لتحويل عروض PowerPoint ومستندات Word بدقة دون زيادة حجم النواة أو ذاكرتها.',
           kindLabel: 'حزمة خارجية مستقلة',
         };
-      case 'pdf-studio':
-        return {
-          title: 'استوديو PDF',
-          desc: 'عملية جانبية منفصلة لتظليل وتعليق صفحات PDF، إضافة نصوص عربية وإنجليزية، الرسم الحر، تدوير/حذف/ترتيب ودمج الصفحات.',
-          kindLabel: 'حزمة خارجية مستقلة',
-        };
       case 'sheet-editor':
         return {
           title: 'محرر الجداول (CSV / XLSX)',
@@ -1320,12 +1314,6 @@ const EN: UiStrings = {
         return {
           title: 'Office Document Engine (DOCX / PPTX)',
           desc: 'Isolated sidecar process for PowerPoint & Word conversion without inflating Core startup size or RAM.',
-          kindLabel: 'On-Demand Sidecar',
-        };
-      case 'pdf-studio':
-        return {
-          title: 'PDF Studio',
-          desc: 'Isolated sidecar for highlighting, Arabic/English FreeText stamps, sticky notes, freehand ink, page rotate/reorder/delete, and PDF merge.',
           kindLabel: 'On-Demand Sidecar',
         };
       case 'sheet-editor':

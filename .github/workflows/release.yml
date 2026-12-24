@@ -237,7 +237,6 @@ jobs:
           }
 
           package_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'
-          package_sidecar "pack-pdf" "pinpane-pack-pdf" "pdf-studio" '["pdf"]' '["annotate","pageOps","merge","save"]'
 
       - name: Build & collect macOS Intel (x86_64-apple-darwin) on same runner
         if: matrix.platform == 'macos-latest'
@@ -317,7 +316,6 @@ jobs:
           }
 
           package_macos_x64_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'
-          package_macos_x64_sidecar "pack-pdf" "pinpane-pack-pdf" "pdf-studio" '["pdf"]' '["annotate","pageOps","merge","save"]'
 
       - uses: actions/upload-artifact@v7
         if: matrix.platform == 'macos-latest'
@@ -413,9 +411,6 @@ jobs:
             [`target/${packTargetTriple}/release/pinpane-pack-office.exe`, 'Office Pack Binary (Windows)'],
             [`target/${packTargetTriple}/release/pinpane-pack-office`, 'Office Pack Binary'],
             ['target/x86_64-apple-darwin/release/pinpane-pack-office', 'Office Pack Binary (macOS x64)'],
-            [`target/${packTargetTriple}/release/pinpane-pack-pdf.exe`, 'PDF Studio Pack Binary (Windows)'],
-            [`target/${packTargetTriple}/release/pinpane-pack-pdf`, 'PDF Studio Pack Binary'],
-            ['target/x86_64-apple-darwin/release/pinpane-pack-pdf', 'PDF Studio Pack Binary (macOS x64)'],
           ];
           for (const [binRel, kind] of packBinTargets) {
             if (fs.existsSync(binRel) && fs.lstatSync(binRel).isFile()) {
