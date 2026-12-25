@@ -2,7 +2,9 @@
 //! Windows. Both live under the current user only and go away when the option is switched off.
 //! `nsis/hooks.nsh` removes the same keys on uninstall, so keep the two in step.
 
-use convert::EXTENSIONS;
+use std::path::Path;
+
+use convert::{EXTENSIONS, is_extra};
 use overlay_os::drag_windows::{
     delete_user_registry_key, delete_user_registry_value, write_user_registry,
 };
@@ -31,7 +33,8 @@ pub fn sync(app: &AppHandle, settings: &PinPaneSettings) {
     let mut failed = None;
     for (ext, _) in EXTENSIONS {
         let key = menu_key(app, ext);
-        if !settings.explorer_menu {
+        let wanted = settings.wheel_extra_formats || !is_extra(Path::new(&format!("a.{ext}")));
+        if !(settings.explorer_menu && wanted) {
             delete_user_registry_key(&key);
             continue;
         }

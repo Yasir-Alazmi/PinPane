@@ -210,6 +210,7 @@ export interface PinPaneSettings {
   /** Windows virtual-key code. */
   wheelTrigger: number;
   wheelOfferSeen: boolean;
+  wheelExtraFormats: boolean;
   runInBackground: boolean;
   explorerMenu: boolean;
   startWithSystem: boolean;
@@ -246,6 +247,7 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   wheelEnabled: false,
   wheelTrigger: 0x12,
   wheelOfferSeen: false,
+  wheelExtraFormats: false,
   runInBackground: true,
   explorerMenu: false,
   startWithSystem: false,

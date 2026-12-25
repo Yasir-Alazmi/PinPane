@@ -47,6 +47,9 @@ const INVISIBLE: u8 = 1;
 const LOADING_COLOR: COLORREF = COLORREF(0x0026_2323);
 /// OLE's hidden window owns the mouse capture for as long as any drag-and-drop runs.
 const OLE_DRAG_CLASS: &str = "CLIPBRDWNDCLASS";
+/// The surface reaches this far beyond the wheel's radius and refuses drops there. Without it a
+/// near miss lands on the folder behind, where Alt makes a shortcut and Ctrl a copy.
+const CATCH: f64 = 1.4;
 
 fn os_error(what: &str, err: &windows::core::Error) -> OverlayError {
     OverlayError::PlatformFailure { detail: format!("{what} failed: {err}") }
@@ -150,6 +153,7 @@ fn ole_drag_running(thread: u32) -> bool {
 pub struct DropSurface {
     hwnd: HWND,
     loading: Cell<bool>,
+    diameter: i32,
 }
 
 impl DropSurface {
@@ -192,7 +196,7 @@ impl DropSurface {
                 None,
             )
             .map_err(|e| os_error("CreateWindowExW", &e))?;
-            let surface = Self { hwnd, loading: Cell::new(false) };
+            let surface = Self { hwnd, loading: Cell::new(false), diameter };
             surface.set_alpha(INVISIBLE)?;
             let target: IDropTarget = SurfaceTarget {
                 center,
@@ -201,7 +205,7 @@ impl DropSurface {
             }
             .into();
             RegisterDragDrop(hwnd, &target).map_err(|e| os_error("RegisterDragDrop", &e))?;
-            show_round(hwnd, center, diameter, HWND_TOPMOST)?;
+            show_round(hwnd, center, caught(diameter), HWND_TOPMOST)?;
             Ok(surface)
         }
     }
@@ -209,6 +213,9 @@ impl DropSurface {
     /// Become a plain dark disc, so the user sees at once that the wheel is on its way.
     pub fn set_loading(&self, loading: bool) -> Result<(), OverlayError> {
         self.loading.set(loading);
+        // The disc is as large as the wheel, so it catches no near misses while it shows.
+        let size = caught(self.diameter);
+        set_circle(self.hwnd, size, if loading { self.diameter } else { size });
         self.set_alpha(if loading { 235 } else { INVISIBLE })
     }
 
@@ -258,7 +265,25 @@ pub fn show_round_topmost(
     show_round(HWND(raw_hwnd as *mut c_void), center, diameter, HWND_TOPMOST)
 }
 
-/// Cutting the corners off matters: a drop there must reach whatever lies behind the wheel.
+fn caught(diameter: i32) -> i32 {
+    (f64::from(diameter) * CATCH).round() as i32
+}
+
+/// What a drop does at a position relative to the wheel. Always "copy" on the wheel: answering
+/// "move" would let Explorer delete the original.
+fn effect_at((x, y): (f64, f64)) -> DROPEFFECT {
+    if x.hypot(y) > 1.0 { DROPEFFECT_NONE } else { DROPEFFECT_COPY }
+}
+
+/// Cut a square window of `size` down to a circle in its middle.
+fn set_circle(hwnd: HWND, size: i32, circle: i32) {
+    let from = (size - circle) / 2;
+    // SAFETY: the system owns the region after SetWindowRgn; a dead `hwnd` changes nothing.
+    unsafe {
+        SetWindowRgn(hwnd, Some(CreateEllipticRgn(from, from, from + circle, from + circle)), true);
+    }
+}
+
 fn show_round(
     hwnd: HWND,
     center: (i32, i32),
@@ -266,9 +291,9 @@ fn show_round(
     after: HWND,
 ) -> Result<(), OverlayError> {
     let (x, y) = (center.0 - diameter / 2, center.1 - diameter / 2);
-    // SAFETY: the system owns the region after SetWindowRgn; a dead `hwnd` only returns an error.
+    set_circle(hwnd, diameter, diameter);
+    // SAFETY: a dead `hwnd` only returns an error.
     unsafe {
-        SetWindowRgn(hwnd, Some(CreateEllipticRgn(0, 0, diameter, diameter)), true);
         SetWindowPos(hwnd, Some(after), x, y, diameter, diameter, SWP_NOACTIVATE | SWP_SHOWWINDOW)
             .map_err(|e| os_error("SetWindowPos", &e))
     }
@@ -334,8 +359,7 @@ impl IDropTarget_Impl for SurfaceTarget_Impl {
     ) -> windows::core::Result<()> {
         let (x, y) = self.relative(pt);
         (self.handler)(DropEvent::Over(x, y));
-        // Always "copy": answering "move" would let Explorer delete the original.
-        set_effect(effect, DROPEFFECT_COPY);
+        set_effect(effect, effect_at((x, y)));
         Ok(())
     }
 
@@ -422,6 +446,16 @@ pub fn delete_user_registry_value(key: &str, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Explorer makes a shortcut from a drop with Alt that misses the wheel by a little.
+    #[test]
+    fn a_near_miss_is_refused_and_the_wheel_accepts() {
+        assert_eq!(effect_at((0.0, 0.0)), DROPEFFECT_COPY);
+        assert_eq!(effect_at((0.6, -0.7)), DROPEFFECT_COPY);
+        assert_eq!(effect_at((0.92, 0.92)), DROPEFFECT_NONE);
+        // The corners of the square around the wheel are covered.
+        assert!(caught(1000) > 1300, "{}", caught(1000));
+    }
 
     /// In the background no other window exists yet, so nothing else has started OLE.
     #[test]

@@ -153,8 +153,9 @@ fn every_known_type_fits_on_one_wheel() {
 #[test]
 fn several_files_offer_only_shared_formats() {
     let paths = ["a.pdf", "b.png"].map(PathBuf::from);
-    assert_eq!(common_targets(&paths), [Target::Jpg, Target::Webp, Target::Tiff]);
-    assert!(common_targets(&[]).is_empty());
+    assert_eq!(common_targets(&paths, true), [Target::Jpg, Target::Webp, Target::Tiff]);
+    assert_eq!(common_targets(&paths, false), [Target::Jpg, Target::Webp]);
+    assert!(common_targets(&[], true).is_empty());
 }
 
 #[test]
@@ -674,5 +675,19 @@ mod media {
         )?;
         encoder.FlushAsync()?.join()?;
         Ok(())
+    }
+}
+
+#[test]
+fn everyday_files_work_without_the_extra_formats() {
+    let everyday = |ext: &str| !is_extra(Path::new(&format!("a.{ext}")));
+    for ext in ["pdf", "docx", "xlsx", "pptx", "csv", "md", "txt", "png", "JPG", "webp", "json"] {
+        assert!(everyday(ext), "{ext}");
+        let offered = common_targets(&[PathBuf::from(format!("a.{ext}"))], false);
+        assert!(!offered.is_empty(), "{ext}");
+        assert!(offered.iter().all(|t| !t.is_extra()), "{ext}: {offered:?}");
+    }
+    for ext in ["mp4", "mp3", "heic", "cr2", "svg", "yaml", "toml", "dds"] {
+        assert!(!everyday(ext), "{ext}");
     }
 }

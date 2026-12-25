@@ -11,7 +11,12 @@
 
   let { settings, strings, onPatch }: Props = $props();
 
-  type Flag = 'wheelEnabled' | 'runInBackground' | 'explorerMenu' | 'startWithSystem';
+  type Flag =
+    | 'wheelEnabled'
+    | 'runInBackground'
+    | 'explorerMenu'
+    | 'startWithSystem'
+    | 'wheelExtraFormats';
 
   let recording = $state(false);
   let refused = $state(false);
@@ -21,6 +26,11 @@
     { key: 'runInBackground', label: strings.runInBackgroundLabel, desc: strings.runInBackgroundDesc },
     { key: 'explorerMenu', label: strings.explorerMenuLabel, desc: strings.explorerMenuDesc },
     { key: 'startWithSystem', label: strings.startWithSystemLabel, desc: strings.startWithSystemDesc },
+    {
+      key: 'wheelExtraFormats',
+      label: strings.wheelExtraFormatsLabel,
+      desc: strings.wheelExtraFormatsDesc,
+    },
   ]);
 
   function record(trigger: number | null, ev: Event) {
@@ -115,6 +125,10 @@
       {@render toggle(rows[1])}
     {/if}
     {@render toggle(rows[2])}
+    <!-- Applies to the wheel and to the right-click menu. -->
+    {#if settings.wheelEnabled || settings.explorerMenu}
+      {@render toggle(rows[4])}
+    {/if}
     {@render toggle(rows[3])}
   </div>
 </section>

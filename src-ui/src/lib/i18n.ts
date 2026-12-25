@@ -246,6 +246,8 @@ export interface UiStrings {
   wheelTriggerDesc: string;
   wheelTriggerPress: string;
   wheelTriggerRefused: string;
+  wheelExtraFormatsLabel: string;
+  wheelExtraFormatsDesc: string;
   runInBackgroundLabel: string;
   runInBackgroundDesc: string;
   explorerMenuLabel: string;
@@ -695,6 +697,8 @@ const AR: UiStrings = {
   wheelTriggerDesc: 'أي مفتاح أو حرف، أو أحد زري الفأرة الجانبيين',
   wheelTriggerPress: 'اضغط الزر الآن…',
   wheelTriggerRefused: 'ويندوز يُلغي السحب بهذا الزر. اختر زرًا آخر.',
+  wheelExtraFormatsLabel: 'صيغ إضافية',
+  wheelExtraFormatsDesc: 'الصوت والفيديو وصور الكاميرا وSVG وYAML وصيغ نادرة أخرى',
   runInBackgroundLabel: 'البقاء في الخلفية عند إغلاق النافذة',
   runInBackgroundDesc: 'تبقى العجلة جاهزة، وتجد PinPane بجانب الساعة. وللخروج نهائيًا اختر «خروج» من هناك',
   explorerMenuLabel: 'إضافة PinPane إلى قائمة الزر الأيمن',
@@ -1251,6 +1255,8 @@ const EN: UiStrings = {
   wheelTriggerDesc: 'Any key or letter, or a side mouse button',
   wheelTriggerPress: 'Press it now…',
   wheelTriggerRefused: 'Windows cancels a drag with this button. Choose another.',
+  wheelExtraFormatsLabel: 'Extra formats',
+  wheelExtraFormatsDesc: 'Sound, video, camera pictures, SVG, YAML and other rare formats',
   runInBackgroundLabel: 'Keep running when the window is closed',
   runInBackgroundDesc: 'The wheel stays ready and PinPane sits next to the clock. Choose Quit there to exit',
   explorerMenuLabel: 'Add PinPane to the right-click menu',

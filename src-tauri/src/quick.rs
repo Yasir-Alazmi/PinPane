@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use convert::{Engines, Kind, Target, kind_of, needs_office};
+use convert::{Engines, Kind, Target, is_extra, kind_of, needs_office};
 use doc_core::{DocError, DocResult, DocumentFormat};
 use overlay_os::MonitorBounds;
 use overlay_os::drag::{DragEvent, DropEvent};
@@ -31,6 +31,8 @@ const DIAMETER: f64 = 340.0;
 const CENTER_SHARE: f64 = 94.0 / 170.0;
 /// Explorer starts PinPane once per selected file; launches this close together are one request.
 const SAME_REQUEST: Duration = Duration::from_millis(1500);
+/// Lets the start of the app itself finish first.
+const WARM_UP_AFTER: Duration = Duration::from_secs(2);
 const IDLE_BEFORE_UNLOAD: Duration = Duration::from_secs(60);
 const RESULT_WITHOUT_FOCUS: Duration = Duration::from_secs(8);
 const PREVIEW_WIDTH_PX: u32 = 360;
@@ -100,6 +102,8 @@ pub struct QuickState {
     paused: AtomicBool,
     session: Mutex<Option<Session>>,
     seq: AtomicU64,
+    /// The wheel's page has asked for its first view, so it can draw.
+    page_ready: AtomicBool,
 }
 
 thread_local! {
@@ -115,7 +119,7 @@ enum Zone {
 
 /// Segment 0 is centred at the top and the rest follow clockwise, in Arabic as well.
 fn zone_at(x: f64, y: f64, segments: usize) -> Zone {
-    if segments == 0 || x.hypot(y) < CENTER_SHARE {
+    if segments == 0 || !(CENTER_SHARE..=1.0).contains(&x.hypot(y)) {
         return Zone::Center;
     }
     let turn = std::f64::consts::TAU;
@@ -153,9 +157,18 @@ impl QuickState {
 pub fn setup(app: &AppHandle) -> std::io::Result<()> {
     let handle = app.clone();
     let watcher = DragWatcher::start(move |event| match event {
+        DragEvent::Started => prepare(&handle),
         DragEvent::Triggered { x, y } => {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || open_surface(&app, (x, y)));
+        }
+        // Our surface stays until the button is up, so that letting go still does nothing.
+        DragEvent::Cancelled => {
+            end_session(&handle);
+            later(&handle, |app| {
+                SURFACE.with(|slot| slot.borrow().as_ref().map(|s| s.set_loading(false)));
+                hide_wheel(app);
+            });
         }
         DragEvent::Ended => {
             // The drop itself arrives through OLE at about the same moment; let it go first.
@@ -170,9 +183,13 @@ pub fn setup(app: &AppHandle) -> std::io::Result<()> {
         paused: AtomicBool::new(false),
         session: Mutex::new(None),
         seq: AtomicU64::new(1),
+        page_ready: AtomicBool::new(false),
     });
     if let Ok(settings) = app.state::<AppState>().read_settings() {
         apply_settings(app, &settings);
+        if settings.wheel_enabled {
+            warm_up(app);
+        }
     }
     Ok(())
 }
@@ -226,7 +243,7 @@ fn on_drop_event(app: &AppHandle, event: DropEvent, center: (i32, i32), diameter
     match event {
         DropEvent::Enter(paths) => {
             if begin(app, paths, true) {
-                if app.get_webview_window(LABEL).is_none() {
+                if !quick.page_ready.load(Ordering::SeqCst) {
                     SURFACE.with(|slot| slot.borrow().as_ref().map(|s| s.set_loading(true)));
                 }
                 show_window(app, center, diameter, false);
@@ -304,7 +321,10 @@ pub fn open_at_pointer(app: &AppHandle, paths: Vec<String>) {
 
 /// Start a session for these files. False when there is nothing useful to show.
 fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
-    paths.retain(|p| p.is_file() && kind_of(p).is_some());
+    let state = app.state::<AppState>();
+    let settings = state.read_settings().unwrap_or_default();
+    let extra = settings.wheel_extra_formats;
+    paths.retain(|p| p.is_file() && kind_of(p).is_some() && (extra || !is_extra(p)));
     let quick = app.state::<QuickState>();
     let mut session = quick.lock();
     if let Some(open) = session.as_ref() {
@@ -320,9 +340,8 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
     let Some(first) = paths.first().cloned() else {
         return false;
     };
-    let state = app.state::<AppState>();
     let office_ready = state.packs.office_ready();
-    let segments = convert::common_targets(&paths)
+    let segments = convert::common_targets(&paths, extra)
         .into_iter()
         .map(|target| Segment {
             target,
@@ -339,7 +358,7 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
         hover: None,
         phase: Phase::Choose,
         preview: Preview::None,
-        language: state.read_settings().map(|s| s.language).unwrap_or_default(),
+        language: settings.language,
     };
     emit(app, &view);
     *session = Some(Session {
@@ -442,23 +461,54 @@ fn ensure_window(app: &AppHandle) -> tauri::Result<()> {
         .map(|_| ())
 }
 
-fn close(app: &AppHandle) {
+fn end_session(app: &AppHandle) {
     if let Some(session) = app.state::<QuickState>().lock().take() {
         session.cancel.store(true, Ordering::SeqCst);
     }
+}
+
+fn close(app: &AppHandle) {
+    end_session(app);
     later(app, |app| {
         if app.state::<QuickState>().lock().is_some() {
             return;
         }
         drop_surface();
-        if let Some(win) = app.get_webview_window(LABEL) {
-            let _ = win.hide();
-            if let Ok(hwnd) = win.hwnd() {
-                hide_window(hwnd.0 as isize);
-            }
-        }
+        hide_wheel(app);
     });
     unload_when_idle(app);
+}
+
+fn hide_wheel(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.hide();
+        if let Ok(hwnd) = win.hwnd() {
+            hide_window(hwnd.0 as isize);
+        }
+    }
+}
+
+/// The first page after the computer starts reads WebView2 from the disk, which takes over a
+/// second. Build it once, unseen, before the first drag needs it.
+fn warm_up(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(WARM_UP_AFTER);
+        prepare(&app);
+    });
+}
+
+/// Build the wheel unseen, so that it is ready when the trigger key follows.
+fn prepare(app: &AppHandle) {
+    // Keeps the timer of an earlier drag from removing it under this one.
+    app.state::<QuickState>().seq.fetch_add(1, Ordering::SeqCst);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(err) = ensure_window(&app) {
+            tracing::warn!(error = %err, "The quick wheel could not be prepared");
+        }
+        unload_when_idle(&app);
+    });
 }
 
 /// The page is quick to rebuild and costs about a hundred megabytes while it waits.
@@ -472,6 +522,7 @@ fn unload_when_idle(app: &AppHandle) {
             && quick.lock().is_none()
             && let Some(win) = app.get_webview_window(LABEL)
         {
+            quick.page_ready.store(false, Ordering::SeqCst);
             let _ = win.destroy();
             // Started by the right-click menu alone: nothing is left to wait for.
             let stay =
@@ -679,6 +730,7 @@ pub fn preview_png(app: &AppHandle, id: u64) -> Option<Vec<u8>> {
 /// The page asks for this once, when it is ready to draw.
 #[tauri::command]
 pub fn quick_view(app: AppHandle) -> Option<View> {
+    app.state::<QuickState>().page_ready.store(true, Ordering::SeqCst);
     let _ = app.run_on_main_thread(|| {
         SURFACE.with(|slot| slot.borrow().as_ref().map(|s| s.set_loading(false)));
     });
@@ -768,6 +820,8 @@ mod tests {
         assert_eq!(zone_at(-0.01, 0.9, 1), Zone::Segment(0));
         assert_eq!(zone_at(0.8, 0.0, 4), Zone::Segment(1));
         assert_eq!(zone_at(0.0, -0.9, 0), Zone::Center);
+        // The corners around the wheel choose nothing.
+        assert_eq!(zone_at(0.0, -1.2, 3), Zone::Center);
     }
 
     #[test]

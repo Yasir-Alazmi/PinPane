@@ -149,6 +149,19 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
     EXTENSIONS.iter().find(|(known, _)| *known == ext).map(|(_, kind)| *kind)
 }
 
+/// Types the wheel offers only when the user asks for the extra formats.
+#[must_use]
+pub fn is_extra(path: &Path) -> bool {
+    const EVERYDAY_IMAGES: [&str; 10] =
+        ["png", "jpg", "jpeg", "jpe", "jfif", "webp", "gif", "bmp", "tif", "tiff"];
+    match kind_of(path) {
+        Some(Kind::Svg | Kind::Photo | Kind::Audio | Kind::Video) => true,
+        Some(Kind::Image) => !EVERYDAY_IMAGES.contains(&extension_of(path).as_str()),
+        Some(Kind::Data) => extension_of(path) != "json",
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Target {
@@ -186,6 +199,16 @@ impl Target {
         Self::Yaml, Self::Toml, Self::Mp3, Self::M4a, Self::Wav, Self::Flac, Self::Wma, Self::Mp4,
         Self::Wmv,
     ];
+
+    /// See [`is_extra`].
+    #[must_use]
+    pub const fn is_extra(self) -> bool {
+        !matches!(
+            self,
+            Self::Pdf | Self::Png | Self::Jpg | Self::Webp | Self::Txt | Self::Csv | Self::Tsv
+                | Self::Xlsx | Self::Markdown | Self::Html | Self::Json
+        )
+    }
 
     const fn extension(self) -> &'static str {
         match self {
@@ -269,13 +292,14 @@ pub fn targets_for(path: &Path) -> Vec<Target> {
     offered.iter().copied().filter(|t| Some(*t) != own).collect()
 }
 
-/// Formats every one of the files can become.
+/// Formats every one of the files can become, with the rare ones only when `extra` is set.
 #[must_use]
-pub fn common_targets(paths: &[PathBuf]) -> Vec<Target> {
+pub fn common_targets(paths: &[PathBuf], extra: bool) -> Vec<Target> {
     let Some((first, rest)) = paths.split_first() else {
         return Vec::new();
     };
     let mut shared = targets_for(first);
+    shared.retain(|t| extra || !t.is_extra());
     for path in rest {
         let other = targets_for(path);
         shared.retain(|t| other.contains(t));

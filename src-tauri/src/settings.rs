@@ -43,6 +43,8 @@ pub struct PinPaneSettings {
     /// Windows virtual-key code of the key or mouse button that opens the quick wheel in a drag.
     pub wheel_trigger: u16,
     pub wheel_offer_seen: bool,
+    /// Also offer sound, video, camera pictures and other rare formats.
+    pub wheel_extra_formats: bool,
     pub run_in_background: bool,
     pub explorer_menu: bool,
     pub start_with_system: bool,
@@ -81,6 +83,7 @@ impl Default for PinPaneSettings {
             wheel_enabled: false,
             wheel_trigger: DEFAULT_WHEEL_TRIGGER,
             wheel_offer_seen: false,
+            wheel_extra_formats: false,
             run_in_background: true,
             explorer_menu: false,
             start_with_system: false,
@@ -351,6 +354,7 @@ mod tests {
         assert!(!fresh.wheel_enabled && !fresh.explorer_menu && !fresh.start_with_system);
         assert!(!fresh.stays_in_background());
         assert_eq!(fresh.wheel_trigger, 0x12);
+        assert!(!fresh.wheel_extra_formats);
         let trigger = |vk| {
             PinPaneSettings { wheel_trigger: vk, ..PinPaneSettings::default() }.sanitized().wheel_trigger
         };
