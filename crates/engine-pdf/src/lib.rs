@@ -1071,7 +1071,67 @@ fn extract_pdf_page_text(
     let text = page.text().map_err(|err| DocError::EngineFailure {
         detail: format!("PDF text extraction failed: {err}"),
     })?;
-    Ok(text.all())
+    let all = text.all();
+    if !all.chars().any(is_arabic_letter) {
+        return Ok(all.replace(is_noise, ""));
+    }
+    let chars = text.chars();
+    let glyphs = chars.iter().map(|ch| {
+        let at = ch.origin().ok().map(|(x, y)| (x.value, y.value));
+        (ch.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER), at)
+    });
+    Ok(mend_arabic(glyphs.collect()))
+}
+
+/// PDFium writes U+0002 where a word is cut at the end of a line, and some fonts name their
+/// shapes with other control codes. A form feed among them would even start a new page.
+fn is_noise(c: char) -> bool {
+    c.is_control() && !matches!(c, '\r' | '\n' | '\t')
+}
+
+const fn is_arabic_letter(c: char) -> bool {
+    matches!(c, '\u{0620}'..='\u{063F}' | '\u{0641}'..='\u{064A}' | '\u{066E}'..='\u{06D3}')
+}
+
+/// PDFium turns each right-to-left run around letter by letter, so the letters of one joined shape,
+/// such as lam-alef, come out backwards. They are the ones drawn at the very same point. Files that
+/// already store lam-alef backwards come out right, and alef never joins a lam after it.
+fn mend_arabic(mut glyphs: Vec<(char, Option<(f32, f32)>)>) -> String {
+    for shape in glyphs.chunk_by_mut(|a, b| {
+        a.1.is_some() && a.1 == b.1 && is_arabic_letter(a.0) && is_arabic_letter(b.0)
+    }) {
+        let is_right = matches!(shape, [('ل', _), ('ا' | 'أ' | 'إ' | 'آ', _)]);
+        if !is_right {
+            shape.reverse();
+        }
+    }
+    let text: String = glyphs.into_iter().map(|(c, _)| c).filter(|c| !is_noise(*c)).collect();
+    text.split_inclusive('\n').map(mend_brackets).collect()
+}
+
+/// Some files store a bracket by its look, not its meaning. Turn those of an Arabic line only when
+/// that makes every pair on it fit.
+fn mend_brackets(line: &str) -> String {
+    let fits = |line: &str| {
+        let mut depth = 0_i32;
+        let ordered = line.chars().all(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth >= 0
+        });
+        ordered && depth == 0
+    };
+    if fits(line) || !line.chars().any(is_arabic_letter) {
+        return line.to_owned();
+    }
+    let turned: String = line
+        .chars()
+        .map(|c| match c {
+            '(' => ')',
+            ')' => '(',
+            other => other,
+        })
+        .collect();
+    if fits(&turned) { turned } else { line.to_owned() }
 }
 
 fn search_all_pdf_pages(
@@ -2320,7 +2380,8 @@ fn extract_stamp_ap_png_base64(
     })
 }
 
-fn encode_base64_standard(data: &[u8]) -> String {
+#[must_use]
+pub fn encode_base64_standard(data: &[u8]) -> String {
     const TABLE: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -2785,6 +2846,25 @@ mod tests {
         actor.close_document("uni-doc".to_owned());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn joined_arabic_letters_and_brackets_come_out_in_reading_order() {
+        let read = |glyphs: &[(char, i16)]| {
+            mend_arabic(glyphs.iter().map(|(c, x)| (*c, Some((f32::from(*x), 7.0)))).collect())
+        };
+        let word = [('ا', 9), ('إ', 8), ('ل', 8), ('د', 7), ('ا', 6), ('ر', 5), ('ة', 4)];
+        assert_eq!(read(&word), "الإدارة");
+        assert_eq!(read(&[('ب', 9), ('\u{c}', 8), ('\n', 7)]), "ب\n");
+        // Its own alef and lam, each at its own place, stay as they are.
+        assert_eq!(read(&[('أ', 9), ('ل', 8), ('ف', 7)]), "ألف");
+        assert_eq!(read(&[('ل', 8), ('أ', 8), ('ن', 7)]), "لأن");
+        // A mark drawn over its letter is not a joined shape.
+        assert_eq!(read(&[('ت', 9), ('\u{64B}', 9)]), "ت\u{64B}");
+        assert_eq!(mend_brackets("العدد )10( هنا"), "العدد (10) هنا");
+        for kept in ["العدد (10) هنا", "أ) أول", "f)x(", "بند )1( و(2)"] {
+            assert_eq!(mend_brackets(kept), kept);
+        }
     }
 
     #[test]

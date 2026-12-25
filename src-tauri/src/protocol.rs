@@ -81,7 +81,7 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
         // Pictures on the internet stay out: printing must not contact anyone.
         page.headers_mut().insert(
             "Content-Security-Policy",
-            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src data:"),
         );
         return page;
     }

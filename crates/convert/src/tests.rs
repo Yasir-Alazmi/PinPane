@@ -504,9 +504,76 @@ fn pages_never_carry_code_from_the_file() -> TestResult {
         }
     }
     let page = read(&md, Target::Html)?;
-    assert!(page.contains("<h1>عنوان</h1>") && page.contains("مهم") && page.contains("<table>"));
+    assert!(page.contains("<h1>عنوان</h1>") && page.contains("مهم") && page.contains("<table dir=\"auto\">"));
     assert!(!page.contains("javascript:") && page.contains("https://a.b/"), "{page}");
     Ok(())
+}
+
+#[test]
+fn markdown_keeps_its_pictures_and_simple_html() -> TestResult {
+    let fx = Fixture::new("md_pictures")?;
+    let docs = fx.dir.join("a").join("docs");
+    fs::create_dir_all(&docs)?;
+    let dot = RgbImage::from_pixel(2, 2, Rgb([1, 2, 3]));
+    dot.save(docs.join("my dot.png"))?;
+    dot.save(fx.dir.join("a").join("up.png"))?;
+    dot.save(fx.dir.join("far.png"))?;
+    fs::write(docs.join("fake.png"), "secret")?;
+    let page = |text: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let src = docs.join("p.md");
+        fs::write(&src, text)?;
+        let html = fs::read_to_string(fx.convert(&src, Target::Html)?)?;
+        Ok(html.split_once("<body>").map(|(_, body)| body.to_owned()).unwrap_or_default())
+    };
+    for shown in [
+        "![x](my%20dot.png)",
+        "![x](../up.png)",
+        "<img\n  src='my dot.png' width=\"20\" onerror=\"x()\">",
+    ] {
+        let page = page(shown)?;
+        assert!(page.contains("src=\"data:image/png;base64,iVBOR"), "{page}");
+        assert!(!page.contains("onerror"), "{page}");
+    }
+    let far = fx.dir.join("far.png").to_string_lossy().replace('\\', "/");
+    for hidden in [
+        "../../far.png", "fake.png", "gone.png", "https://a.b/c.png", "//a.b/c.png", &far, &format!("file:///{far}"),
+        "data:image/svg+xml;base64,AAAA", "data:text/html;base64,AAAA",
+    ] {
+        let page = page(&format!("![كلام]({hidden})\n\n<img src=\"{hidden}\" alt=\"كلام\">"))?;
+        assert!(!page.contains("<img") && page.matches("كلام").count() == 2, "{page}");
+    }
+    let page = page(
+        "<p align=\"center\" class=x>أ &amp; ب > 1<br></p><!-- <b>سر</b> -->\n\n\
+         <a href=\"java&#115;cript:x\">ر</a> <a href='javascript:x'>ز</a>\n\n\
+         <table dir=rtl><tr><td colspan=2 onclick=\"a>b\">ج</td></tr></table>\n\n\
+         - [x] تم\n\n> [!NOTE]\n> انتبه\n",
+    )?;
+    assert!(page.contains("<p align=\"center\">أ &amp; ب &gt; 1<br></p>"), "{page}");
+    assert!(!page.contains("سر") && !page.contains("onclick") && !page.contains("href='"), "{page}");
+    assert!(!page.contains("java&#115;") && !page.contains("javascript"), "{page}");
+    assert!(page.contains("<table dir=\"rtl\"><tr><td colspan=\"2\">ج"), "{page}");
+    assert!(page.contains("<ul dir=\"auto\">") && page.contains("markdown-alert-note"), "{page}");
+    Ok(())
+}
+
+#[test]
+fn text_fills_the_page_and_keeps_its_columns() -> TestResult {
+    let fx = Fixture::new("text_page")?;
+    let page = |text: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let src = fx.dir.join("t.txt");
+        fs::write(&src, text)?;
+        Ok(fs::read_to_string(fx.convert(&src, Target::Pdf)?)?)
+    };
+    assert!(page(&lines(&"س".repeat(90), 30))?.contains("<pre class=\"text\" style=\"font-size:10.3pt\">"));
+    assert!(page(&lines(&"كلمة ".repeat(200), 5))?.contains("font-size:11.5pt"));
+    assert!(page(&lines("name    size    date", 9))?.contains("class=\"text columns\""));
+    assert_eq!(page("أ\n\u{c}ب")?.matches("<pre").count(), 2);
+    assert!(page("")?.contains("<pre"));
+    Ok(())
+}
+
+fn lines(line: &str, times: usize) -> String {
+    format!("{line}\n").repeat(times)
 }
 
 #[test]

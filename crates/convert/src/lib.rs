@@ -365,7 +365,7 @@ pub fn convert(
                         return Err(engine_error(TOO_LONG_TO_PRINT));
                     }
                     let html = if kind == Kind::Markdown {
-                        page::from_markdown(stem, &text)
+                        page::from_markdown(stem, &text, src.parent().unwrap_or(Path::new("")))
                     } else {
                         page::from_text(stem, &text)
                     };
