@@ -477,6 +477,19 @@ jobs:
     if: ${{ !cancelled() && (success() || failure()) && needs.prepare-release.outputs.should_release == 'true' }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install the signing tool from the lockfile
+        run: pnpm --dir src-ui install --frozen-lockfile
+
       - uses: actions/download-artifact@v8
         with:
           path: collected
@@ -577,6 +590,30 @@ jobs:
             throw new Error('No optional pack manifests (*.pack.json) found across any platform.');
           }
 
+          // addons/<pack id>/ holds the pictures (<locale>-<step>.webp) and the sample file.
+          const crypto = require('node:crypto');
+          const guideFor = (packId) => {
+            const dir = path.join('addons', packId);
+            const guide = { images: {}, sample: null };
+            if (!fs.existsSync(dir)) return guide;
+            for (const name of fs.readdirSync(dir).sort()) {
+              const assetName = `${packId}-${name}`;
+              const bytes = fs.readFileSync(path.join(dir, name));
+              const file = {
+                url: `https://github.com/${repo}/releases/download/${tag}/${assetName}`,
+                sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+              };
+              const picture = /^(ar|en)-\d\.webp$/.exec(name);
+              if (picture) (guide.images[picture[1]] ??= []).push(file);
+              else if (/^sample\.[a-z0-9]+$/.test(name)) guide.sample = file;
+              else throw new Error(`Unexpected add-on guide file: ${dir}/${name}`);
+              fs.mkdirSync('guide-assets', { recursive: true });
+              fs.writeFileSync(path.join('guide-assets', assetName), bytes);
+              uploadFiles.push(path.join('guide-assets', assetName));
+            }
+            return guide;
+          };
+
           const sortedPacks = Object.keys(packEntries)
             .sort()
             .map((packId) => {
@@ -585,7 +622,7 @@ jobs:
               for (const arch of Object.keys(entry.platforms).sort()) {
                 sortedPlatforms[arch] = entry.platforms[arch];
               }
-              return { ...entry, platforms: sortedPlatforms };
+              return { ...entry, platforms: sortedPlatforms, guide: guideFor(packId) };
             });
 
           const packsManifest = {
@@ -613,6 +650,15 @@ jobs:
           fs.writeFileSync(packsManifestPath, JSON.stringify(packsManifest, null, 2));
           console.log('Generated packs-manifest.json:', JSON.stringify(packsManifest, null, 2));
           EOF
+
+      # The app refuses a catalog without this signature, so a failure here must stop the release.
+      - name: Sign the add-on catalog
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node src-ui/node_modules/@tauri-apps/cli/tauri.js signer sign release-out/packs-manifest.json
+          test -s release-out/packs-manifest.json.sig
 
       - name: Publish signed GitHub Release
         env:

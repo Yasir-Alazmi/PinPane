@@ -8,16 +8,18 @@ use std::time::{Duration, Instant};
 
 use doc_core::{AtomicFileWriter, DocError, DocResult, DocumentFormat, DocumentMeta, SafeArchiveGuard};
 use pack_sdk::{
-    FORMAT_CONVERTER_PACK_ID, IMAGE_STUDIO_PACK_ID, OFFICE_PACK_ID, OfficeConvertConfig,
+    OFFICE_PACK_ID, OfficeConvertConfig,
     OfficeConvertResult, OfficeExtractTextResult, PROTOCOL_VERSION,
     PackHandshake, PackKind, PackMethod, PackProgressEvent, PackProgressPhase, PackRequest,
-    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, SHEET_EDITOR_PACK_ID, TEXT_EDITOR_PACK_ID,
+    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, RemotePackFile,
+    RemotePackGuide, TEXT_EDITOR_PACK_ID,
     current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
     verify_sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::pack_catalog;
 use crate::state::FlagGuard;
 
 const GITHUB_OWNER: &str = "Yasir-Alazmi";
@@ -508,25 +510,16 @@ impl PackManager {
                 error: None,
             },
             self.build_sidecar_status(SidecarPack::Office, &reg, catalog.as_ref()),
-            coming_soon_pack(
-                SHEET_EDITOR_PACK_ID,
-                &["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"],
-                &["cellEdit", "formulaBar", "xlsxSave"],
-            ),
-            coming_soon_pack(
-                IMAGE_STUDIO_PACK_ID,
-                &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
-                &["crop", "rotateSave", "draw", "ocr"],
-            ),
-            coming_soon_pack(
-                FORMAT_CONVERTER_PACK_ID,
-                &["pdf", "docx", "pptx", "xlsx", "png", "jpg", "webp", "md", "html"],
-                &["offlineBatchConvert", "pdfExport"],
-            ),
+            coming_soon_pack("pdf-editor", &["pdf"]),
+            coming_soon_pack("sheet-editor", &["xlsx", "csv"]),
+            coming_soon_pack("word-editor", &["docx"]),
+            coming_soon_pack("slides-editor", &["pptx"]),
+            coming_soon_pack("ocr", &["png", "jpg", "pdf"]),
+            coming_soon_pack("extra-file-change", &["ogg", "opus"]),
         ]
     }
 
-    /// Fetch `packs-manifest.json` from GitHub Releases (`v<core>` with fallback to `latest`).
+    /// Fetch the signed `packs-manifest.json` from GitHub (`v<core>` with fallback to `latest`).
     pub async fn refresh_catalog(
         &self,
         settings_token: &str,
@@ -547,10 +540,11 @@ impl PackManager {
         );
 
         let (explicit_token, _) = crate::updater::resolve_github_token(settings_token);
-        let manifest = fetch_manifest_with_fallback(
+        let manifest = pack_catalog::fetch_manifest(
             &client,
             &[version_url.as_str(), latest_url.as_str()],
             explicit_token.as_deref(),
+            &pack_catalog::catalog_public_key()?,
         )
         .await?;
 
@@ -564,6 +558,52 @@ impl PackManager {
             let _ = app_handle.emit("app://packs-changed", &packs);
         }
         Ok(packs)
+    }
+
+    /// Pictures for the add-on's page as data URLs, one per step.
+    pub async fn guide_images(
+        &self,
+        pack_id: &str,
+        locale: &str,
+        settings_token: &str,
+    ) -> Result<Vec<String>, String> {
+        let mut files = self.guide(pack_id).images;
+        let mut urls = Vec::new();
+        for file in files.remove(locale).unwrap_or_default() {
+            let path = self.guide_file(&file, settings_token).await?;
+            urls.push(pack_catalog::webp_data_url(&path)?);
+        }
+        Ok(urls)
+    }
+
+    pub async fn sample_path(&self, pack_id: &str, settings_token: &str) -> Result<PathBuf, String> {
+        let sample = self.guide(pack_id).sample;
+        let file = sample.ok_or_else(|| format!("Add-on '{pack_id}' has no sample file"))?;
+        self.guide_file(&file, settings_token).await
+    }
+
+    fn guide(&self, pack_id: &str) -> RemotePackGuide {
+        let catalog = self.remote_catalog.read().ok();
+        catalog
+            .as_ref()
+            .and_then(|c| c.as_ref()?.find_pack(pack_id))
+            .map(|entry| entry.guide.clone())
+            .unwrap_or_default()
+    }
+
+    async fn guide_file(
+        &self,
+        file: &RemotePackFile,
+        settings_token: &str,
+    ) -> Result<PathBuf, String> {
+        let client = reqwest::Client::builder()
+            .user_agent(PACKS_HTTP_USER_AGENT)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| format!("HTTP client initialization failed: {e}"))?;
+        let (token, _) = crate::updater::resolve_github_token(settings_token);
+        let dir = self.packs_dir.join("guides");
+        pack_catalog::fetch_file(&client, file, &dir, token.as_deref()).await
     }
 
     /// Download, verify SHA-256, safely extract, healthcheck, and register an optional pack.
@@ -1361,7 +1401,7 @@ const fn method_name(method: &PackMethod) -> &'static str {
     }
 }
 
-fn coming_soon_pack(id: &str, exts: &[&str], caps: &[&str]) -> PackStatusInfo {
+fn coming_soon_pack(id: &str, exts: &[&str]) -> PackStatusInfo {
     PackStatusInfo {
         id: id.to_owned(),
         kind: PackKind::ComingSoon,
@@ -1374,7 +1414,7 @@ fn coming_soon_pack(id: &str, exts: &[&str], caps: &[&str]) -> PackStatusInfo {
         installed_bytes: 0,
         download_bytes: None,
         supported_extensions: exts.iter().map(|s| (*s).to_owned()).collect(),
-        capabilities: caps.iter().map(|s| (*s).to_owned()).collect(),
+        capabilities: Vec::new(),
         error: None,
     }
 }
@@ -1448,39 +1488,6 @@ fn emit_progress(
             message,
         },
     );
-}
-
-async fn fetch_manifest_with_fallback(
-    client: &reqwest::Client,
-    urls: &[&str],
-    explicit_token: Option<&str>,
-) -> Result<PacksManifest, String> {
-    let mut last_err = String::from("No pack catalog endpoints configured");
-    for url in urls {
-        let mut req = client.get(*url).header("Accept", "application/json");
-        if let Some(tok) = explicit_token {
-            req = req.bearer_auth(tok);
-        }
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                return resp
-                    .json::<PacksManifest>()
-                    .await
-                    .map_err(|e| format!("Invalid pack catalog JSON: {e}"));
-            }
-            Ok(resp) => {
-                last_err = format!(
-                    "Pack catalog endpoint {} returned HTTP {}",
-                    url,
-                    resp.status().as_u16()
-                );
-            }
-            Err(err) => {
-                last_err = format!("Pack catalog request failed: {err}");
-            }
-        }
-    }
-    Err(last_err)
 }
 
 async fn download_pack_zip_to_part(
@@ -1736,7 +1743,7 @@ mod tests {
         let mgr = PackManager::initialize("0.3.0".to_owned(), cfg_dir.clone(), app_data, cache);
         assert!(mgr.is_text_editor_enabled());
         let initial = mgr.list_packs();
-        assert_eq!(initial.len(), 5);
+        assert_eq!(initial.len(), 8);
         assert_eq!(initial[0].id, TEXT_EDITOR_PACK_ID);
         assert_eq!(initial[0].kind, PackKind::BuiltinLazy);
         assert_eq!(initial[1].id, OFFICE_PACK_ID);
@@ -1790,6 +1797,27 @@ mod tests {
             OFFICE_PACK_ID,
         );
         assert!(res.is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_incomplete_addon_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("incomplete")?;
+        let zip_path = root.join("no-program.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path)?);
+        writer.start_file("readme.txt", SimpleFileOptions::default())?;
+        writer.write_all(b"no program inside")?;
+        writer.finish()?;
+        let cut_path = root.join("cut.zip");
+        let whole = fs::read(&zip_path)?;
+        fs::write(&cut_path, &whole[..whole.len() / 2])?;
+
+        for path in [&zip_path, &cut_path] {
+            let name = platform_binary_name(OFFICE_BINARY_BASE);
+            let res = extract_and_verify_sidecar(path, &root.join("staging"), &name, OFFICE_PACK_ID);
+            assert!(res.is_err(), "accepted {}", path.display());
+        }
         fs::remove_dir_all(&root)?;
         Ok(())
     }

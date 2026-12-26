@@ -69,7 +69,7 @@ Hold `Alt` (or any key or side mouse button you choose) while dragging files in 
 PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
 - **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office weight in the Core binary.
 - **In-App Packs Manager (`Settings → Packs`):** Browse available packs, toggle built-in lazy packs (`text-editor`), install/update/uninstall optional engine packs in one click, inspect live running PIDs, or stop a running sidecar immediately.
-- **Isolated `office-engine` Sidecar (`pinpane-pack-office`):** Downloaded on demand from GitHub Releases with strict SHA-256 verification and zip-slip/symlink rejection, launched out-of-process over JSON-RPC with a cache-first fast path, and automatically shut down after **15 seconds of idle** to return memory to the OS.
+- **Isolated `office-engine` Sidecar (`pinpane-pack-office`):** Downloaded on demand from GitHub Releases with a signed add-on catalog (minisign), strict SHA-256 verification and zip-slip/symlink rejection, launched out-of-process over JSON-RPC with a cache-first fast path, and automatically shut down after **15 seconds of idle** to return memory to the OS.
 
 ### Native Bilingual AR/RTL + EN/LTR & Security-First Engineering
 - **1-Click Language & Direction Switch:** Full native Arabic (`RTL`) and English (`LTR`) interface (`AR · RTL` ↔ `EN · LTR`), Auto-RTL spreadsheets, and RTL/LTR Markdown controls.

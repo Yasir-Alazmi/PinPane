@@ -110,6 +110,7 @@
   let isDragOver = $state(false);
   let settingsOpen = $state(false);
   let settingsInitialTab = $state<SettingsTab>('appearance');
+  let settingsInitialPackId = $state<string | null>(null);
   let appVersion = $state('0.1.0');
   let updateCheck = $state<UpdateCheckResult | null>(null);
   let checkingUpdate = $state(false);
@@ -186,7 +187,7 @@
     try {
       packs = await refreshPackCatalog();
     } catch (err) {
-      showErrorStatus(String(err));
+      showErrorStatus(packErrorText(err));
     } finally {
       refreshingPacks = false;
     }
@@ -197,8 +198,13 @@
     try {
       const updated = await installPack(packId);
       upsertPackStatus(updated);
+      const waiting = missingPackPrompt;
+      if (waiting?.packId === packId && updated.enabled) {
+        await closeSettingsModal();
+        await resumeAfterPack(waiting.retryAction);
+      }
     } catch (err) {
-      showErrorStatus(String(err));
+      showErrorStatus(packErrorText(err));
     }
   }
 
@@ -229,31 +235,28 @@
     }
   }
 
+  async function resumeAfterPack(retry: { kind: 'open'; path: string } | { kind: 'edit'; docId: string }) {
+    missingPackPrompt = null;
+    if (retry.kind === 'open') {
+      await handleOpenPath(retry.path);
+    } else {
+      await handleEnterEditForTab(retry.docId);
+    }
+  }
+
   async function handleResolveMissingPackPrompt() {
     const prompt = missingPackPrompt;
     if (!prompt || resolvingPackPrompt) return;
+    if (prompt.mode === 'required') {
+      // Nothing is installed before its page has been seen.
+      await openSettingsModal('packs', prompt.packId);
+      return;
+    }
     resolvingPackPrompt = true;
     missingPackPrompt = { ...prompt, errorMessage: null };
-    packProgress = { ...packProgress, [prompt.packId]: null };
     try {
-      if (prompt.mode === 'required') {
-        const installed = await installPack(prompt.packId);
-        upsertPackStatus(installed);
-        if (!installed.enabled) {
-          const enabled = await setPackEnabled(prompt.packId, true);
-          upsertPackStatus(enabled);
-        }
-      } else {
-        const enabled = await setPackEnabled(prompt.packId, true);
-        upsertPackStatus(enabled);
-      }
-      const retry = prompt.retryAction;
-      missingPackPrompt = null;
-      if (retry.kind === 'open') {
-        await handleOpenPath(retry.path);
-      } else {
-        await handleEnterEditForTab(retry.docId);
-      }
+      upsertPackStatus(await setPackEnabled(prompt.packId, true));
+      await resumeAfterPack(prompt.retryAction);
     } catch (err) {
       if (missingPackPrompt?.packId === prompt.packId) {
         missingPackPrompt = { ...missingPackPrompt, errorMessage: String(err) };
@@ -261,6 +264,11 @@
     } finally {
       resolvingPackPrompt = false;
     }
+  }
+
+  function packErrorText(err: unknown): string {
+    const text = String(err);
+    return text.includes('PACK_CATALOG_UNTRUSTED') ? strings.addonUntrusted : text;
   }
 
   function showErrorStatus(text: string) {
@@ -1237,8 +1245,9 @@
     settings = await updateSettings({ ...settings, wheelEnabled, wheelOfferSeen: true });
   }
 
-  async function openSettingsModal(tab: SettingsTab = 'appearance') {
+  async function openSettingsModal(tab: SettingsTab = 'appearance', packId: string | null = null) {
     settingsInitialTab = tab;
+    settingsInitialPackId = packId;
     settingsOpen = true;
     overlay = await setSettingsFocusOverride(true);
     if (tab === 'packs') {
@@ -1903,8 +1912,8 @@
             </div>
             <p class="text-[11px] leading-snug" style="color: var(--pin-text-muted);">
               {missingPackPrompt.mode === 'required'
-                ? strings.packPromptRequiredDesc(promptInfo.title)
-                : strings.packPromptDisabledDesc(promptInfo.title)}
+                ? strings.packPromptRequiredDesc
+                : strings.packPromptDisabledDesc}
             </p>
           </div>
         </div>
@@ -1926,14 +1935,16 @@
                   : strings.packPromptEnableBtn}
             </span>
           </button>
-          <button
-            type="button"
-            onclick={() => void openSettingsModal('packs')}
-            class="h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-[var(--pin-hover)]"
-            style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
-          >
-            {strings.packPromptManageBtn}
-          </button>
+          {#if missingPackPrompt.mode === 'disabled'}
+            <button
+              type="button"
+              onclick={() => void openSettingsModal('packs')}
+              class="h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-[var(--pin-hover)]"
+              style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
+            >
+              {strings.packPromptManageBtn}
+            </button>
+          {/if}
           {#if !promptBusy}
             <button
               type="button"
@@ -2664,6 +2675,7 @@
     <SettingsModalComp
       open={settingsOpen}
       initialTab={settingsInitialTab}
+      initialPackId={settingsInitialPackId}
       {settings}
       {appVersion}
       {updateCheck}
@@ -2703,6 +2715,10 @@
       onUninstallPack={handleUninstallPack}
       onSetPackEnabled={handleSetPackEnabled}
       onStopPackRuntime={handleStopPackRuntime}
+      onOpenPackSample={async (path: string) => {
+        await closeSettingsModal();
+        await handleOpenPath(path);
+      }}
     />
   {/if}
 

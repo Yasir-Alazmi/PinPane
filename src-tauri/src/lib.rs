@@ -3,6 +3,7 @@ mod edit_commands;
 #[cfg(windows)]
 mod explorer;
 mod main_window;
+mod pack_catalog;
 mod pack_commands;
 mod packs;
 mod pdf_view_commands;
@@ -144,6 +145,8 @@ pub fn run() {
             edit_commands::list_dirty_doc_ids,
             pack_commands::list_packs,
             pack_commands::refresh_pack_catalog,
+            pack_commands::pack_guide_images,
+            pack_commands::pack_sample_path,
             pack_commands::install_pack,
             pack_commands::uninstall_pack,
             pack_commands::set_pack_enabled,

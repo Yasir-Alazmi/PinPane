@@ -1,0 +1,337 @@
+<script lang="ts">
+  import type { AddonInfo, ResolvedLocale, UiStrings } from '../i18n';
+  import type { PackProgressEvent, PackRuntimeState, PackStatusInfo } from '../types';
+  import { isTauriRuntime, packGuideImages, packSamplePath } from '../ipc';
+  import Icon from './Icon.svelte';
+
+  interface Props {
+    packs: PackStatusInfo[];
+    progress: Record<string, PackProgressEvent | null>;
+    refreshing: boolean;
+    strings: UiStrings;
+    locale: ResolvedLocale;
+    /** Opened from a file that needs this add-on, so its page comes first. */
+    initialId: string | null;
+    onRefresh?: () => Promise<void>;
+    onInstall?: (packId: string) => Promise<void>;
+    onUninstall?: (packId: string) => Promise<void>;
+    onSetEnabled?: (packId: string, enabled: boolean) => Promise<void>;
+    onStop?: (packId: string) => Promise<void>;
+    onOpenFile?: (path: string) => Promise<void>;
+  }
+
+  let {
+    packs,
+    progress,
+    refreshing,
+    strings,
+    locale,
+    initialId,
+    onRefresh,
+    onInstall,
+    onUninstall,
+    onSetEnabled,
+    onStop,
+    onOpenFile,
+  }: Props = $props();
+
+  // svelte-ignore state_referenced_locally
+  let openId = $state<string | null>(initialId);
+  let busy = $state<Record<string, boolean>>({});
+  let sampleFailed = $state(false);
+  let heading = $state<HTMLElement | null>(null);
+
+  const ready = $derived(packs.filter((p) => p.kind !== 'comingSoon'));
+  const upcoming = $derived(packs.filter((p) => p.kind === 'comingSoon'));
+  const pack = $derived(packs.find((p) => p.id === openId) ?? null);
+  const inCatalog = $derived(Boolean(pack?.remoteVersion));
+  const pictures = $derived(
+    openId && isTauriRuntime() && inCatalog
+      ? packGuideImages(openId, locale).catch(() => [])
+      : Promise.resolve<string[]>([]),
+  );
+
+  function show(id: string | null) {
+    openId = id;
+    sampleFailed = false;
+  }
+
+  $effect(() => {
+    if (openId) heading?.focus();
+  });
+
+  function size(bytes: number): string {
+    return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  }
+
+  function badge(state: PackRuntimeState): string {
+    if (state === 'error') {
+      return 'background-color: var(--pin-danger-soft); border-color: var(--pin-danger); color: var(--pin-danger);';
+    }
+    if (state === 'notInstalled' || state === 'disabled') {
+      return 'background-color: var(--pin-surface); border-color: var(--pin-border); color: var(--pin-text-muted);';
+    }
+    return 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);';
+  }
+
+  function facts(p: PackStatusInfo, info: AddonInfo): Array<[string, string]> {
+    const rows: Array<[string, string]> = [];
+    if (p.installed && p.installedBytes > 0) rows.push([strings.addonFactOnDisk, size(p.installedBytes)]);
+    else if (p.downloadBytes) rows.push([strings.addonFactDownload, size(p.downloadBytes)]);
+    if (info.memoryOpen) {
+      rows.push([strings.addonFactMemoryClosed, strings.addonNothing]);
+      rows.push([strings.addonFactMemoryOpen, info.memoryOpen]);
+    }
+    if (info.internet) rows.push([strings.addonFactInternet, info.internet]);
+    if (info.access) rows.push([strings.addonFactAccess, info.access]);
+    return rows;
+  }
+
+  async function run(id: string, action: Promise<void> | undefined) {
+    if (!action) return;
+    busy = { ...busy, [id]: true };
+    try {
+      await action;
+    } finally {
+      busy = { ...busy, [id]: false };
+    }
+  }
+
+  async function trySample(id: string) {
+    sampleFailed = false;
+    try {
+      await onOpenFile?.(await packSamplePath(id));
+    } catch {
+      sampleFailed = true;
+    }
+  }
+</script>
+
+{#snippet row(p: PackStatusInfo)}
+  {@const info = strings.packCatalogInfo(p.id)}
+  <button
+    type="button"
+    onclick={() => show(p.id)}
+    class="w-full px-3.5 py-2.5 flex items-center gap-3 text-start cursor-pointer hover:bg-[var(--pin-hover)]"
+  >
+    <span class="min-w-0 flex-1">
+      <span class="block font-semibold text-[13px]">{info.title}</span>
+      <span class="block text-[11px]" style="color: var(--pin-text-muted);">{info.summary}</span>
+    </span>
+    <span
+      class="px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
+      style={badge(p.state)}
+    >
+      {p.kind === 'comingSoon' ? strings.packComingSoonBadge : strings.packStateLabel(p.state)}
+    </span>
+    <Icon name={locale === 'ar' ? 'chevronLeft' : 'chevronRight'} size={13} class="shrink-0" />
+  </button>
+{/snippet}
+
+{#if pack}
+  {@const info = strings.packCatalogInfo(pack.id)}
+  {@const prog = progress[pack.id] ?? null}
+  {@const installing = pack.state === 'downloading'}
+  {@const working = Boolean(busy[pack.id]) || installing}
+  {@const pct = prog?.totalBytes
+    ? Math.min(100, Math.round((prog.downloadedBytes / prog.totalBytes) * 100))
+    : null}
+  {@const hasUpdate =
+    pack.installed && pack.remoteVersion && pack.version && pack.remoteVersion !== pack.version}
+
+  <button
+    type="button"
+    onclick={() => show(null)}
+    class="h-7 px-2.5 gap-1 text-[11px] font-medium pin-btn-surface"
+  >
+    <Icon name={locale === 'ar' ? 'chevronRight' : 'chevronLeft'} size={12} />
+    <span>{strings.addonBack}</span>
+  </button>
+
+  <header class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0 flex-1 basis-60 space-y-1">
+      <h2 bind:this={heading} tabindex="-1" class="text-base font-semibold" style="outline: none;">{info.title}</h2>
+      <p class="leading-relaxed" style="color: var(--pin-text-muted);">{info.desc}</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+      {#if pack.kind === 'comingSoon'}
+        <span class="px-2 py-0.5 rounded-full border text-[10px] font-semibold" style={badge(pack.state)}>
+          {strings.packComingSoonBadge}
+        </span>
+      {:else}
+        {#if pack.kind === 'sidecarBinary' && (!pack.installed || hasUpdate)}
+          <button
+            type="button"
+            disabled={working}
+            onclick={() => void run(pack.id, onInstall?.(pack.id))}
+            class="h-8 px-4 rounded-lg inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50"
+            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+          >
+            <Icon name="download" size={13} />
+            <span>
+              {pack.installed ? `${strings.packUpdateBtn} (${pack.remoteVersion})` : strings.packInstallBtn}
+            </span>
+          </button>
+        {/if}
+        {#if pack.installed}
+          {#if pack.state === 'running'}
+            <button
+              type="button"
+              disabled={working}
+              onclick={() => void run(pack.id, onStop?.(pack.id))}
+              class="h-8 px-2.5 text-[11px] font-medium pin-btn-surface disabled:opacity-50"
+            >
+              {strings.packStopBtn}
+            </button>
+          {/if}
+          {#if pack.kind === 'sidecarBinary'}
+            <button
+              type="button"
+              disabled={working}
+              onclick={() => void run(pack.id, onUninstall?.(pack.id))}
+              class="h-8 px-2.5 text-[11px] font-medium pin-btn-surface disabled:opacity-50"
+              style="color: var(--pin-danger);"
+            >
+              {strings.packUninstallBtn}
+            </button>
+          {/if}
+          <button
+            type="button"
+            role="switch"
+            disabled={working}
+            aria-checked={pack.enabled}
+            aria-label={`${pack.enabled ? strings.packDisableBtn : strings.packEnableBtn} ${info.title}`}
+            onclick={() => void run(pack.id, onSetEnabled?.(pack.id, !pack.enabled))}
+            class="pin-switch disabled:opacity-50"
+          >
+            <span class="pin-switch-thumb"></span>
+          </button>
+        {/if}
+      {/if}
+    </div>
+  </header>
+
+  {#if installing}
+    <div class="space-y-1.5" role="status">
+      <div class="flex justify-between text-[11px] font-medium" style="color: var(--pin-accent-text);">
+        <span>
+          {prog
+            ? strings.packProgressStatus(
+                prog.phase,
+                size(prog.downloadedBytes),
+                prog.totalBytes ? size(prog.totalBytes) : null,
+              )
+            : strings.packProgressPhaseLabel('downloading')}
+        </span>
+        {#if pct !== null}<span class="mono-data">{pct}%</span>{/if}
+      </div>
+      <div class="h-1.5 rounded-full overflow-hidden" style="background-color: var(--pin-chrome);">
+        <div class="h-full" style={`width: ${pct ?? 35}%; background-color: var(--pin-accent);`}></div>
+      </div>
+    </div>
+  {/if}
+
+  {#if pack.error}
+    <p
+      role="alert"
+      class="p-2.5 rounded-lg border break-words"
+      style="background-color: var(--pin-danger-soft); border-color: var(--pin-danger); color: var(--pin-danger);"
+    >
+      {pack.error.includes('PACK_CATALOG_UNTRUSTED') ? strings.addonUntrusted : pack.error}
+    </p>
+  {/if}
+
+  {#if pack.kind === 'comingSoon'}
+    <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
+  {/if}
+
+  {#if info.steps}
+    <ol class="space-y-3">
+      {#each info.steps as step, i (i)}
+        <li class="flex flex-col gap-1.5">
+          <span class="leading-relaxed">
+            <b class="mono-data" style="color: var(--pin-accent-text);">{i + 1}.</b>
+            {step}
+          </span>
+          {#await pictures then urls}
+            {#if urls[i]}
+              <img
+                src={urls[i]}
+                alt=""
+                class="w-full rounded-lg border"
+                style="border-color: var(--pin-border);"
+              />
+            {/if}
+          {/await}
+        </li>
+      {/each}
+    </ol>
+  {/if}
+
+  {#if info.steps && pack.kind === 'sidecarBinary' && pack.installed && pack.enabled}
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onclick={() => void trySample(pack.id)}
+        class="h-8 px-3 gap-1.5 font-medium pin-btn-surface"
+      >
+        <Icon name="file" size={13} />
+        <span>{strings.addonTrySample}</span>
+      </button>
+      {#if sampleFailed}
+        <span role="alert" style="color: var(--pin-danger);">{strings.addonSampleFailed}</span>
+      {/if}
+    </div>
+  {/if}
+
+  {@const rows = facts(pack, info)}
+  <dl class="pin-card-group">
+    {#each rows as [name, value] (name)}
+      <div class="px-3.5 py-2 flex justify-between gap-4">
+        <dt style="color: var(--pin-text-muted);">{name}</dt>
+        <dd class="font-medium text-end"><bdi>{value}</bdi></dd>
+      </div>
+    {/each}
+    <div class="px-3.5 py-2 flex justify-between gap-4">
+      <dt style="color: var(--pin-text-muted);">{strings.addonFactFormats}</dt>
+      <dd class="font-medium text-end mono-data" dir="ltr">
+        {pack.supportedExtensions.join(', ').toUpperCase()}
+      </dd>
+    </div>
+  </dl>
+
+  {#if info.notYet}
+    <section class="space-y-1">
+      <h3 class="font-semibold">{strings.addonNotYetTitle}</h3>
+      <ul class="list-disc ps-4 space-y-0.5 leading-relaxed" style="color: var(--pin-text-muted);">
+        {#each info.notYet as line (line)}<li>{line}</li>{/each}
+      </ul>
+    </section>
+  {/if}
+{:else}
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <p class="flex-1 basis-60 leading-relaxed" style="color: var(--pin-text-muted);">
+      {strings.packsCoreBannerDesc}
+    </p>
+    <button
+      type="button"
+      disabled={refreshing}
+      onclick={() => void onRefresh?.()}
+      class="h-8 px-3 gap-1.5 font-medium pin-btn-surface shrink-0 disabled:opacity-50"
+    >
+      <Icon name="refresh" size={13} class={refreshing ? 'animate-spin' : ''} />
+      <span>{refreshing ? strings.packsRefreshing : strings.packsRefreshBtn}</span>
+    </button>
+  </div>
+  <div class="pin-card-group">
+    {#each ready as p (p.id)}{@render row(p)}{/each}
+  </div>
+  {#if upcoming.length > 0}
+    <section class="space-y-2">
+      <h2 class="font-semibold px-1" style="color: var(--pin-text-subtle);">{strings.packsUpcomingTitle}</h2>
+      <div class="pin-card-group">
+        {#each upcoming as p (p.id)}{@render row(p)}{/each}
+      </div>
+    </section>
+  {/if}
+{/if}

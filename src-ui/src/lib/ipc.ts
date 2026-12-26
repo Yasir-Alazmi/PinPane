@@ -180,6 +180,15 @@ export async function refreshPackCatalog(): Promise<PackStatusInfo[]> {
   return invoke<PackStatusInfo[]>('refresh_pack_catalog');
 }
 
+/** Checked pictures for an add-on's page, one per step; empty when the catalog has none. */
+export async function packGuideImages(packId: string, locale: string): Promise<string[]> {
+  return invoke<string[]>('pack_guide_images', { packId, locale });
+}
+
+export async function packSamplePath(packId: string): Promise<string> {
+  return invoke<string>('pack_sample_path', { packId });
+}
+
 export async function installPack(packId: string): Promise<PackStatusInfo> {
   return invoke<PackStatusInfo>('install_pack', { packId });
 }

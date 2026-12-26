@@ -12,11 +12,13 @@ workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 doc-core = { path = "../crates/doc-core" }
 engine-pdf = { path = "../crates/engine-pdf" }
 engine-sheet = { path = "../crates/engine-sheet" }
+minisign-verify.workspace = true
 overlay-os = { path = "../crates/overlay-os" }
 pack-sdk = { path = "../crates/pack-sdk" }
 reqwest.workspace = true

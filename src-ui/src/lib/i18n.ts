@@ -8,6 +8,18 @@ import type {
 
 export type ResolvedLocale = 'ar' | 'en';
 
+/** What an add-on's page says before it is installed. Upcoming ones have no steps yet. */
+export interface AddonInfo {
+  title: string;
+  summary: string;
+  desc: string;
+  steps?: string[];
+  memoryOpen?: string;
+  internet?: string;
+  access?: string;
+  notYet?: string[];
+}
+
 export function resolveLocale(mode: LanguageMode): ResolvedLocale {
   if (mode === 'ar' || mode === 'en') {
     return mode;
@@ -392,14 +404,25 @@ export interface UiStrings {
 
   // Modular Pack System (v0.3.0)
   packsMenuTitle: string;
-  packsCoreBannerTitle: string;
   packsCoreBannerDesc: string;
-  packsAvailableTitle: string;
   packsUpcomingTitle: string;
   packsRefreshBtn: string;
   packsRefreshing: string;
-  packsNoCatalogHint: string;
-  packCatalogInfo: (id: string) => { title: string; desc: string; kindLabel: string };
+  packCatalogInfo: (id: string) => AddonInfo;
+  addonBack: string;
+  addonFactDownload: string;
+  addonFactOnDisk: string;
+  addonFactMemoryClosed: string;
+  addonFactMemoryOpen: string;
+  addonFactInternet: string;
+  addonFactAccess: string;
+  addonFactFormats: string;
+  addonNothing: string;
+  addonNotYetTitle: string;
+  addonGuideLater: string;
+  addonTrySample: string;
+  addonSampleFailed: string;
+  addonUntrusted: string;
   packStateLabel: (state: PackRuntimeState) => string;
   packProgressPhaseLabel: (phase: PackProgressPhase) => string;
   packInstallBtn: string;
@@ -409,14 +432,11 @@ export interface UiStrings {
   packDisableBtn: string;
   packStopBtn: string;
   packComingSoonBadge: string;
-  packPidBadge: (pid: number) => string;
-  packSizeOnDisk: (size: string) => string;
-  packDownloadSize: (size: string) => string;
   packProgressStatus: (phase: PackProgressPhase, dl: string, total: string | null) => string;
   packPromptRequiredTitle: (packTitle: string) => string;
   packPromptDisabledTitle: (packTitle: string) => string;
-  packPromptRequiredDesc: (packTitle: string) => string;
-  packPromptDisabledDesc: (packTitle: string) => string;
+  packPromptRequiredDesc: string;
+  packPromptDisabledDesc: string;
   packPromptInstallBtn: string;
   packPromptEnableBtn: string;
   packPromptInstallingBtn: string;
@@ -595,7 +615,7 @@ const AR: UiStrings = {
   tabAppearance: 'المظهر',
   tabWindow: 'النافذة والطفو',
   tabViewers: 'عارضات المستندات',
-  tabPacks: 'الحزم والإضافات',
+  tabPacks: 'الإضافات',
   tabShortcuts: 'الاختصارات',
   tabStorageUpdates: 'التخزين والتحديثات',
 
@@ -773,10 +793,10 @@ const AR: UiStrings = {
   editModeReadyNotice: (format) => {
     const f = format.toLowerCase();
     if (f === 'xlsx' || f === 'xls' || f === 'ods' || f === 'csv') {
-      return `وضع القراءة حالياً (${format.toUpperCase()}) — تحرير الجداول سيصل عبر حزمة «محرر الجداول (sheet-editor)» القادمة.`;
+      return `وضع القراءة حالياً (${format.toUpperCase()}) — تحرير الجداول سيصل في إضافة «محرر Excel».`;
     }
     if (f === 'image') {
-      return `وضع القراءة حالياً (${format.toUpperCase()}) — أدوات تعديل وتعليق الصور ستصل عبر حزمة «استوديو الصور (image-studio)» القادمة.`;
+      return `وضع القراءة حالياً (${format.toUpperCase()}) — تعديل الصور غير متاح بعد.`;
     }
     if (f === 'docx' || f === 'pptx' || f === 'doc' || f === 'ppt') {
       return `وضع القراءة حالياً (${format.toUpperCase()}) — حزمة «محرك Office» مخصصة للتحويل والعرض؛ تحرير ملفات Office قادم لاحقاً.`;
@@ -873,55 +893,92 @@ const AR: UiStrings = {
   binaryFileEditNotice: 'يحتوي الملف على بايتات ثنائية (NUL) ولا يمكن فتحه كملف نصي للتحرير.',
   fileLockedNotice: 'الملف قيد الاستخدام من تطبيق آخر على النظام — استخدم «حفظ باسم» أو حاول مجدداً.',
 
-  packsMenuTitle: 'الحزم الإضافية',
-  packsCoreBannerTitle: 'نواة خفيفة وحزم عند الطلب',
+  packsMenuTitle: 'الإضافات',
   packsCoreBannerDesc:
-    'تبقى نواة PinPane خفيفة وسريعة لقراءة PDF والصور والجداول وMarkdown، بينما تُنزَّل المحركات الثقيلة وأدوات التحرير وتُشغَّل عند الحاجة فقط.',
-  packsAvailableTitle: 'الحزم النشطة والمتوفرة',
-  packsUpcomingTitle: 'حزم قادمة',
+    'البرنامج وحده يفتح ملفات PDF والصور والجداول وMarkdown. الإضافات للتحرير والمحركات الكبيرة، وتعمل عند الحاجة فقط.',
+  packsUpcomingTitle: 'قادمة',
   packsRefreshBtn: 'تحديث القائمة',
   packsRefreshing: 'جارٍ التحديث...',
-  packsNoCatalogHint: 'تحقّق من الاتصال لتحديث بيانات النسخة البعيدة.',
   packCatalogInfo: (id) => {
     switch (id) {
       case 'text-editor':
         return {
           title: 'محرر النصوص وMarkdown',
-          desc: 'محرر CodeMirror 6 المدمج لملفات Markdown والنصوص وJSON/YAML — يُحمَّل عند دخول وضع التحرير فقط.',
-          kindLabel: 'مدمج عند الطلب',
+          summary: 'عدّل ملفات Markdown والنصوص',
+          desc: 'يأتي مع البرنامج، ولا يُحمَّل إلا حين تبدأ التحرير.',
         };
       case 'office-engine':
         return {
-          title: 'محرك مستندات Office (DOCX / PPTX)',
-          desc: 'عملية جانبية منفصلة لتحويل عروض PowerPoint ومستندات Word بدقة دون زيادة حجم النواة أو ذاكرتها.',
-          kindLabel: 'حزمة خارجية مستقلة',
+          title: 'عارض Word وPowerPoint',
+          summary: 'افتح المستندات والعروض، وحوّلها إلى PDF',
+          desc: 'يفتح ملفات Word وPowerPoint داخل البرنامج، ويضيف إلى العجلة تحويلها إلى PDF.',
+          steps: [
+            'ثبّت الإضافة، ثم افتح ملف Word أو PowerPoint كأي ملف آخر.',
+            'تصفّح الصفحات وابحث داخلها.',
+            'لتحويل الملف، اسحبه وافتح العجلة واختر PDF.',
+          ],
+          memoryOpen: '30 إلى 280 م.ب أثناء التحويل، ثم تُغلق',
+          internet: 'لا، إلا عند تنزيلها',
+          access: 'الملف الذي تفتحه أو تحوّله',
+          notYet: [
+            'لا تعدّل الملف، بل تعرضه وتحوّله فقط.',
+            'قد يختلف شكل المستندات المعقدة قليلًا عن Word.',
+          ],
+        };
+      case 'pdf-editor':
+        return {
+          title: 'محرر PDF',
+          summary: 'عدّل النص والصفحات وعلّق عليها',
+          desc: 'يعدّل ملف PDF نفسه: التعليقات والصفحات أولًا، ثم النص والصور.',
         };
       case 'sheet-editor':
         return {
-          title: 'محرر الجداول (CSV / XLSX)',
-          desc: 'تعديل الخلايا، الصيغ السريعة، وحفظ الجداول بأمان.',
-          kindLabel: 'قريباً',
+          title: 'محرر Excel',
+          summary: 'عدّل الخلايا والمعادلات',
+          desc: 'يكتب في الخلايا ويحفظ الملف بصيغته. عرض الجداول يعمل الآن بلا إضافة.',
         };
-      case 'image-studio':
+      case 'word-editor':
         return {
-          title: 'استوديو الصور',
-          desc: 'قص وتدوير وتعليق الصور والتقاط الشاشة مباشرة.',
-          kindLabel: 'قريباً',
+          title: 'محرر Word',
+          summary: 'عدّل المستند واحفظه',
+          desc: 'يعدّل مستند Word ويحفظه بصيغته.',
         };
-      case 'format-converter':
+      case 'slides-editor':
         return {
-          title: 'محوّل الصيغ الشامل',
-          desc: 'تحويل متبادل بين PDF وMarkdown والصور والجداول.',
-          kindLabel: 'قريباً',
+          title: 'محرر PowerPoint',
+          summary: 'عدّل الشرائح واحفظها',
+          desc: 'يعدّل نصوص الشرائح وصورها ويحفظ العرض بصيغته.',
+        };
+      case 'ocr':
+        return {
+          title: 'قراءة النص من الصور (OCR)',
+          summary: 'حوّل الصورة أو الملف الممسوح إلى نص',
+          desc: 'يقرأ النص من الصور والملفات الممسوحة ضوئيًا، على جهازك.',
+        };
+      case 'extra-file-change':
+        return {
+          title: 'Extra File Change',
+          summary: 'صيغ صوت وفيديو نادرة',
+          desc: 'يضيف إلى العجلة الصيغ التي لا يفتحها Windows، مثل OGG وOpus.',
         };
       default:
-        return {
-          title: id,
-          desc: 'حزمة إضافية لـ PinPane.',
-          kindLabel: 'حزمة',
-        };
+        return { title: id, summary: 'إضافة لبرنامج PinPane.', desc: 'إضافة لبرنامج PinPane.' };
     }
   },
+  addonBack: 'كل الإضافات',
+  addonFactDownload: 'حجم التنزيل',
+  addonFactOnDisk: 'الحجم على القرص',
+  addonFactMemoryClosed: 'الذاكرة وهي مغلقة',
+  addonFactMemoryOpen: 'الذاكرة وهي تعمل',
+  addonFactInternet: 'تتصل بالإنترنت؟',
+  addonFactAccess: 'ما تصل إليه',
+  addonFactFormats: 'الصيغ',
+  addonNothing: 'صفر',
+  addonNotYetTitle: 'ما لا تفعله بعد',
+  addonGuideLater: 'يظهر الشرح بالخطوات حين تجهز الإضافة.',
+  addonTrySample: 'جرّبها على ملف مثال',
+  addonSampleFailed: 'تعذّر تنزيل ملف المثال. تحقّق من الاتصال ثم أعد المحاولة.',
+  addonUntrusted: 'لم نتأكد أن قائمة الإضافات صادرة منّا، فلم يُثبَّت شيء. حدّث البرنامج ثم أعد المحاولة.',
   packStateLabel: (state) => {
     switch (state) {
       case 'notInstalled':
@@ -929,7 +986,7 @@ const AR: UiStrings = {
       case 'downloading':
         return 'جارٍ التثبيت';
       case 'installedIdle':
-        return 'جاهزة (خاملة)';
+        return 'جاهزة';
       case 'running':
         return 'قيد التشغيل';
       case 'disabled':
@@ -959,9 +1016,6 @@ const AR: UiStrings = {
   packDisableBtn: 'تعطيل',
   packStopBtn: 'إيقاف التشغيل',
   packComingSoonBadge: 'قريباً',
-  packPidBadge: (pid) => `PID ${pid}`,
-  packSizeOnDisk: (size) => `الحجم على القرص: ${size}`,
-  packDownloadSize: (size) => `حجم التنزيل: ${size}`,
   packProgressStatus: (phase, dl, total) => {
     const base =
       phase === 'downloading'
@@ -975,13 +1029,13 @@ const AR: UiStrings = {
               : 'خطأ';
     return total ? `${base}: ${dl} / ${total}` : `${base}: ${dl}`;
   },
-  packPromptRequiredTitle: (packTitle) => `يتطلب هذا الإجراء حزمة «${packTitle}»`,
-  packPromptDisabledTitle: (packTitle) => `حزمة «${packTitle}» معطّلة حالياً`,
-  packPromptRequiredDesc: (packTitle) =>
-    `لفتح هذا الملف أو استخدام هذه الميزة، ثبّت حزمة «${packTitle}» بنقرة واحدة دون إعادة تشغيل النواة.`,
-  packPromptDisabledDesc: (packTitle) =>
-    `قم بإعادة تفعيل حزمة «${packTitle}» للمتابعة تلقائياً.`,
-  packPromptInstallBtn: 'تثبيت والمتابعة',
+  packPromptRequiredTitle: (packTitle) => `تحتاج إضافة «${packTitle}»`,
+  packPromptDisabledTitle: (packTitle) => `إضافة «${packTitle}» معطّلة`,
+  packPromptRequiredDesc:
+    'بعد التثبيت نكمل ما كنت تفعله، دون إعادة تشغيل البرنامج.',
+  packPromptDisabledDesc:
+    'فعّلها لنكمل ما كنت تفعله.',
+  packPromptInstallBtn: 'اعرف ما تفعله ثم ثبّتها',
   packPromptEnableBtn: 'تفعيل والمتابعة',
   packPromptInstallingBtn: 'جارٍ التجهيز...',
   packStoppedNotice: 'أُوقف التحويل.',
@@ -1158,7 +1212,7 @@ const EN: UiStrings = {
   tabAppearance: 'Appearance',
   tabWindow: 'Window & Overlay',
   tabViewers: 'Document Viewers',
-  tabPacks: 'Packs & Add-ons',
+  tabPacks: 'Add-ons',
   tabShortcuts: 'Shortcuts',
   tabStorageUpdates: 'Storage & Updates',
 
@@ -1336,10 +1390,10 @@ const EN: UiStrings = {
   editModeReadyNotice: (format) => {
     const f = format.toLowerCase();
     if (f === 'xlsx' || f === 'xls' || f === 'ods' || f === 'csv') {
-      return `Read-only for now (${format.toUpperCase()}) — spreadsheet editing arrives in the upcoming “sheet-editor” pack.`;
+      return `Read-only for now (${format.toUpperCase()}) — spreadsheet editing will arrive in the “Excel editor” add-on.`;
     }
     if (f === 'image') {
-      return `Read-only for now (${format.toUpperCase()}) — image markup and editing arrive in the upcoming “image-studio” pack.`;
+      return `Read-only for now (${format.toUpperCase()}) — image editing is not available yet.`;
     }
     if (f === 'docx' || f === 'pptx' || f === 'doc' || f === 'ppt') {
       return `Read-only for now (${format.toUpperCase()}) — “office-engine” handles conversion/viewing; native Office editing arrives later.`;
@@ -1436,55 +1490,92 @@ const EN: UiStrings = {
   binaryFileEditNotice: 'File contains binary bytes (NUL) and cannot be edited as plain text.',
   fileLockedNotice: 'File is locked by another application — use Save As or retry.',
 
-  packsMenuTitle: 'Feature Packs',
-  packsCoreBannerTitle: 'Lean Core + On-Demand Packs',
+  packsMenuTitle: 'Add-ons',
   packsCoreBannerDesc:
-    'PinPane Core stays tiny and instant for PDF, Images, Sheets, and Markdown reading. Heavy engines and editors download and run strictly on demand.',
-  packsAvailableTitle: 'Available & Installed Packs',
-  packsUpcomingTitle: 'Upcoming Packs',
+    'The app opens PDF, pictures, sheets and Markdown by itself. Add-ons are for editing and large engines, and run only when needed.',
+  packsUpcomingTitle: 'Coming later',
   packsRefreshBtn: 'Refresh Catalog',
   packsRefreshing: 'Refreshing...',
-  packsNoCatalogHint: 'Refresh catalog when online to fetch remote versions.',
   packCatalogInfo: (id) => {
     switch (id) {
       case 'text-editor':
         return {
-          title: 'Text & Markdown Editor',
-          desc: 'Built-in CodeMirror 6 editor for Markdown, text, and JSON/YAML — lazily loaded only when entering Edit Mode.',
-          kindLabel: 'Built-in Lazy',
+          title: 'Text and Markdown editor',
+          summary: 'Edit Markdown and text files',
+          desc: 'Comes with the app and loads only when you start editing.',
         };
       case 'office-engine':
         return {
-          title: 'Office Document Engine (DOCX / PPTX)',
-          desc: 'Isolated sidecar process for PowerPoint & Word conversion without inflating Core startup size or RAM.',
-          kindLabel: 'On-Demand Sidecar',
+          title: 'Word and PowerPoint viewer',
+          summary: 'Open documents and slides, and turn them into PDF',
+          desc: 'Opens Word and PowerPoint files inside the app, and lets the wheel turn them into PDF.',
+          steps: [
+            'Install the add-on, then open a Word or PowerPoint file like any other file.',
+            'Browse the pages and search inside them.',
+            'To convert the file, drag it, open the wheel and choose PDF.',
+          ],
+          memoryOpen: '30 to 280 MB while converting, then it closes',
+          internet: 'No, only to download it',
+          access: 'The file you open or convert',
+          notYet: [
+            'It does not edit the file; it only shows and converts it.',
+            'Complex documents may look slightly different from Word.',
+          ],
+        };
+      case 'pdf-editor':
+        return {
+          title: 'PDF editor',
+          summary: 'Edit text and pages, and add comments',
+          desc: 'Edits the PDF itself: comments and pages first, then text and pictures.',
         };
       case 'sheet-editor':
         return {
-          title: 'Spreadsheet Editor (CSV / XLSX)',
-          desc: 'Live cell editing, formulas, and atomic table saving.',
-          kindLabel: 'Coming Soon',
+          title: 'Excel editor',
+          summary: 'Edit cells and formulas',
+          desc: 'Writes into cells and saves the file in its own format. Viewing sheets already works without an add-on.',
         };
-      case 'image-studio':
+      case 'word-editor':
         return {
-          title: 'Image Studio',
-          desc: 'Crop, rotate, markup annotations, and instant capture.',
-          kindLabel: 'Coming Soon',
+          title: 'Word editor',
+          summary: 'Edit the document and save it',
+          desc: 'Edits a Word document and saves it in its own format.',
         };
-      case 'format-converter':
+      case 'slides-editor':
         return {
-          title: 'Universal Converter',
-          desc: 'Convert documents across PDF, Markdown, images, and sheets.',
-          kindLabel: 'Coming Soon',
+          title: 'PowerPoint editor',
+          summary: 'Edit slides and save them',
+          desc: 'Edits text and pictures on slides and saves the presentation in its own format.',
+        };
+      case 'ocr':
+        return {
+          title: 'Read text from pictures (OCR)',
+          summary: 'Turn a picture or a scan into text',
+          desc: 'Reads text from pictures and scanned files, on your computer.',
+        };
+      case 'extra-file-change':
+        return {
+          title: 'Extra File Change',
+          summary: 'Rare sound and video formats',
+          desc: 'Adds formats Windows cannot open to the wheel, such as OGG and Opus.',
         };
       default:
-        return {
-          title: id,
-          desc: 'PinPane modular capability pack.',
-          kindLabel: 'Pack',
-        };
+        return { title: id, summary: 'An add-on for PinPane.', desc: 'An add-on for PinPane.' };
     }
   },
+  addonBack: 'All add-ons',
+  addonFactDownload: 'Download size',
+  addonFactOnDisk: 'Size on disk',
+  addonFactMemoryClosed: 'Memory while closed',
+  addonFactMemoryOpen: 'Memory while working',
+  addonFactInternet: 'Uses the internet?',
+  addonFactAccess: 'What it can reach',
+  addonFactFormats: 'Formats',
+  addonNothing: 'None',
+  addonNotYetTitle: 'What it does not do yet',
+  addonGuideLater: 'The step-by-step guide appears when the add-on is ready.',
+  addonTrySample: 'Try it on a sample file',
+  addonSampleFailed: 'The sample file could not be downloaded. Check your connection and try again.',
+  addonUntrusted: 'We could not confirm that the add-on list comes from us, so nothing was installed. Update the app and try again.',
   packStateLabel: (state) => {
     switch (state) {
       case 'notInstalled':
@@ -1492,7 +1583,7 @@ const EN: UiStrings = {
       case 'downloading':
         return 'Installing';
       case 'installedIdle':
-        return 'Ready (Idle)';
+        return 'Ready';
       case 'running':
         return 'Running';
       case 'disabled':
@@ -1522,9 +1613,6 @@ const EN: UiStrings = {
   packDisableBtn: 'Disable',
   packStopBtn: 'Stop',
   packComingSoonBadge: 'Coming Soon',
-  packPidBadge: (pid) => `PID ${pid}`,
-  packSizeOnDisk: (size) => `Installed: ${size}`,
-  packDownloadSize: (size) => `Download: ${size}`,
   packProgressStatus: (phase, dl, total) => {
     const base =
       phase === 'downloading'
@@ -1538,13 +1626,13 @@ const EN: UiStrings = {
               : 'Error';
     return total ? `${base}: ${dl} / ${total}` : `${base}: ${dl}`;
   },
-  packPromptRequiredTitle: (packTitle) => `“${packTitle}” pack is required`,
-  packPromptDisabledTitle: (packTitle) => `“${packTitle}” pack is disabled`,
-  packPromptRequiredDesc: (packTitle) =>
-    `Install the “${packTitle}” pack with one click to continue without inflating Core.`,
-  packPromptDisabledDesc: (packTitle) =>
-    `Re-enable the “${packTitle}” pack to automatically resume this action.`,
-  packPromptInstallBtn: 'Install & Continue',
+  packPromptRequiredTitle: (packTitle) => `This needs the “${packTitle}” add-on`,
+  packPromptDisabledTitle: (packTitle) => `The “${packTitle}” add-on is off`,
+  packPromptRequiredDesc:
+    'After installing, we continue what you were doing, without restarting the app.',
+  packPromptDisabledDesc:
+    'Turn it on and we continue what you were doing.',
+  packPromptInstallBtn: 'See what it does, then install',
   packPromptEnableBtn: 'Enable & Continue',
   packPromptInstallingBtn: 'Installing...',
   packStoppedNotice: 'Conversion stopped.',

@@ -24,6 +24,32 @@ pub async fn refresh_pack_catalog(
 }
 
 #[tauri::command]
+pub async fn pack_guide_images(
+    pack_id: String,
+    locale: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let token = state
+        .read_settings()
+        .map(|s| s.github_update_token)
+        .unwrap_or_default();
+    state.packs.guide_images(&pack_id, &locale, &token).await
+}
+
+#[tauri::command]
+pub async fn pack_sample_path(
+    pack_id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let token = state
+        .read_settings()
+        .map(|s| s.github_update_token)
+        .unwrap_or_default();
+    let path = state.packs.sample_path(&pack_id, &token).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 pub async fn install_pack(
     pack_id: String,
     app: AppHandle,

@@ -17,9 +17,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Built-in / on-demand / upcoming pack identifiers matching frontend & manifest contracts.
 pub const TEXT_EDITOR_PACK_ID: &str = "text-editor";
 pub const OFFICE_PACK_ID: &str = "office-engine";
-pub const SHEET_EDITOR_PACK_ID: &str = "sheet-editor";
-pub const IMAGE_STUDIO_PACK_ID: &str = "image-studio";
-pub const FORMAT_CONVERTER_PACK_ID: &str = "format-converter";
 
 #[derive(Debug, Error)]
 pub enum PackSdkError {
@@ -151,6 +148,23 @@ pub struct RemotePackEntry {
     #[serde(default)]
     pub capabilities: Vec<String>,
     pub platforms: BTreeMap<String, RemotePackArtifact>,
+    #[serde(default)]
+    pub guide: RemotePackGuide,
+}
+
+/// What the add-on's page shows before installing; `images` maps a locale to one picture per step.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemotePackGuide {
+    pub images: BTreeMap<String, Vec<RemotePackFile>>,
+    pub sample: Option<RemotePackFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePackFile {
+    pub url: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -456,6 +470,10 @@ mod tests {
                 "installedBytes": 123,
                 "binaryName": "pinpane-pack-office.exe"
               }
+            },
+            "guide": {
+              "images": { "ar": [{ "url": "https://example.invalid/office-engine-ar-1.webp", "sha256": "bb" }] },
+              "sample": null
             }
           }]
         }"#;
@@ -465,6 +483,8 @@ mod tests {
             .find_pack(OFFICE_PACK_ID)
             .ok_or("office-engine entry missing")?;
         assert_eq!(entry.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(entry.guide.images["ar"].len(), 1);
+        assert_eq!(entry.guide.sample, None);
         let artifact = entry
             .platforms
             .get("windows-x86_64")

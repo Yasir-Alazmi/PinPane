@@ -41,6 +41,8 @@ calamine = "0.39"
 csv = "1"
 encoding_rs = "0.8"
 sha2 = "0.10"
+base64 = "0.23"
+minisign-verify = "0.3"
 pdfium-render = { version = "0.9", default-features = false, features = ["pdfium_latest", "image_latest", "thread_safe"] }
 office2pdf = { version = "0.11", default-features = false }
 office_oxide = "0.1"
