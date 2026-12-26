@@ -166,6 +166,8 @@ pub fn run() {
             #[cfg(windows)]
             quick::quick_close,
             #[cfg(windows)]
+            quick::quick_trash,
+            #[cfg(windows)]
             quick::quick_office_preview,
             #[cfg(windows)]
             quick::quick_result,

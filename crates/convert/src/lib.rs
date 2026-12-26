@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 mod data;
 mod page;
+mod pdf_markdown;
 mod pictures;
 #[cfg_attr(not(windows), path = "no_windows_media.rs")]
 mod windows_media;
@@ -118,8 +119,6 @@ pub const EXTENSIONS: &[(&str, Kind)] = &[
     ("aac", Kind::Audio),
     ("flac", Kind::Audio),
     ("wma", Kind::Audio),
-    ("ogg", Kind::Audio),
-    ("opus", Kind::Audio),
     ("amr", Kind::Audio),
     ("mp4", Kind::Video),
     ("m4v", Kind::Video),
@@ -252,13 +251,16 @@ impl Target {
     }
 }
 
+/// Width and height in points.
+pub type Paper = (f64, f64);
+
 /// Engines the app owns, passed in so this crate stays free of windows and packs.
 pub struct Engines<'a> {
     pub pdf: &'a PdfActorHandle,
     pub office_pdf: &'a dyn Fn(&Path) -> DocResult<PathBuf>,
     pub office_text: &'a dyn Fn(&Path) -> DocResult<String>,
-    /// Prints a page to PDF, sideways when the flag is set.
-    pub html_pdf: &'a dyn Fn(&str, bool) -> DocResult<Vec<u8>>,
+    /// Prints a page to PDF on this paper.
+    pub html_pdf: &'a dyn Fn(&str, Paper) -> DocResult<Vec<u8>>,
 }
 
 /// Called with `(done, total)`; returning `false` cancels the conversion.
@@ -274,7 +276,7 @@ pub fn targets_for(path: &Path) -> Vec<Target> {
         Tsv, Txt, Wav, Webp, Wma, Wmv, Xlsx, Yaml,
     };
     let offered: &[Target] = match kind_of(path) {
-        Some(Kind::Pdf) => &[Png, Jpg, Webp, Tiff, Txt],
+        Some(Kind::Pdf) => &[Png, Jpg, Webp, Tiff, Markdown, Txt],
         Some(Kind::Document) => &[Pdf, Png, Jpg, Txt],
         Some(Kind::OldDocument) => &[Txt],
         Some(Kind::Workbook) => &[Pdf, Csv, Tsv, Json, Html, Markdown],
@@ -334,7 +336,20 @@ pub fn convert(
     let save = |bytes: &[u8]| write_new(out_dir, stem, target.extension(), bytes);
 
     match (kind, target) {
-        (Kind::Pdf, Target::Txt) => save(pdf_text(engines.pdf, src, progress)?.as_bytes()),
+        (Kind::Pdf, Target::Txt) => {
+            let pages = pdf_pages(engines.pdf, src, progress, PdfActorHandle::extract_page_text)?;
+            if pages.iter().all(|text| text.trim().is_empty()) {
+                return Err(engine_error(NO_TEXT));
+            }
+            save(pages.join("\n\n").as_bytes())
+        }
+        (Kind::Pdf, Target::Markdown) => {
+            let pages = pdf_pages(engines.pdf, src, progress, PdfActorHandle::extract_page_lines)?;
+            if pages.iter().all(|page| page.lines.is_empty()) {
+                return Err(engine_error(NO_TEXT));
+            }
+            save(pdf_markdown::write(&pages).as_bytes())
+        }
         (Kind::Pdf, _) => pdf_images(engines.pdf, src, target, out_dir, stem, progress),
         (Kind::Document | Kind::Workbook, Target::Pdf) => {
             save(&fs::read(office_pdf(engines, src, progress)?)?)
@@ -369,7 +384,7 @@ pub fn convert(
                     } else {
                         page::from_text(stem, &text)
                     };
-                    html_or_pdf(engines, target, html, false)?
+                    html_or_pdf(engines, target, html, page::paper(&text))?
                 }
                 (Kind::Data, Target::Json | Target::Yaml | Target::Toml) => {
                     data::write(&data::read(src)?, target)?.into_bytes()
@@ -397,8 +412,9 @@ pub fn convert(
                                 return Err(engine_error(TOO_LONG_TO_PRINT));
                             }
                             let widest = sheets.iter().flat_map(|(_, rows)| rows).map(Vec::len).max();
-                            let wide = widest.is_some_and(|w| w > PORTRAIT_COLUMNS);
-                            html_or_pdf(engines, target, page::from_sheets(stem, &sheets), wide)?
+                            let is_wide = widest.is_some_and(|w| w > PORTRAIT_COLUMNS);
+                            let paper = if is_wide { (page::A4.1, page::A4.0) } else { page::A4 };
+                            html_or_pdf(engines, target, page::from_sheets(stem, &sheets), paper)?
                         }
                         _ => sheets_markdown(&sheets).into_bytes(),
                     }
@@ -414,9 +430,9 @@ fn html_or_pdf(
     engines: &Engines<'_>,
     target: Target,
     html: String,
-    sideways: bool,
+    paper: Paper,
 ) -> DocResult<Vec<u8>> {
-    if target == Target::Pdf { (engines.html_pdf)(&html, sideways) } else { Ok(html.into_bytes()) }
+    if target == Target::Pdf { (engines.html_pdf)(&html, paper) } else { Ok(html.into_bytes()) }
 }
 
 /// The picture itself, the first page of a PDF or a frame of a video, as a small PNG.
@@ -477,19 +493,21 @@ fn office_pdf(
     Ok(pdf)
 }
 
-fn pdf_text(actor: &PdfActorHandle, src: &Path, progress: &mut Progress<'_>) -> DocResult<String> {
+fn pdf_pages<T>(
+    actor: &PdfActorHandle,
+    src: &Path,
+    progress: &mut Progress<'_>,
+    read: impl Fn(&PdfActorHandle, String, usize) -> DocResult<T>,
+) -> DocResult<Vec<T>> {
     let pdf = OpenPdf::open(actor, src)?;
     let total = pdf.page_widths_pt.len();
     let mut pages = Vec::with_capacity(total);
     for page in 0..total {
         step(progress, page, total)?;
-        pages.push(actor.extract_page_text(pdf.id.clone(), page)?);
+        pages.push(read(actor, pdf.id.clone(), page)?);
     }
     step(progress, total, total)?;
-    if pages.iter().all(|text| text.trim().is_empty()) {
-        return Err(engine_error(NO_TEXT));
-    }
-    Ok(pages.join("\n\n"))
+    Ok(pages)
 }
 
 fn pdf_images(

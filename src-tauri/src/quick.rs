@@ -34,6 +34,9 @@ const SAME_REQUEST: Duration = Duration::from_millis(1500);
 /// Lets the start of the app itself finish first.
 const WARM_UP_AFTER: Duration = Duration::from_secs(2);
 const IDLE_BEFORE_UNLOAD: Duration = Duration::from_secs(60);
+/// Someone who converts one file often converts another, and building the page again is what makes
+/// the wheel late.
+const IDLE_AFTER_USE: Duration = Duration::from_secs(10 * 60);
 const RESULT_WITHOUT_FOCUS: Duration = Duration::from_secs(8);
 const PREVIEW_WIDTH_PX: u32 = 360;
 const MAX_PREVIEW_IMAGE_BYTES: u64 = 60 * 1024 * 1024;
@@ -46,6 +49,8 @@ const PREVIEW_COLUMNS: usize = 200;
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum Phase {
     Choose,
+    /// The files were dropped on the bin; waits for a yes.
+    Confirm,
     Busy { percent: usize },
     Done { name: String },
     Failed { reason: String },
@@ -80,10 +85,13 @@ pub struct View {
     badge: String,
     count: usize,
     segments: Vec<Segment>,
-    hover: Option<usize>,
+    hover: Option<Zone>,
     phase: Phase,
     preview: Preview,
+    /// The format being made, from the moment it is chosen.
+    chosen: Option<Target>,
     language: String,
+    dark: bool,
 }
 
 struct Session {
@@ -104,6 +112,8 @@ pub struct QuickState {
     seq: AtomicU64,
     /// The wheel's page has asked for its first view, so it can draw.
     page_ready: AtomicBool,
+    /// The wheel has been open since its page was built.
+    used: AtomicBool,
 }
 
 thread_local! {
@@ -111,21 +121,41 @@ thread_local! {
     static SURFACE: RefCell<Option<DropSurface>> = const { RefCell::new(None) };
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// Half the angle of the two fixed places on the ring: cancel at the top, the bin at the bottom.
+/// `FIXED` in `Wheel.svelte` is the same.
+const FIXED: f64 = std::f64::consts::PI / 8.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 enum Zone {
     Center,
+    Cancel,
+    Trash,
     Segment(usize),
 }
 
-/// Segment 0 is centred at the top and the rest follow clockwise, in Arabic as well.
+/// The formats run clockwise from the top: the first half down the right side, the rest up the
+/// left, in Arabic as well.
 fn zone_at(x: f64, y: f64, segments: usize) -> Zone {
-    if segments == 0 || !(CENTER_SHARE..=1.0).contains(&x.hypot(y)) {
+    use std::f64::consts::{PI, TAU};
+    if !(CENTER_SHARE..=1.0).contains(&x.hypot(y)) {
         return Zone::Center;
     }
-    let turn = std::f64::consts::TAU;
-    let width = turn / segments as f64;
-    let angle = (y.atan2(x) + turn / 4.0 + width / 2.0).rem_euclid(turn);
-    Zone::Segment(((angle / width) as usize).min(segments - 1))
+    let angle = x.atan2(-y).rem_euclid(TAU);
+    if !(FIXED..TAU - FIXED).contains(&angle) {
+        return Zone::Cancel;
+    }
+    if (angle - PI).abs() < FIXED {
+        return Zone::Trash;
+    }
+    let right = segments.div_ceil(2);
+    let (first, count, start) =
+        if angle < PI { (0, right, FIXED) } else { (right, segments - right, PI + FIXED) };
+    if count == 0 {
+        return Zone::Center;
+    }
+    let step = ((angle - start) / (PI - 2.0 * FIXED) * count as f64) as usize;
+    Zone::Segment(first + step.min(count - 1))
 }
 
 /// Keep the whole wheel on the monitor under the pointer, at that monitor's scale.
@@ -184,6 +214,7 @@ pub fn setup(app: &AppHandle) -> std::io::Result<()> {
         session: Mutex::new(None),
         seq: AtomicU64::new(1),
         page_ready: AtomicBool::new(false),
+        used: AtomicBool::new(false),
     });
     if let Ok(settings) = app.state::<AppState>().read_settings() {
         apply_settings(app, &settings);
@@ -230,9 +261,11 @@ fn open_surface(app: &AppHandle, at: (i32, i32)) {
         return;
     }
     let (center, diameter) = place(at, &overlay_os::connected_monitors());
+    let dark = app.state::<AppState>().read_settings().unwrap_or_default().is_dark();
     let handle = app.clone();
     drop_surface();
-    match DropSurface::show(center, diameter, move |ev| on_drop_event(&handle, ev, center, diameter)) {
+    let on_event = move |ev| on_drop_event(&handle, ev, center, diameter);
+    match DropSurface::show(center, diameter, dark, on_event) {
         Ok(surface) => SURFACE.with(|slot| *slot.borrow_mut() = Some(surface)),
         Err(err) => tracing::warn!(error = %err, "quick wheel could not open"),
     }
@@ -256,7 +289,7 @@ fn on_drop_event(app: &AppHandle, event: DropEvent, center: (i32, i32), diameter
             if let Some(s) = session.as_mut() {
                 let hover = match zone_at(x, y, s.view.segments.len()) {
                     Zone::Center => None,
-                    Zone::Segment(index) => Some(index),
+                    zone => Some(zone),
                 };
                 if s.view.hover != hover {
                     s.view.hover = hover;
@@ -276,7 +309,7 @@ fn on_drop_event(app: &AppHandle, event: DropEvent, center: (i32, i32), diameter
                 .get_webview_window(LABEL)
                 .is_some_and(|w| w.is_visible().unwrap_or(false))
                 && SURFACE.with(|slot| slot.borrow().as_ref().is_some_and(|s| !s.is_loading()));
-            let chosen = {
+            let zone = {
                 let mut session = quick.lock();
                 let Some(s) = session.as_mut() else {
                     return;
@@ -284,14 +317,23 @@ fn on_drop_event(app: &AppHandle, event: DropEvent, center: (i32, i32), diameter
                 s.dragging = false;
                 s.view.hover = None;
                 emit(app, &s.view);
-                match zone_at(x, y, s.view.segments.len()) {
-                    Zone::Segment(index) if visible => s.view.segments.get(index).cloned(),
-                    _ => None,
-                }
+                zone_at(x, y, s.view.segments.len())
             };
-            // Dropped on the preview: stay open and let the user click.
-            if let Some(segment) = chosen {
-                start(app, &segment);
+            match zone {
+                Zone::Cancel => close(app),
+                Zone::Trash if visible => ask_to_trash(app),
+                Zone::Segment(index) if visible => {
+                    let segment = app
+                        .state::<QuickState>()
+                        .lock()
+                        .as_ref()
+                        .and_then(|s| s.view.segments.get(index).cloned());
+                    if let Some(segment) = segment {
+                        start(app, &segment);
+                    }
+                }
+                // Dropped on the preview: stay open and let the user click.
+                _ => {}
             }
         }
     }
@@ -358,9 +400,12 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
         hover: None,
         phase: Phase::Choose,
         preview: Preview::None,
+        chosen: None,
+        dark: settings.is_dark(),
         language: settings.language,
     };
     emit(app, &view);
+    quick.used.store(true, Ordering::SeqCst);
     *session = Some(Session {
         view,
         paths,
@@ -517,12 +562,14 @@ fn unload_when_idle(app: &AppHandle) {
     std::thread::spawn(move || {
         let quick = app.state::<QuickState>();
         let last = quick.seq.load(Ordering::SeqCst);
-        std::thread::sleep(IDLE_BEFORE_UNLOAD);
+        let used = quick.used.load(Ordering::SeqCst);
+        std::thread::sleep(if used { IDLE_AFTER_USE } else { IDLE_BEFORE_UNLOAD });
         if quick.seq.load(Ordering::SeqCst) == last
             && quick.lock().is_none()
             && let Some(win) = app.get_webview_window(LABEL)
         {
             quick.page_ready.store(false, Ordering::SeqCst);
+            quick.used.store(false, Ordering::SeqCst);
             let _ = win.destroy();
             // Started by the right-click menu alone: nothing is left to wait for.
             let stay =
@@ -560,6 +607,7 @@ fn start(app: &AppHandle, segment: &Segment) {
             return;
         };
         s.view.phase = Phase::Busy { percent: 0 };
+        s.view.chosen = Some(target);
         s.view.hover = None;
         emit(app, &s.view);
         (s.view.id, s.paths.clone(), Arc::clone(&s.cancel))
@@ -616,7 +664,7 @@ fn run(
         pdf: &state.pdf_actor,
         office_pdf: &|path| state.packs.office_pdf(path, &cfg, app).map_err(failed),
         office_text: &|path| state.packs.extract_office_text(path, Some(app)).map_err(failed),
-        html_pdf: &|html, sideways| print::html_to_pdf(app, html, sideways),
+        html_pdf: &|html, paper| print::html_to_pdf(app, html, paper),
     };
     let mut chosen_dir: Option<PathBuf> = None;
     let mut shown = 0;
@@ -762,6 +810,52 @@ pub async fn quick_close(app: AppHandle) {
     }
 }
 
+fn ask_to_trash(app: &AppHandle) {
+    let quick = app.state::<QuickState>();
+    let mut session = quick.lock();
+    if let Some(s) = session.as_mut().filter(|s| s.view.phase == Phase::Choose) {
+        s.view.phase = Phase::Confirm;
+        emit(app, &s.view);
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrashStep {
+    Ask,
+    Keep,
+    Move,
+}
+
+/// Put the dragged files in the Recycle Bin, but only after `Ask` was answered with `Move`.
+#[tauri::command]
+pub fn quick_trash(app: AppHandle, step: TrashStep) {
+    if matches!(step, TrashStep::Ask) {
+        ask_to_trash(&app);
+        return;
+    }
+    let paths = {
+        let quick = app.state::<QuickState>();
+        let mut session = quick.lock();
+        let Some(s) = session.as_mut().filter(|s| s.view.phase == Phase::Confirm) else {
+            return;
+        };
+        if matches!(step, TrashStep::Keep) {
+            s.view.phase = Phase::Choose;
+            emit(&app, &s.view);
+            return;
+        }
+        s.paths.clone()
+    };
+    // Windows may have a question of its own, which must not end up behind the wheel.
+    close(&app);
+    std::thread::spawn(move || {
+        if let Err(err) = overlay_os::drag_windows::move_to_recycle_bin(&paths) {
+            tracing::warn!(error = %err, "files could not be moved to the Recycle Bin");
+        }
+    });
+}
+
 /// Run the Office pack for a preview, only when asked.
 #[tauri::command]
 pub fn quick_office_preview(app: AppHandle) {
@@ -814,12 +908,23 @@ mod tests {
     fn pointer_position_picks_the_segment_under_it() {
         assert_eq!(zone_at(0.0, 0.0, 3), Zone::Center);
         assert_eq!(zone_at(0.0, -0.5, 3), Zone::Center);
-        assert_eq!(zone_at(0.0, -0.8, 3), Zone::Segment(0));
-        assert_eq!(zone_at(0.7, 0.4, 3), Zone::Segment(1));
-        assert_eq!(zone_at(-0.7, 0.4, 3), Zone::Segment(2));
-        assert_eq!(zone_at(-0.01, 0.9, 1), Zone::Segment(0));
-        assert_eq!(zone_at(0.8, 0.0, 4), Zone::Segment(1));
-        assert_eq!(zone_at(0.0, -0.9, 0), Zone::Center);
+        // Always in the same place, however many formats there are.
+        for n in 0..9 {
+            assert_eq!(zone_at(0.0, -0.8, n), Zone::Cancel);
+            assert_eq!(zone_at(-0.2, -0.8, n), Zone::Cancel);
+            assert_eq!(zone_at(0.0, 0.8, n), Zone::Trash);
+            assert_eq!(zone_at(0.2, 0.8, n), Zone::Trash);
+        }
+        // Three formats: two on the right from the top, one on the left.
+        assert_eq!(zone_at(0.6, -0.5, 3), Zone::Segment(0));
+        assert_eq!(zone_at(0.6, 0.5, 3), Zone::Segment(1));
+        assert_eq!(zone_at(-0.8, 0.0, 3), Zone::Segment(2));
+        // Four: the left side runs upwards.
+        assert_eq!(zone_at(-0.6, 0.5, 4), Zone::Segment(2));
+        assert_eq!(zone_at(-0.6, -0.5, 4), Zone::Segment(3));
+        assert_eq!(zone_at(0.8, 0.0, 1), Zone::Segment(0));
+        assert_eq!(zone_at(-0.8, 0.0, 1), Zone::Center);
+        assert_eq!(zone_at(0.8, 0.0, 0), Zone::Center);
         // The corners around the wheel choose nothing.
         assert_eq!(zone_at(0.0, -1.2, 3), Zone::Center);
     }
@@ -847,6 +952,15 @@ mod tests {
             assert!(page.contains(&format!("\n    {}: '", name.trim_matches('"'))), "{name}");
         }
         Ok(())
+    }
+
+    /// The plain disc stands in for the wheel until its page is ready.
+    #[test]
+    fn the_loading_disc_has_the_colours_of_the_wheel() {
+        let page = include_str!("../../src-ui/src/quick/Wheel.svelte");
+        for color in overlay_os::drag_windows::SURFACE_COLORS {
+            assert!(page.contains(&format!("--surface: #{color:06x};")), "{color:06x}");
+        }
     }
 
     #[test]

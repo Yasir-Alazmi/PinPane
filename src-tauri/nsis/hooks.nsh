@@ -57,8 +57,6 @@
   !insertmacro PINPANE_REMOVE_MENU "aac"
   !insertmacro PINPANE_REMOVE_MENU "flac"
   !insertmacro PINPANE_REMOVE_MENU "wma"
-  !insertmacro PINPANE_REMOVE_MENU "ogg"
-  !insertmacro PINPANE_REMOVE_MENU "opus"
   !insertmacro PINPANE_REMOVE_MENU "amr"
   !insertmacro PINPANE_REMOVE_MENU "mp4"
   !insertmacro PINPANE_REMOVE_MENU "m4v"

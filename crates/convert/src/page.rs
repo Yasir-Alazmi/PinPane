@@ -36,6 +36,9 @@ p:has(>img:only-child){unicode-bidi:normal}\
 .missing{color:#6b7079;font-style:italic}\
 @media print{body{margin:0;padding:0;max-width:none;print-color-adjust:exact}}";
 
+/// In points.
+pub const A4: crate::Paper = (595.3, 841.9);
+
 const DOCUMENT_PRINT: &str = "@page{margin:18mm 17mm;@bottom-center{content:counter(page);font:9pt 'Segoe UI',sans-serif;color:#7a7f88}}\
 @media print{body{font-size:11pt;line-height:1.6}}";
 /// Tables need the width more than they need large letters.
@@ -135,9 +138,17 @@ pub fn from_markdown(title: &str, text: &str, folder: &Path) -> String {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut pictures = Pictures { folder, left: MAX_PICTURE_BYTES };
     let mut events = Vec::new();
+    let mut shape = String::new();
+    let mut in_card = false;
     let mut raw_block = String::new();
     let mut shown = Vec::new();
     for event in Parser::new_ext(text, options) {
+        match &event {
+            Event::Start(Tag::MetadataBlock(_)) => in_card = true,
+            Event::End(TagEnd::MetadataBlock(_)) => in_card = false,
+            Event::Text(line) if in_card => shape.push_str(&shape_of(line)),
+            _ => {}
+        }
         events.push(match event {
             // One tag may span several lines, and each line is an event of its own.
             Event::Html(raw) => {
@@ -177,7 +188,96 @@ pub fn from_markdown(title: &str, text: &str, folder: &Path) -> String {
     }
     // The author's own direction comes second in the tag, where a browser ignores it.
     let body = body.replace(" dir=\"auto\" dir=", " dir=");
-    document(title, DOCUMENT_PRINT, &body)
+    document(title, &format!("{DOCUMENT_PRINT}{shape}"), &body)
+}
+
+/// The paper that the note asks for, or A4.
+pub fn paper(markdown: &str) -> crate::Paper {
+    let size = || {
+        let note = markdown.strip_prefix("---")?.lines().find_map(|l| l.strip_prefix(NOTE))?;
+        let (width, height) = note.split(';').next()?.trim().strip_prefix("page ")?.split_once('x')?;
+        let side = |text: &str| text.parse().ok().filter(|n| (72.0..=5000.0).contains(n));
+        Some((side(width)?, side(height)?))
+    };
+    size().unwrap_or(A4)
+}
+
+const NOTE: &str = "pinpane-layout:";
+
+/// The style for the note that [`crate::pdf_markdown`] leaves. Everything in it is a number or is
+/// spelled anew here: the file may come from a stranger.
+fn shape_of(card: &str) -> String {
+    let mut style = String::new();
+    let Some(note) = card.lines().find_map(|line| line.strip_prefix(NOTE)) else {
+        return style;
+    };
+    let number = |word: Option<&str>, least: f32, most: f32| {
+        word?.parse::<f32>().ok().filter(|n| (least..=most).contains(n))
+    };
+    for part in note.split(';') {
+        let mut words = part.split_whitespace();
+        let Some(name) = words.next() else { continue };
+        let mut words = words.peekable();
+        let _ = match name {
+            "page" => {
+                let (width, height) = words.next().and_then(|w| w.split_once('x')).unzip();
+                match (number(width, 72.0, 5000.0), number(height, 72.0, 5000.0)) {
+                    (Some(w), Some(h)) => write!(style, "@page{{size:{w}pt {h}pt}}"),
+                    _ => Ok(()),
+                }
+            }
+            "margins" => {
+                let sides: Vec<f32> = words.filter_map(|w| number(Some(w), 0.0, 400.0)).collect();
+                match sides[..] {
+                    // Words that touch the paper's edge would be cut by a printer.
+                    [top, right, bottom, left] => write!(
+                        style,
+                        "@page{{margin:{}pt {}pt {}pt {}pt}}",
+                        top.max(20.0), right.max(20.0), bottom.max(28.0), left.max(20.0)
+                    ),
+                    _ => Ok(()),
+                }
+            }
+            "columns" => {
+                let _ = write!(
+                    style,
+                    "@media print{{body{{columns:2;column-gap:1.6em}}h1{{column-span:all}}}}"
+                );
+                match words.nth(2).and_then(|w| w.parse::<u16>().ok()) {
+                    Some(count) => write!(
+                        style,
+                        "@media print{{body>:nth-child(-n+{count}){{column-span:all}}}}"
+                    ),
+                    None => Ok(()),
+                }
+            }
+            "text" => {
+                let size = number(words.next(), 4.0, 40.0).unwrap_or(11.0);
+                let step = number(words.next(), 0.8, 3.5).unwrap_or(1.5);
+                let font: String = words.collect::<Vec<_>>().join(" ");
+                let font: String =
+                    font.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').collect();
+                write!(
+                    style,
+                    "@media print{{body{{font:{size}pt/{step} '{font}','Segoe UI',Tahoma,sans-serif}}\
+                     p,ul,ol,table{{margin:.55em 0}}table{{font-size:.92em}}}}h1,h2{{border:0;padding:0}}"
+                )
+            }
+            "h1" | "h2" | "h3" | "h4" | "h5" => {
+                let size = number(words.next(), 4.0, 200.0).unwrap_or(14.0);
+                let _ = write!(style, "@media print{{{name}{{font-size:{size}pt;margin:.8em 0 .4em}}}}");
+                if words.next_if_eq(&"center").is_some() {
+                    let _ = write!(style, "{name}{{text-align:center}}");
+                }
+                match words.next().filter(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    Some(color) => write!(style, "{name}{{color:#{color}}}"),
+                    None => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        };
+    }
+    style
 }
 
 const MAX_PICTURE_BYTES: u64 = 32 << 20;

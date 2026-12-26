@@ -222,11 +222,15 @@ export interface UiStrings {
   currentVersionLabel: string;
   quickWheelTitle: string;
   quickOfficePack: string;
+  quickLeave: string;
+  quickTrash: string;
+  quickTrashAsk: string;
+  quickTrashYes: string;
+  quickTrashNo: string;
   quickLocked: string;
   quickCloudOnly: string;
   quickPreview: string;
   quickPreviewing: string;
-  quickConverting: string;
   quickDone: string;
   quickOpen: string;
   quickReveal: string;
@@ -258,6 +262,7 @@ export interface UiStrings {
   wheelOfferEnable: string;
   wheelOfferDismiss: string;
   quickConvertTo: (format: string) => string;
+  quickConverting: (format: string) => string;
   quickNeedsPack: (format: string) => string;
   quickMoreFiles: (count: number) => string;
   quickFilesDone: (count: string) => string;
@@ -673,11 +678,15 @@ const AR: UiStrings = {
   currentVersionLabel: 'الإصدار المثبّت',
   quickWheelTitle: 'عجلة المعاينة والتحويل',
   quickOfficePack: 'حزمة Office',
+  quickLeave: 'إلغاء بلا تغيير',
+  quickTrash: 'إلى سلة المحذوفات',
+  quickTrashAsk: 'النقل إلى سلة المحذوفات؟',
+  quickTrashYes: 'نقل',
+  quickTrashNo: 'رجوع',
   quickLocked: 'محمي بكلمة مرور',
   quickCloudOnly: 'الملف في السحابة فقط',
   quickPreview: 'معاينة',
   quickPreviewing: 'جارٍ التجهيز…',
-  quickConverting: 'جارٍ التحويل…',
   quickDone: 'تم',
   quickOpen: 'فتح',
   quickReveal: 'إظهار في المجلد',
@@ -709,6 +718,7 @@ const AR: UiStrings = {
   wheelOfferEnable: 'تفعيل',
   wheelOfferDismiss: 'ليس الآن',
   quickConvertTo: (format) => `تحويل إلى ${format}`,
+  quickConverting: (format) => `جارٍ التحويل إلى ${format}`,
   quickNeedsPack: (format) => `${format}: يحتاج إلى حزمة Office`,
   quickMoreFiles: (count) => `و${count} غيره`,
   quickFilesDone: (count) => `عدد الملفات: ${count}`,
@@ -1231,11 +1241,15 @@ const EN: UiStrings = {
   currentVersionLabel: 'Installed',
   quickWheelTitle: 'Preview and conversion wheel',
   quickOfficePack: 'Office pack',
+  quickLeave: 'Cancel, change nothing',
+  quickTrash: 'To the Recycle Bin',
+  quickTrashAsk: 'Move to the Recycle Bin?',
+  quickTrashYes: 'Move',
+  quickTrashNo: 'Back',
   quickLocked: 'Password protected',
   quickCloudOnly: 'Stored online only',
   quickPreview: 'Preview',
   quickPreviewing: 'Preparing…',
-  quickConverting: 'Converting…',
   quickDone: 'Done',
   quickOpen: 'Open',
   quickReveal: 'Show in folder',
@@ -1267,6 +1281,7 @@ const EN: UiStrings = {
   wheelOfferEnable: 'Turn on',
   wheelOfferDismiss: 'Not now',
   quickConvertTo: (format) => `Convert to ${format}`,
+  quickConverting: (format) => `Converting to ${format}`,
   quickNeedsPack: (format) => `${format}: needs the Office pack`,
   quickMoreFiles: (count) => `and ${count} more`,
   quickFilesDone: (count) => `${count} files`,

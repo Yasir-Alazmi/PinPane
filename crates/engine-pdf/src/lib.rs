@@ -464,6 +464,11 @@ enum ActorJob {
         page_index: usize,
         reply: mpsc::Sender<DocResult<String>>,
     },
+    ExtractPageLines {
+        doc_id: String,
+        page_index: usize,
+        reply: mpsc::Sender<DocResult<PdfPageLines>>,
+    },
     SearchAllPages {
         doc_id: String,
         query: String,
@@ -662,6 +667,19 @@ impl PdfActorHandle {
 
         reply_rx.recv().map_err(|_| DocError::EngineFailure {
             detail: "PDFium actor dropped text reply".to_owned(),
+        })?
+    }
+
+    /// The words of [`Self::extract_page_text`] with their places and looks. Draws nothing.
+    pub fn extract_page_lines(&self, doc_id: String, page_index: usize) -> DocResult<PdfPageLines> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::ExtractPageLines { doc_id, page_index, reply: reply_tx })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped lines reply".to_owned(),
         })?
     }
 
@@ -884,6 +902,14 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            ActorJob::ExtractPageLines { doc_id, page_index, reply } => {
+                let res = match docs.get(&doc_id).cloned() {
+                    None => Err(DocError::NotFound { id: doc_id }),
+                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt)
+                        .and_then(|pdfium| extract_pdf_page_lines(pdfium, &cached_doc, page_index)),
+                };
+                let _ = reply.send(res);
+            }
             ActorJob::SearchAllPages {
                 doc_id,
                 query,
@@ -1071,16 +1097,328 @@ fn extract_pdf_page_text(
     let text = page.text().map_err(|err| DocError::EngineFailure {
         detail: format!("PDF text extraction failed: {err}"),
     })?;
-    let all = text.all();
-    if !all.chars().any(is_arabic_letter) {
-        return Ok(all.replace(is_noise, ""));
+    let lines = glyph_lines(&text.chars());
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| line.iter().map(|g| g.c).filter(|c| *c != WORD_CUT).collect())
+        .collect();
+    Ok(lines.join("\r\n"))
+}
+
+/// One letter in the page's own space.
+#[derive(Debug, Clone, Copy)]
+struct Glyph {
+    c: char,
+    at: Option<(f32, f32)>,
+    left: f32,
+    right: f32,
+    size: f32,
+    /// Its place in PDFium's list.
+    index: usize,
+}
+
+impl Glyph {
+    const fn baseline(&self) -> f32 {
+        match self.at {
+            Some((_, y)) => y,
+            None => 0.0,
+        }
     }
+}
+
+fn glyph_lines(chars: &PdfPageTextChars<'_>) -> Vec<Vec<Glyph>> {
+    let glyphs = chars
+        .iter()
+        .map(|ch| {
+            let area = ch.loose_bounds().ok();
+            Glyph {
+                c: ch.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER),
+                at: ch.origin().ok().map(|(x, y)| (x.value, y.value)),
+                left: area.map_or(0.0, |a| a.left().value),
+                right: area.map_or(0.0, |a| a.right().value),
+                size: ch.scaled_font_size().value.max(1.0),
+                index: ch.index(),
+            }
+        })
+        .collect();
+    reading_lines(glyphs)
+}
+
+/// The page's lines in reading order, with what PDFium gets wrong in Arabic put right.
+fn reading_lines(mut glyphs: Vec<Glyph>) -> Vec<Vec<Glyph>> {
+    turn_shapes(&mut glyphs);
+    let has_arabic = glyphs.iter().any(|g| is_arabic_letter(g.c));
+    let mut lines: Vec<Vec<Glyph>> = Vec::new();
+    for line in glyphs.split(|g| g.c == '\n') {
+        // A cut word keeps its mark; every other sign without a shape goes.
+        let line = line.iter().filter(|g| g.c == WORD_CUT || !(g.c == '\r' || is_noise(g.c)));
+        let line: Vec<Glyph> = line.copied().collect();
+        let is_joined = has_arabic && lines.last_mut().is_some_and(|last| joins(last, &line));
+        if !is_joined {
+            lines.push(line);
+        }
+    }
+    for line in &mut lines {
+        settle_marks(line);
+        // Also on a page of English alone, when the file as a whole reads from the right.
+        straighten_latin(line);
+        if has_arabic {
+            let mended = mend_brackets(&line.iter().map(|g| g.c).collect::<String>());
+            for (glyph, c) in line.iter_mut().zip(mended.chars()) {
+                glyph.c = c;
+            }
+        }
+    }
+    lines
+}
+
+fn extent(line: &[Glyph]) -> Option<(f32, f32)> {
+    let mut seen = line.iter().filter(|g| !g.c.is_whitespace() && g.c != WORD_CUT);
+    let first = seen.next()?;
+    Some(seen.fold((first.left, first.right), |(l, r), g| (l.min(g.left), r.max(g.right))))
+}
+
+/// PDFium breaks a line where the font changes and may hand over its left half first. Adds `next`
+/// to `line` on the side it belongs to when it is such a half.
+fn joins(line: &mut Vec<Glyph>, next: &[Glyph]) -> bool {
+    let (Some((left, right)), Some((from, to))) = (extent(line), extent(next)) else { return false };
+    let (Some(a), Some(b)) = (line.iter().find(|g| is_arabic_letter(g.c)).or(line.first()), next.first())
+    else {
+        return false;
+    };
+    let size = a.size.max(b.size);
+    let gap = (from - right).max(left - to);
+    if (a.baseline() - b.baseline()).abs() > size * 0.1 || !(-size * 0.3..size).contains(&gap) {
+        return false;
+    }
+    let arabic = line.iter().chain(next).filter(|g| is_arabic_letter(g.c)).count();
+    let latin = line.iter().chain(next).filter(|g| g.c.is_ascii_alphabetic()).count();
+    let is_after = (from >= left) == (arabic < latin);
+    let space = Glyph { c: ' ', ..*b };
+    let between = (gap > size * SPACE).then_some(space);
+    if is_after {
+        line.extend(between.into_iter().chain(next.iter().copied()));
+    } else {
+        line.splice(0..0, next.iter().copied().chain(between));
+    }
+    true
+}
+
+/// Less than this between two letters, in letter heights, is no space.
+const SPACE: f32 = 0.12;
+
+const fn is_arabic_mark(c: char) -> bool {
+    matches!(c, '\u{064B}'..='\u{0655}' | '\u{0670}')
+}
+
+/// Files that draw vowel signs on their own leave them loose between words. Each one goes back
+/// to the letter it stands on, and the space it tore open closes.
+fn settle_marks(line: &mut Vec<Glyph>) {
+    let mut loose = Vec::new();
+    let mut at = 0;
+    while at < line.len() {
+        if !is_arabic_mark(line[at].c) || (at > 0 && !line[at - 1].c.is_whitespace()) {
+            at += 1;
+            continue;
+        }
+        loose.push(line.remove(at));
+        while line.get(at).is_some_and(|g| g.c.is_whitespace()) {
+            line.remove(at);
+        }
+        if at > 1
+            && let (before, Some(after)) = (line[at - 2], line.get(at))
+            && !is_arabic_mark(after.c)
+            && before.left - after.right < before.size * SPACE
+            && before.left > after.left
+        {
+            line.remove(at - 1);
+            at -= 1;
+        }
+    }
+    for mark in loose {
+        let middle = f32::midpoint(mark.left, mark.right);
+        let from = |g: &Glyph| (f32::midpoint(g.left, g.right) - middle).abs();
+        let letter = (0..line.len())
+            .filter(|&i| is_arabic_letter(line[i].c))
+            .min_by(|&a, &b| from(&line[a]).total_cmp(&from(&line[b])));
+        let place = letter.map_or(0, |i| {
+            i + 1 + line[i + 1..].iter().take_while(|g| is_arabic_mark(g.c)).count()
+        });
+        line.insert(place, mark);
+    }
+}
+
+/// In Arabic files PDFium also turns whole English lines around, word by word.
+fn straighten_latin(line: &mut Vec<Glyph>) {
+    if !line.iter().any(|g| is_arabic_letter(g.c)) {
+        // A cut word made one line of two, and turning it around put the lower one first.
+        let is_letter = |g: &&Glyph| g.c != WORD_CUT;
+        let mut parts: Vec<Vec<Glyph>> = Vec::new();
+        for glyph in line.iter().filter(is_letter) {
+            match parts.last_mut() {
+                Some(part) if glyph.c.is_whitespace() || is_level(&part[0], glyph) => part.push(*glyph),
+                _ => parts.push(vec![*glyph]),
+            }
+        }
+        let straight: Vec<_> = parts.iter().map(|part| straightened(part)).collect();
+        if straight.iter().all(Option::is_none) {
+            return;
+        }
+        let mut parts: Vec<_> =
+            parts.into_iter().zip(straight).map(|(part, turned)| turned.unwrap_or(part)).collect();
+        parts.sort_by(|a, b| b[0].baseline().total_cmp(&a[0].baseline()));
+        *line = parts.join(&Glyph { c: WORD_CUT, ..line[0] });
+        return;
+    }
+    let mut out: Vec<Glyph> = Vec::with_capacity(line.len());
+    for run in line.chunk_by(|a, b| is_arabic_letter(a.c) == is_arabic_letter(b.c)) {
+        // The signs around the English words belong to the Arabic.
+        let is_inner = |g: &Glyph| g.c.is_ascii_alphanumeric();
+        let start = run.iter().position(is_inner).unwrap_or(0);
+        let end = run.iter().rposition(is_inner).map_or(0, |i| i + 1).max(start);
+        match straightened(&run[start..end]) {
+            Some(turned) => out.extend(run[..start].iter().chain(&turned).chain(&run[end..])),
+            None => out.extend(run),
+        }
+    }
+    *line = out;
+}
+
+fn is_level(a: &Glyph, b: &Glyph) -> bool {
+    (a.baseline() - b.baseline()).abs() < a.size.max(b.size) * 0.6
+}
+
+/// The English words from left to right, if they came in the other order.
+fn straightened(words: &[Glyph]) -> Option<Vec<Glyph>> {
+    let starts: Vec<&Glyph> =
+        words.split(|g| !g.c.is_alphanumeric()).filter_map(<[Glyph]>::first).collect();
+    let back = starts.windows(2).filter(|w| w[1].left < w[0].left).count();
+    // Letters that run backwards too are a line standing on its head.
+    let is_upright = words
+        .windows(2)
+        .filter(|w| w.iter().all(|g| g.c.is_ascii_alphabetic()))
+        .map(|w| if w[1].left > w[0].left { 1 } else { -1 })
+        .sum::<i32>()
+        > 0;
+    let mut sorted: Vec<Glyph> = words.iter().filter(|g| !g.c.is_whitespace()).copied().collect();
+    let is_one_line = sorted.first().is_some_and(|first| sorted.iter().all(|g| is_level(first, g)));
+    if back * 2 <= starts.len().saturating_sub(1) || !is_upright || !is_one_line {
+        return None;
+    }
+    sorted.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut out: Vec<Glyph> = Vec::with_capacity(words.len());
+    for glyph in sorted {
+        if out.last().is_some_and(|last| glyph.left - last.right > glyph.size * SPACE) {
+            out.push(Glyph { c: ' ', ..glyph });
+        }
+        out.push(glyph);
+    }
+    Some(out)
+}
+
+/// PDFium turns each right-to-left run around letter by letter, so the letters of one joined shape,
+/// such as lam-alef, come out backwards. They are the ones drawn at the very same point. Files that
+/// already store lam-alef backwards come out right, and alef never joins a lam after it.
+/// One word as the page shows it. Points, from the top left corner of the page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfWord {
+    pub text: String,
+    pub left: f32,
+    pub right: f32,
+    pub baseline: f32,
+    pub size: f32,
+    pub bold: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfLine {
+    pub words: Vec<PdfWord>,
+    /// The last word goes on in the next line.
+    pub is_cut: bool,
+    pub font: String,
+    /// `#rrggbb` of most of its words.
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfPageLines {
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub lines: Vec<PdfLine>,
+}
+
+const WORD_CUT: char = '\u{2}';
+
+fn extract_pdf_page_lines(
+    pdfium: &Pdfium,
+    cached: &CachedPdfDoc,
+    page_index: usize,
+) -> DocResult<PdfPageLines> {
+    let failed = |err: PdfiumError| DocError::EngineFailure {
+        detail: format!("PDF lines of page {page_index}: {err}"),
+    };
+    let doc = load_pdf_readonly(pdfium, cached).map_err(failed)?;
+    let index = i32::try_from(page_index).map_err(|_| DocError::EngineFailure {
+        detail: format!("page index out of range: {page_index}"),
+    })?;
+    let page = doc.pages().get(index).map_err(failed)?;
+    let (width_pt, height_pt) = (page.width().value.max(1.0), page.height().value.max(1.0));
+    let (crop_box, turn) = (page_crop_box(&page), page_inherent_rot_deg(&page));
+    let place = |x: f32, y: f32| {
+        let (x, y) = pdf_point_to_display_norm(f64::from(x), f64::from(y), crop_box, turn);
+        (x as f32 * width_pt, y as f32 * height_pt)
+    };
+    let text = page.text().map_err(failed)?;
     let chars = text.chars();
-    let glyphs = chars.iter().map(|ch| {
-        let at = ch.origin().ok().map(|(x, y)| (x.value, y.value));
-        (ch.unicode_char().unwrap_or(char::REPLACEMENT_CHARACTER), at)
-    });
-    Ok(mend_arabic(glyphs.collect()))
+    let mut lines = Vec::new();
+    let rows = glyph_lines(&chars);
+    // PDFium goes on in the same line after a cut word, though the page does not.
+    for row in rows.iter().flat_map(|row| row.split_inclusive(|g| g.c == WORD_CUT)) {
+        let is_cut = row.last().is_some_and(|g| g.c == WORD_CUT);
+        let mut line = PdfLine { is_cut, ..PdfLine::default() };
+        let mut colors: HashMap<_, usize> = HashMap::new();
+        let mut inside_word = false;
+        for glyph in row.iter().filter(|g| g.c != WORD_CUT) {
+            if glyph.c.is_whitespace() {
+                inside_word = false;
+                continue;
+            }
+            if !inside_word {
+                // One look for a whole word: asking about every letter costs more than reading it.
+                let Ok(ch) = chars.get(glyph.index) else { continue };
+                let font = ch.font_name();
+                let name = font.to_ascii_lowercase();
+                line.words.push(PdfWord {
+                    left: f32::MAX,
+                    right: f32::MIN,
+                    baseline: glyph.at.map_or(0.0, |(x, y)| place(x, y).1),
+                    size: glyph.size,
+                    bold: ["bold", "black", "heavy", "cmbx"].iter().any(|w| name.contains(w)),
+                    ..PdfWord::default()
+                });
+                if line.words.len() == 1 {
+                    line.font = strip_subset_prefix(&font).to_owned();
+                }
+                if let Ok(color) = ch.fill_color() {
+                    *colors.entry((color.red(), color.green(), color.blue())).or_default() += 1;
+                }
+                inside_word = true;
+            }
+            let Some(word) = line.words.last_mut() else { continue };
+            word.text.push(glyph.c);
+            let (a, b) = (place(glyph.left, glyph.baseline()).0, place(glyph.right, glyph.baseline()).0);
+            word.left = word.left.min(a.min(b));
+            word.right = word.right.max(a.max(b));
+        }
+        line.words.retain(|word| word.left <= word.right);
+        if let Some(((r, g, b), _)) = colors.into_iter().max_by_key(|&(color, count)| (count, color)) {
+            line.color = format_hex_rgb(r, g, b);
+        }
+        if !line.words.is_empty() {
+            lines.push(line);
+        }
+    }
+    Ok(PdfPageLines { width_pt, height_pt, lines })
 }
 
 /// PDFium writes U+0002 where a word is cut at the end of a line, and some fonts name their
@@ -1096,42 +1434,44 @@ const fn is_arabic_letter(c: char) -> bool {
 /// PDFium turns each right-to-left run around letter by letter, so the letters of one joined shape,
 /// such as lam-alef, come out backwards. They are the ones drawn at the very same point. Files that
 /// already store lam-alef backwards come out right, and alef never joins a lam after it.
-fn mend_arabic(mut glyphs: Vec<(char, Option<(f32, f32)>)>) -> String {
+fn turn_shapes(glyphs: &mut [Glyph]) {
     for shape in glyphs.chunk_by_mut(|a, b| {
-        a.1.is_some() && a.1 == b.1 && is_arabic_letter(a.0) && is_arabic_letter(b.0)
+        a.at.is_some() && a.at == b.at && is_arabic_letter(a.c) && is_arabic_letter(b.c)
     }) {
-        let is_right = matches!(shape, [('ل', _), ('ا' | 'أ' | 'إ' | 'آ', _)]);
+        let is_right =
+            matches!(shape, [Glyph { c: 'ل', .. }, Glyph { c: 'ا' | 'أ' | 'إ' | 'آ', .. }]);
         if !is_right {
             shape.reverse();
         }
     }
-    let text: String = glyphs.into_iter().map(|(c, _)| c).filter(|c| !is_noise(*c)).collect();
-    text.split_inclusive('\n').map(mend_brackets).collect()
 }
 
 /// Some files store a bracket by its look, not its meaning. Turn those of an Arabic line only when
 /// that makes every pair on it fit.
 fn mend_brackets(line: &str) -> String {
-    let fits = |line: &str| {
-        let mut depth = 0_i32;
-        let ordered = line.chars().all(|c| {
-            depth += i32::from(c == '(') - i32::from(c == ')');
-            depth >= 0
-        });
-        ordered && depth == 0
-    };
-    if fits(line) || !line.chars().any(is_arabic_letter) {
-        return line.to_owned();
+    let mut line = line.to_owned();
+    if !line.chars().any(is_arabic_letter) {
+        return line;
     }
-    let turned: String = line
-        .chars()
-        .map(|c| match c {
-            '(' => ')',
-            ')' => '(',
-            other => other,
-        })
-        .collect();
-    if fits(&turned) { turned } else { line.to_owned() }
+    for (open, close) in [('(', ')'), ('[', ']'), ('«', '»')] {
+        let fits = |line: &str| {
+            let mut depth = 0_i32;
+            let ordered = line.chars().all(|c| {
+                depth += i32::from(c == open) - i32::from(c == close);
+                depth >= 0
+            });
+            ordered && depth == 0
+        };
+        if fits(&line) {
+            continue;
+        }
+        let turn = |c| if c == open { close } else if c == close { open } else { c };
+        let turned: String = line.chars().map(turn).collect();
+        if fits(&turned) {
+            line = turned;
+        }
+    }
+    line
 }
 
 fn search_all_pdf_pages(
@@ -2850,8 +3190,15 @@ mod tests {
 
     #[test]
     fn joined_arabic_letters_and_brackets_come_out_in_reading_order() {
+        // Letters one step wide and ten high, each given by its left edge.
         let read = |glyphs: &[(char, i16)]| {
-            mend_arabic(glyphs.iter().map(|(c, x)| (*c, Some((f32::from(*x), 7.0)))).collect())
+            let glyph = |(index, &(c, x)): (usize, &(char, i16))| {
+                let left = f32::from(x);
+                Glyph { c, at: Some((left, 7.0)), left, right: left + 1.0, size: 10.0, index }
+            };
+            let lines = reading_lines(glyphs.iter().enumerate().map(glyph).collect());
+            let text = |line: &Vec<Glyph>| line.iter().map(|g| g.c).collect::<String>();
+            lines.iter().map(text).collect::<Vec<_>>().join("\n")
         };
         let word = [('ا', 9), ('إ', 8), ('ل', 8), ('د', 7), ('ا', 6), ('ر', 5), ('ة', 4)];
         assert_eq!(read(&word), "الإدارة");
@@ -2861,7 +3208,39 @@ mod tests {
         assert_eq!(read(&[('ل', 8), ('أ', 8), ('ن', 7)]), "لأن");
         // A mark drawn over its letter is not a joined shape.
         assert_eq!(read(&[('ت', 9), ('\u{64B}', 9)]), "ت\u{64B}");
+        // A loose mark returns to its letter and closes the hole it made; real spaces stay.
+        let loose = [('\u{651}', 7), (' ', 7), ('ح', 9), ('و', 7), (' ', 6), ('ل', 6), (' ', 5), ('ب', 2)];
+        assert_eq!(read(&loose), "حو\u{651} ل ب");
+        let torn = [('و', 7), (' ', 7), ('\u{651}', 7), (' ', 6), ('ل', 6)];
+        assert_eq!(read(&torn), "و\u{651}ل");
+        // The left half of a line came first.
+        let halves = [('ة', 3), ('\n', 0), ('ك', 9), ('ي', 4)];
+        assert_eq!(read(&halves), "كية");
+        // Two lines that a cut word made one, the lower one first.
+        let place = |c, x: i16, y| {
+            let left = f32::from(x);
+            Glyph { c, at: Some((left, y)), left, right: left + 1.0, size: 10.0, index: 0 }
+        };
+        let mut two = vec![
+            place('o', 40, 50.0), place('f', 41, 50.0), place(' ', 0, 50.0), place('e', 20, 50.0),
+            place('d', 21, 50.0), place(WORD_CUT, 0, 50.0), place('c', 40, 70.0), place('u', 41, 70.0),
+            place(' ', 0, 70.0), place('i', 20, 70.0), place('t', 21, 70.0),
+        ];
+        straighten_latin(&mut two);
+        assert_eq!(two.iter().map(|g| g.c).collect::<String>(), "it cu\u{2}ed of");
+        // Nothing but English, and a line that stands on its head.
+        assert_eq!(read(&[('o', 40), ('f', 41), (' ', 0), ('a', 30), ('b', 31)]), "ab of");
+        assert_eq!(read(&[('a', 41), ('b', 40), (' ', 0), ('o', 31), ('f', 30)]), "ab of");
+        // English on an Arabic page, handed over word by word from its end.
+        let english = [('ب', 90), ('\n', 0), ('o', 40), ('f', 41), (' ', 0), (',', 32), ('a', 30), ('b', 31)];
+        assert_eq!(read(&english), "ب\nab, of");
+        let kept = [('ب', 90), ('\n', 0), ('a', 30), ('b', 31), (' ', 32), ('o', 40), ('f', 41)];
+        assert_eq!(read(&kept), "ب\nab of");
         assert_eq!(mend_brackets("العدد )10( هنا"), "العدد (10) هنا");
+        assert_eq!(mend_brackets("في »كتاب« (1)"), "في «كتاب» (1)");
+        // Every part of a web address, not only its words.
+        let address = [('ب', 90), ('\n', 0), ('o', 40), ('.', 32), ('a', 30), ('b', 31)];
+        assert_eq!(read(&address), "ب\nab. o");
         for kept in ["العدد (10) هنا", "أ) أول", "f)x(", "بند )1( و(2)"] {
             assert_eq!(mend_brackets(kept), kept);
         }

@@ -105,6 +105,16 @@ impl PinPaneSettings {
         self.language == "en"
     }
 
+    /// Theme for what is drawn outside the main window: the quick wheel.
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        #[cfg(windows)]
+        if self.theme == "system" {
+            return overlay_os::drag_windows::system_prefers_dark();
+        }
+        self.theme != "light"
+    }
+
     /// Whether closing the window leaves PinPane waiting in the tray for the wheel.
     #[must_use]
     pub const fn stays_in_background(&self) -> bool {
@@ -381,6 +391,18 @@ mod tests {
         }
         .sanitized();
         assert_eq!(direct.edit_save_mode, "directSave");
+    }
+
+    #[test]
+    fn the_wheel_follows_the_chosen_theme() {
+        let with = |theme: &str| PinPaneSettings {
+            theme: theme.to_owned(),
+            ..PinPaneSettings::default()
+        };
+        assert!(with("dark").is_dark());
+        assert!(!with("light").is_dark());
+        #[cfg(windows)]
+        assert_eq!(with("system").is_dark(), overlay_os::drag_windows::system_prefers_dark());
     }
 
     #[test]

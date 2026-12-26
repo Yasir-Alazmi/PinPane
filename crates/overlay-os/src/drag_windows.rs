@@ -14,19 +14,23 @@ use std::time::Duration;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, CreateSolidBrush, HBRUSH, SetWindowRgn};
-use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, IDataObject};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, OleInitialize,
+    OleUninitialize,
     RegisterDragDrop, RevokeDragDrop,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW,
+    RegSetKeyValueW,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{
-    IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
+    FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation,
+    IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
+    SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GUITHREADINFO, GetAncestor,
@@ -43,8 +47,8 @@ const IDLE_POLL: Duration = Duration::from_millis(50);
 const DRAG_POLL: Duration = Duration::from_millis(25);
 /// Looks invisible but still catches the pointer; alpha 0 would not.
 const INVISIBLE: u8 = 1;
-/// The ring colour of the wheel, `#232326` in `Wheel.svelte`, as BGR.
-const LOADING_COLOR: COLORREF = COLORREF(0x0026_2323);
+/// The wheel's surface as RGB, light then dark: `--surface` in `Wheel.svelte`.
+pub const SURFACE_COLORS: [u32; 2] = [0x00FF_FFFF, 0x0023_2327];
 /// OLE's hidden window owns the mouse capture for as long as any drag-and-drop runs.
 const OLE_DRAG_CLASS: &str = "CLIPBRDWNDCLASS";
 /// The surface reaches this far beyond the wheel's radius and refuses drops there. Without it a
@@ -160,9 +164,11 @@ impl DropSurface {
     pub fn show(
         center: (i32, i32),
         diameter: i32,
+        dark: bool,
         handler: impl Fn(DropEvent) + 'static,
     ) -> Result<Self, OverlayError> {
-        const CLASS: PCWSTR = w!("PinPaneDropSurface");
+        // The background belongs to the window class, so each colour has its own.
+        let class = if dark { w!("PinPaneDropSurface") } else { w!("PinPaneDropSurfaceLight") };
         // SAFETY: plain window creation on the calling (UI) thread. `surface` owns the handle from
         // the moment it exists, so every early return destroys it.
         unsafe {
@@ -172,18 +178,23 @@ impl DropSurface {
             let instance: HINSTANCE =
                 GetModuleHandleW(None).map_err(|e| os_error("GetModuleHandleW", &e))?.into();
             // Registering again returns 0 and changes nothing, so the brush is made once at most.
-            static BRUSH: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-            let brush = *BRUSH.get_or_init(|| CreateSolidBrush(LOADING_COLOR).0 as isize);
+            static BRUSHES: [std::sync::OnceLock<isize>; 2] = [const { std::sync::OnceLock::new() }; 2];
+            let theme = usize::from(dark);
+            let brush = *BRUSHES[theme].get_or_init(|| {
+                // Windows wants blue first.
+                let bgr = SURFACE_COLORS[theme].swap_bytes() >> 8;
+                CreateSolidBrush(COLORREF(bgr)).0 as isize
+            });
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(surface_proc),
                 hInstance: instance,
                 hbrBackground: HBRUSH(brush as *mut c_void),
-                lpszClassName: CLASS,
+                lpszClassName: class,
                 ..Default::default()
             });
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                CLASS,
+                class,
                 w!(""),
                 WS_POPUP,
                 0,
@@ -210,7 +221,7 @@ impl DropSurface {
         }
     }
 
-    /// Become a plain dark disc, so the user sees at once that the wheel is on its way.
+    /// Become a plain disc, so the user sees at once that the wheel is on its way.
     pub fn set_loading(&self, loading: bool) -> Result<(), OverlayError> {
         self.loading.set(loading);
         // The disc is as large as the wheel, so it catches no near misses while it shows.
@@ -310,6 +321,51 @@ pub fn system_language_is_arabic() -> bool {
     const ARABIC: u16 = 0x01;
     // SAFETY: takes no arguments and only reads a user preference.
     unsafe { GetUserDefaultUILanguage() & PRIMARY_LANGUAGE == ARABIC }
+}
+
+/// Move files to the Recycle Bin, so that Ctrl+Z in Explorer brings them back. On a drive without
+/// one Windows itself asks before it deletes anything for good.
+pub fn move_to_recycle_bin(paths: &[PathBuf]) -> Result<(), OverlayError> {
+    let failed = |e: windows::core::Error| os_error("Moving to the Recycle Bin", &e);
+    // SAFETY: COM is started on this thread for the length of the call, and every interface is
+    // released before `OleUninitialize`.
+    unsafe {
+        OleInitialize(None).map_err(failed)?;
+        let done = (|| {
+            let work: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            work.SetOperationFlags(
+                FOF_ALLOWUNDO | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING,
+            )?;
+            for path in paths {
+                let path = wide(path);
+                let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)?;
+                work.DeleteItem(&item, None)?;
+            }
+            work.PerformOperations()
+        })();
+        OleUninitialize();
+        done.map_err(failed)
+    }
+}
+
+/// The mode Windows gives to apps, which is also what a page sees as `prefers-color-scheme`.
+#[must_use]
+pub fn system_prefers_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `light` and `size` are valid out pointers of the matching size for the call.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&raw mut size),
+        )
+    };
+    read.is_ok() && light == 0
 }
 
 #[must_use]
@@ -460,7 +516,7 @@ mod tests {
     /// In the background no other window exists yet, so nothing else has started OLE.
     #[test]
     fn drop_surface_opens_on_a_thread_without_any_window() {
-        let opened = thread::spawn(|| DropSurface::show((0, 0), 10, |_| {}).map(drop)).join();
+        let opened = thread::spawn(|| DropSurface::show((0, 0), 10, true, |_| {}).map(drop)).join();
         assert!(matches!(opened, Ok(Ok(()))), "{opened:?}");
     }
 }

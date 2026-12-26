@@ -50,7 +50,7 @@ impl Fixture {
             office_pdf: &|path| Ok(path.with_extension("pdf")),
             office_text: &|_| Ok("نص مستند".to_owned()),
             // Stands in for the browser: the "PDF" is the page itself, so tests can read it.
-            html_pdf: &|html, _| Ok(html.as_bytes().to_vec()),
+            html_pdf: &|html, (w, h)| Ok(format!("{html}<!--paper {w}x{h}-->").into_bytes()),
         };
         convert(src, target, &self.dir, &engines, &mut keep_going)
     }
@@ -111,7 +111,7 @@ fn text_pdf(path: &Path, pages: &[&str]) -> TestResult {
 fn offers_only_formats_that_make_sense() {
     use Target::*;
     let of = |name: &str| targets_for(Path::new(name));
-    assert_eq!(of("a.pdf"), [Png, Jpg, Webp, Tiff, Txt]);
+    assert_eq!(of("a.pdf"), [Png, Jpg, Webp, Tiff, Markdown, Txt]);
     assert_eq!(of("a.DOCX"), [Pdf, Png, Jpg, Txt]);
     assert_eq!(of("a.pptx"), [Pdf, Png, Jpg, Txt]);
     assert_eq!(of("a.doc"), [Txt]);
@@ -238,6 +238,34 @@ fn pdf_text_is_extracted_and_a_scan_says_so() -> TestResult {
     assert!(err.is_err_and(|e| e.contains(NO_TEXT)));
     assert!(!fx.dir.join("scan.txt").exists());
     Ok(())
+}
+
+#[test]
+fn pdf_becomes_markdown_that_prints_on_the_same_page() -> TestResult {
+    let fx = Fixture::new("pdf_md")?;
+    let src = fx.dir.join("t.pdf");
+    text_pdf(&src, &["Hello strange world", "Second page"])?;
+    let made = fx.convert(&src, Target::Markdown)?;
+    let text = fs::read_to_string(&made)?;
+    assert!(text.contains("pinpane-layout: page 595x842; margins 118 "), "{text}");
+    assert!(text.contains("\nHello strange world\n") && text.contains("text 24.0 "), "{text}");
+    let page = fs::read_to_string(fx.convert(&made, Target::Pdf)?)?;
+    assert!(page.contains("@page{size:595pt 842pt}") && page.contains("'Arial'"), "{page}");
+    assert!(page.contains("<!--paper 595x842-->") && !page.contains("pinpane-layout"), "{page}");
+
+    let scan = fx.dir.join("scan.pdf");
+    text_pdf(&scan, &[""])?;
+    let err = fx.convert(&scan, Target::Markdown).map_err(|e| e.to_string());
+    assert!(err.is_err_and(|e| e.contains(NO_TEXT)));
+    Ok(())
+}
+
+#[test]
+fn a_strangers_layout_note_cannot_add_style() {
+    let note = "---\npinpane-layout: page 9x9; margins a b; text 11 1.4 x'}*{color:red; h1 20 center </style>\n---\nhi";
+    let page = page::from_markdown("t", note, Path::new("."));
+    assert!(!page.contains("*{color:red") && !page.contains("size:9pt"), "{page}");
+    assert_eq!(page.matches("</style>").count(), 1);
 }
 
 #[test]

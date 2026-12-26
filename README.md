@@ -58,6 +58,13 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
 - **Side-by-Side Workspace:** Open any two documents together in the same PinPane window (e.g., PDF + PDF, PDF + Markdown, CSV + JSON, or Image + PDF) from the Titlebar toggle, `Ctrl+\`, or tab right-click (**Open in Split View**).
 - **Smooth RTL-Aware Resizing:** Drag the splitter (`25%–75%`), double-click to reset `50/50`, swap panes in one click, or drag & drop files straight into the active pane — with `0 B` extra overhead in single-document mode.
 
+### Quick Wheel (Windows, coming in the next release)
+Hold `Alt` (or any key or side mouse button you choose) while dragging files in Explorer:
+- **Preview** the file in the middle of the wheel, and drop it on a format to convert it, offline and next to the original. Nothing is ever replaced.
+- **PDF** to Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint need the Office pack.
+- **Drop on X** to cancel, or on the **Recycle Bin** to delete the file.
+- Off until you turn it on. While waiting in the background it uses about 6 MB of memory.
+
 ### Modular Pack System (`Core vs On-Demand Engine Packs`)
 PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
 - **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office weight in the Core binary.
@@ -110,7 +117,7 @@ PinPane keeps the Core binary lean by separating heavy format engines into optio
 - [ ] **PDF Edit & Annotate Pack:** Text edits, annotations, merge/split, and page management.
 - [ ] **Image Studio Pack:** Cropping, annotation, resizing, and batch adjustments.
 - [ ] **Spreadsheet & Office Edit Packs:** Lightweight in-place editing for tabular and Office documents.
-- [ ] **Format Converter:** Fast local conversions between supported document and image formats.
+- [x] **Format Converter** (next release, in the Quick Wheel on Windows): Fast local conversions between supported document and image formats.
 - [ ] **Desktop Thumbnails & Preview:** Native OS explorer thumbnail and quick-preview integration.
 - [ ] **Optional Cloud / Team AI Workspace:** Future separate hosted service — the PinPane desktop application stays pure open source.
 

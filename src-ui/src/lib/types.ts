@@ -269,14 +269,17 @@ export interface QuickView {
   badge: string;
   count: number;
   segments: Array<{ target: QuickTarget; needsPack: boolean }>;
-  hover: number | null;
+  hover: 'cancel' | 'trash' | { segment: number } | null;
   phase:
     | { kind: 'choose' }
+    | { kind: 'confirm' }
     | { kind: 'busy'; percent: number }
     | { kind: 'done'; name: string }
     | { kind: 'failed'; reason: string };
   preview: { kind: 'none' | 'image' | 'office' | 'locked' | 'cloud' } | { kind: 'text'; text: string };
+  chosen: QuickTarget | null;
   language: LanguageMode;
+  dark: boolean;
 }
 
 export interface SavedTabViewState {
