@@ -106,9 +106,9 @@ impl PinPaneSettings {
     }
 
     /// Theme for what is drawn outside the main window: the quick wheel.
+    #[cfg(windows)]
     #[must_use]
     pub fn is_dark(&self) -> bool {
-        #[cfg(windows)]
         if self.theme == "system" {
             return overlay_os::drag_windows::system_prefers_dark();
         }
@@ -393,6 +393,7 @@ mod tests {
         assert_eq!(direct.edit_save_mode, "directSave");
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_wheel_follows_the_chosen_theme() {
         let with = |theme: &str| PinPaneSettings {
@@ -401,7 +402,6 @@ mod tests {
         };
         assert!(with("dark").is_dark());
         assert!(!with("light").is_dark());
-        #[cfg(windows)]
         assert_eq!(with("system").is_dark(), overlay_os::drag_windows::system_prefers_dark());
     }
 

@@ -311,7 +311,9 @@ fn init_local_tracing() {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaunchMode, collect_cli_file_paths, launch_mode};
+    use super::collect_cli_file_paths;
+    #[cfg(windows)]
+    use super::{LaunchMode, launch_mode};
 
     #[cfg(windows)]
     #[test]
