@@ -271,9 +271,14 @@ impl AppState {
             .map_err(|_| DocError::EngineFailure {
                 detail: "document registry lock poisoned".to_owned(),
             })?;
-        let entry = docs.get_mut(doc_id).ok_or_else(|| DocError::NotFound {
-            id: doc_id.to_owned(),
-        })?;
+        let Some(entry) = docs.get_mut(doc_id) else {
+            // The tab was closed while the copy was being made.
+            self.pdf_actor.close_document(doc_id.to_owned());
+            let _ = std::fs::remove_dir_all(self.pdf_edit_dir(doc_id));
+            return Err(DocError::NotFound {
+                id: doc_id.to_owned(),
+            });
+        };
         entry.meta.page_count = opened.page_count;
         entry
             .meta

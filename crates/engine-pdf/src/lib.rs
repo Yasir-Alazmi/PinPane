@@ -791,6 +791,8 @@ fn run_actor_loop(
                 let res = CachedPdfDoc::from_path(path, 1, password).and_then(|cached| {
                     ensure_pdfium(&locator, &mut pdfium_opt).and_then(|pdfium| {
                         inspect_pdf(pdfium, &doc_id, &cached).inspect(|_| {
+                            // The same id can now mean another file: an edited copy.
+                            frame_cache.retain_by_key(|k| k.doc_id != doc_id);
                             docs.insert(doc_id, cached);
                         })
                     })
@@ -2969,6 +2971,7 @@ mod tests {
             });
             kids.push(Object::Reference(page_id));
         }
+        let first_page = kids[0].as_reference()?;
         doc.objects.insert(
             pages_id,
             Object::Dictionary(dictionary! {
@@ -2991,7 +2994,8 @@ mod tests {
             assert!((meta.page_dimensions[0].width_pt - 612.0).abs() < 1.0);
             assert!((meta.page_dimensions[0].height_pt - 792.0).abs() < 1.0);
 
-            let generation = actor.next_generation();
+            // Never stale: other tests share this actor and move its generation on.
+            let generation = u64::MAX;
             let frame = actor.render_page("test-pdf".to_owned(), 0, 600, 0, generation)?;
             assert!(frame.data.starts_with(b"\x89PNG\r\n\x1a\n"));
 
@@ -3000,6 +3004,17 @@ mod tests {
 
             let hits = actor.search_document_pages("test-pdf".to_owned(), "nonexistent".to_owned())?;
             assert!(hits.is_empty());
+
+            // An edited copy opened for the same document must not show the old picture.
+            doc.get_object_mut(first_page)?.as_dict_mut()?.set(
+                "MediaBox",
+                vec![0.into(), 0.into(), 792.into(), 612.into()],
+            );
+            let edited_path = dir.join("edited.pdf");
+            doc.save(&edited_path)?;
+            actor.open_document("test-pdf".to_owned(), edited_path)?;
+            let edited = actor.render_page("test-pdf".to_owned(), 0, 600, 0, generation)?;
+            assert!(edited.width > edited.height);
 
             actor.close_document("test-pdf".to_owned());
         }
