@@ -69,6 +69,7 @@
   } from './lib/stores/pdfEdit.svelte';
   import {
     DEFAULT_SETTINGS,
+    type DocumentFormat,
     type DocumentMeta,
     type EditSessionMeta,
     type ImageTelemetry,
@@ -1161,9 +1162,14 @@
     });
   }
 
+  /** Word, Excel, slides and pictures have no editor yet, so nothing offers to edit them. */
+  function hasEditor(format?: DocumentFormat): boolean {
+    return format === 'pdf' || format === 'markdown' || format === 'plaintext';
+  }
+
   async function handleEnterEditForTab(docId: string) {
     const target = tabs.find((t) => t.meta.id === docId);
-    if (!target) return;
+    if (!target || !hasEditor(target.meta.format)) return;
     editBusyDocId = docId;
     let resolvedId = docId;
     try {
@@ -1767,6 +1773,7 @@
     onCloseOtherTabs={handleCloseOtherTabs}
     onCloseTabsToRight={handleCloseTabsToRight}
     onToggleEditMode={(id) => void handleToggleEditMode(id)}
+    canEditTab={(id) => hasEditor(tabs.find((t) => t.meta.id === id)?.meta.format)}
     onOpenInSplitView={(id) => void handleOpenInSplitView(id)}
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
@@ -2270,7 +2277,9 @@
                 showInfoToast(msg);
               }
             }}
-            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
+            onEnterEdit={hasEditor(paneTab.meta.format)
+              ? () => void handleEnterEditForTab(paneTab.meta.id)
+              : undefined}
             onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
             onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
             onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
@@ -2308,7 +2317,6 @@
                 t.meta.id === paneTab.meta.id ? { ...t, activeSheet: sheetName } : t,
               );
             }}
-            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
             onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
             onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
             onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
@@ -2325,7 +2333,6 @@
             onTelemetryChange={(t: ImageTelemetry) => {
               if (paneTab.meta.id === focusedTabId) imageTelemetry = t;
             }}
-            onEnterEdit={() => void handleEnterEditForTab(paneTab.meta.id)}
             onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
             onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
             onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}

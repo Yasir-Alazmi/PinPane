@@ -535,12 +535,9 @@
     lastRestoredPdfDocId = id;
     const savedScroll = untrack(() => tab.scrollTop ?? 0);
     const savedPage = untrack(() => tab.currentPage);
-    if (savedScroll > 0 || savedPage > 0) {
-      suppressObserverUntil = performance.now() + 450;
-      pendingPdfRestore = { docId: id, scrollTop: savedScroll, page: savedPage };
-    } else {
-      pendingPdfRestore = null;
-    }
+    // A new document starts at the top: the scroller still stands where the last one was.
+    suppressObserverUntil = performance.now() + 450;
+    pendingPdfRestore = { docId: id, scrollTop: savedScroll, page: savedPage };
   });
 
   $effect(() => {
@@ -553,11 +550,8 @@
       requestAnimationFrame(() => {
         if (cancelled || !scrollRef || tab.meta.id !== req.docId) return;
         suppressObserverUntil = performance.now() + 350;
-        if (req.scrollTop > 0) {
-          scrollRef.scrollTop = req.scrollTop;
-        } else if (req.page > 0) {
-          void jumpToPage(req.page, false);
-        }
+        if (req.scrollTop === 0 && req.page > 0) void jumpToPage(req.page, false);
+        else scrollRef.scrollTop = req.scrollTop;
         pendingPdfRestore = null;
       });
     });
@@ -754,7 +748,9 @@
       pdfEdit.tool = 'select';
     } else if (pdfEdit && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat) {
       const tool = PDF_TOOLS.find((t) => e.code === `Key${t.key}`);
-      if (tool && rootRef?.contains(document.activeElement)) {
+      const focused = document.activeElement;
+      // Nothing has the focus right after entering with Ctrl+E.
+      if (tool && (!focused || focused === document.body || rootRef?.contains(focused))) {
         e.preventDefault();
         chooseTool(tool.id);
       }
@@ -1198,7 +1194,7 @@
             {@const sx = Math.max(0.45, Math.min(2.2, targetPx / measuredPx))}
             <span
               dir={blk.isRtl ? 'rtl' : 'ltr'}
-              style={`position: absolute; left: ${(blk.rect[0] * 100).toFixed(3)}%; top: ${(blk.rect[1] * 100).toFixed(3)}%; height: ${(blk.rect[3] * 100).toFixed(3)}%; font-size: ${fPx.toFixed(2)}px; font-family: "${blk.fontFamily || 'Segoe UI'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-weight: ${blk.bold ? 700 : 400}; font-style: ${blk.italic ? 'italic' : 'normal'}; line-height: 1; white-space: pre; color: transparent; transform: scaleX(${sx.toFixed(4)}); transform-origin: ${blk.isRtl ? 'right top' : 'left top'};`}
+              style={`position: absolute; left: ${(blk.rect[0] * 100).toFixed(3)}%; top: ${(blk.rect[1] * 100).toFixed(3)}%; height: ${(blk.rect[3] * 100).toFixed(3)}%; font-size: ${fPx.toFixed(2)}px; font-family: "${blk.fontFamily || 'Segoe UI'}", "IBM Plex Sans Arabic", "Segoe UI", sans-serif; font-weight: ${blk.bold ? 700 : 400}; font-style: ${blk.italic ? 'italic' : 'normal'}; line-height: 1; white-space: pre; color: transparent; transform: scaleX(${sx.toFixed(4)}); transform-origin: left top;`}
             >{blk.text}</span>
           {/each}
         </div>
@@ -1283,7 +1279,7 @@
   {/snippet}
 
   <!-- Body: Collapsible Thumbnail Sidebar + Document Canvas -->
-  {#if isPdfFormat && readSelectionText.length > 0}
+  {#if isPdfFormat && readSelectionText.length > 0 && (!pdfEdit || pdfEdit.tool === 'select')}
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
       class="shrink-0 px-3 py-1 border-b text-[11px] flex items-center justify-end gap-2"

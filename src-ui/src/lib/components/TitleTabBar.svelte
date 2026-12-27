@@ -19,6 +19,7 @@
     onCloseOtherTabs?: (id: string) => void;
     onCloseTabsToRight?: (id: string) => void;
     onToggleEditMode?: (id: string) => void;
+    canEditTab?: (id: string) => boolean;
     onOpenInSplitView?: (id: string) => void;
     isTabEditing?: (id: string) => boolean;
     isTabDirty?: (id: string) => boolean;
@@ -56,6 +57,7 @@
     onCloseOtherTabs,
     onCloseTabsToRight,
     onToggleEditMode,
+    canEditTab,
     onOpenInSplitView,
     isTabEditing,
     isTabDirty,
@@ -867,7 +869,7 @@
 <!-- Tab Right-Click Context Menu -->
 {#if tabContextMenu}
   {@const ctx = tabContextMenu}
-  {@const showEditItem = Boolean(onToggleEditMode)}
+  {@const showEditItem = Boolean(onToggleEditMode) && (canEditTab?.(ctx.tabId) ?? true)}
   <div
     data-titlebar-popover
     role="menu"
