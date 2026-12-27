@@ -1,12 +1,14 @@
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import type { UiStrings } from '../i18n';
 import {
   applyPdfEdits,
   closePdfEdits,
   enterEditMode,
   exitEditMode,
+  extractPdfPages,
   savePdfEdits,
   setEditDirty,
+  stagePdfInsert,
 } from '../ipc';
 import { PDF_TOOLS } from '../pdfCommands';
 import type { DocumentMeta, PdfEditOp, PdfRgb } from '../types';
@@ -37,26 +39,31 @@ export class PdfEditSession {
   /** Open "where to save" question, and whether to leave editing after it. */
   saveQuestion = $state.raw<{ exitAfter: boolean } | null>(null);
   readOnly = $state(false);
-  /** The add-on can change the page's own text and pictures. */
-  readonly canEditContent: boolean;
+  /** What the installed add-on can do. */
+  readonly capabilities: string[];
   /** Fonts the user was already told about. */
   standInFonts: string[] = [];
 
-  constructor(readOnly: boolean, canEditContent: boolean) {
+  constructor(readOnly: boolean, capabilities: string[]) {
     this.readOnly = readOnly;
-    this.canEditContent = canEditContent;
+    this.capabilities = capabilities;
   }
 }
 
+/** The commands of a list that the installed add-on knows. */
+export function offered<T extends { needs?: string }>(session: PdfEditSession, commands: T[]): T[] {
+  return commands.filter(({ needs }) => !needs || session.capabilities.includes(needs));
+}
+
 export function pdfEditTools(session: PdfEditSession) {
-  return PDF_TOOLS.filter((tool) => tool.id !== 'content' || session.canEditContent);
+  return offered(session, PDF_TOOLS);
 }
 
 /** What the app does for an edited tab, also while another tab is shown. */
 export interface PdfEditHost {
   strings: () => UiStrings;
   asksWhereToSave: () => boolean;
-  canEditContent: () => boolean;
+  capabilities: () => string[];
   onShown: (meta: DocumentMeta) => void;
   onExit: (docId: string) => Promise<void>;
   /** The changes went to another file: show that one. */
@@ -168,6 +175,53 @@ export function addPdfEdit(docId: string, host: PdfEditHost, op: PdfEditOp): Pro
   );
 }
 
+/** Ask for PDFs and add their pages before page `at`. True when any were added. */
+export async function insertPdfFiles(docId: string, host: PdfEditHost, at: number): Promise<boolean> {
+  const picked = await openFileDialog({
+    multiple: true,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  });
+  let added = false;
+  // The last one first, each at the same place, so they end up in the order chosen.
+  for (const path of [...(picked ?? [])].reverse()) {
+    const title = (path.split(/[\\/]/).pop() ?? path).replace(/\.pdf$/i, '');
+    try {
+      const source = await stagePdfInsert(docId, path);
+      added = (await addPdfEdit(docId, host, { op: 'insertFile', source, title, at })) || added;
+    } catch (err) {
+      host.toast(pdfEditErrorText(err, host.strings()), 'error');
+    }
+  }
+  return added;
+}
+
+/** Ask where, and write pages to new files. True when they were written. */
+export async function writePdfParts(
+  docId: string,
+  host: PdfEditHost,
+  parts: number[][],
+  suggested: string,
+): Promise<boolean> {
+  const target =
+    parts.length === 1
+      ? await saveFileDialog({
+          defaultPath: suggested,
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        })
+      : await openFileDialog({ directory: true });
+  if (!target) return false;
+  return inTurn(docId, async () => {
+    try {
+      const files = await extractPdfPages(docId, parts, target);
+      host.toast(host.strings().pdfPages.made(files.length), 'info');
+      return true;
+    } catch (err) {
+      host.toast(pdfEditErrorText(err, host.strings()), 'error');
+      return false;
+    }
+  });
+}
+
 /** A page's new picture is on screen: its changes no longer need drawing over it. */
 export function settlePending(docId: string, page: number) {
   const s = sessions[docId];
@@ -256,7 +310,7 @@ export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promis
   savedOps.delete(docId);
   sessions[docId] = new PdfEditSession(
     !session.capabilities.canSaveInPlace,
-    host.canEditContent(),
+    host.capabilities(),
   );
   setTabEditFromSession(session);
   registerTabEditorController(docId, {

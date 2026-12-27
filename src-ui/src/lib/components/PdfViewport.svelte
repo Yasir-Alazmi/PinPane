@@ -6,7 +6,7 @@
     inspectPdfPageText,
   } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import { type PdfPageAction } from '../pdfCommands';
+  import { type PdfFileAction, type PdfPageAction } from '../pdfCommands';
   import { selectedTextRects } from '../pdfPlaces';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
   import {
@@ -34,6 +34,7 @@
   import PdfEditBar from './PdfEditBar.svelte';
   import PdfContentLayer from './PdfContentLayer.svelte';
   import PdfEditLayer from './PdfEditLayer.svelte';
+  import PdfPagesDialog from './PdfPagesDialog.svelte';
 
   interface Props {
     tab: OpenTab;
@@ -65,6 +66,8 @@
     onDiscardAndExitEdit?: () => void;
     onKeepEditing?: () => void;
     onPdfEdit?: (op: PdfEditOp) => Promise<boolean>;
+    onPdfInsert?: (at: number) => Promise<boolean>;
+    onPdfParts?: (parts: number[][], suggested: string) => Promise<boolean>;
     onPdfWrite?: (options: { copy?: string; force?: boolean; exitAfter?: boolean }) => void;
   }
 
@@ -91,6 +94,8 @@
     onDiscardAndExitEdit,
     onKeepEditing,
     onPdfEdit,
+    onPdfInsert,
+    onPdfParts,
     onPdfWrite,
   }: Props = $props();
 
@@ -264,6 +269,22 @@
     else if (await onPdfEdit?.({ op: 'deletePages', pages: [page] })) {
       onPageChange(Math.min(page, totalPages - 1));
     }
+  }
+
+  let pagesDialog = $state<'closed' | 'open' | 'writing'>('closed');
+
+  async function handleFileAction(action: PdfFileAction) {
+    const next = tab.currentPage + 1;
+    if (action === 'extractPages') pagesDialog = 'open';
+    else if (await onPdfInsert?.(next)) void jumpToPage(next);
+  }
+
+  async function makeParts(parts: number[][]) {
+    pagesDialog = 'writing';
+    const stem = tab.meta.path.replace(/\.pdf$/i, '');
+    const label = parts[0].length === 1 ? `${parts[0][0] + 1}` : `${parts[0][0] + 1}-${parts[0][parts[0].length - 1] + 1}`;
+    const done = await onPdfParts?.(parts, `${stem} ${label}.pdf`);
+    pagesDialog = done ? 'closed' : 'open';
   }
 
   // Dragging a thumbnail to another place. Pointer events: the window keeps file drops for itself.
@@ -1135,7 +1156,19 @@
       withoutText={readModeBlocks[readNoteCacheKey(tab.currentPage)]?.length === 0}
       onTool={chooseTool}
       onPageAction={(action) => void handlePageAction(action)}
+      onFileAction={(action) => void handleFileAction(action)}
     />
+    {#if pagesDialog !== 'closed'}
+      <PdfPagesDialog
+        currentPage={tab.currentPage}
+        {totalPages}
+        busy={pagesDialog === 'writing'}
+        {strings}
+        {isRtl}
+        onCancel={() => (pagesDialog = 'closed')}
+        onMake={(parts) => void makeParts(parts)}
+      />
+    {/if}
     {#if editState?.externalConflict}
       <div
         role="alert"

@@ -277,6 +277,20 @@ pub enum PdfEditOp {
     DeletePages {
         pages: Vec<usize>,
     },
+    /// Adds every page of the PDF at `source` before page `at`. Its bookmarks go under `title`.
+    InsertFile {
+        source: PathBuf,
+        title: String,
+        at: usize,
+    },
+}
+
+/// A new file made of some pages of another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPart {
+    pub pages: Vec<usize>,
+    pub target: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,6 +316,11 @@ pub enum PackMethod {
         source: PathBuf,
         target: PathBuf,
         ops: Vec<PdfEditOp>,
+    },
+    /// Write each part of `source` to its own new file.
+    PdfExtract {
+        source: PathBuf,
+        parts: Vec<PdfPart>,
     },
     Shutdown,
 }

@@ -2,22 +2,22 @@ import type { IconName } from './components/Icon.svelte';
 import type { PdfTool } from './stores/pdfEdit.svelte';
 
 export type PdfPageAction = 'rotatePage' | 'pageUp' | 'pageDown' | 'deletePage';
-export type PdfCommandId = PdfTool | PdfPageAction;
+export type PdfFileAction = 'insertFile' | 'extractPages';
+export type PdfCommandId = PdfTool | PdfPageAction | PdfFileAction;
 
 interface PdfCommand<Id extends PdfCommandId> {
   id: Id;
   icon: IconName;
   /** Key position, so it also works with an Arabic keyboard. */
   key?: string;
+  /** The add-on's name for it, when only its newer versions can do this. */
+  needs?: string;
 }
-
-/** The add-on's name for changing the page itself: only its newer versions do. */
-export const CONTENT_CAPABILITY = 'editContent';
 
 /** The PDF editing tools, in toolbar order. Names are in `strings.pdfEdit.commands`. */
 export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
   { id: 'select', icon: 'cursor', key: 'V' },
-  { id: 'content', icon: 'edit', key: 'X' },
+  { id: 'content', icon: 'edit', key: 'X', needs: 'editContent' },
   { id: 'highlight', icon: 'highlighter', key: 'H' },
   { id: 'underline', icon: 'underline', key: 'U' },
   { id: 'strikeOut', icon: 'strikethrough', key: 'K' },
@@ -25,6 +25,11 @@ export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
   { id: 'textBox', icon: 'textBox', key: 'T' },
   { id: 'note', icon: 'stickyNote', key: 'N' },
   { id: 'erase', icon: 'eraser', key: 'E' },
+];
+
+export const PDF_FILE_ACTIONS: PdfCommand<PdfFileAction>[] = [
+  { id: 'insertFile', icon: 'fileAdd', needs: 'files' },
+  { id: 'extractPages', icon: 'fileOut', needs: 'files' },
 ];
 
 export const PDF_PAGE_ACTIONS: PdfCommand<PdfPageAction>[] = [

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { UiStrings } from '../i18n';
-  import { PDF_PAGE_ACTIONS, type PdfPageAction } from '../pdfCommands';
-  import { pdfEditTools, type PdfEditSession, type PdfTool } from '../stores/pdfEdit.svelte';
+  import { PDF_FILE_ACTIONS, PDF_PAGE_ACTIONS, type PdfFileAction, type PdfPageAction } from '../pdfCommands';
+  import { offered, pdfEditTools, type PdfEditSession, type PdfTool } from '../stores/pdfEdit.svelte';
   import type { PdfRgb } from '../types';
   import { cssColor } from '../pdfPlaces';
   import Icon from './Icon.svelte';
@@ -16,6 +16,7 @@
     withoutText: boolean;
     onTool: (tool: PdfTool) => void;
     onPageAction: (action: PdfPageAction) => void;
+    onFileAction: (action: PdfFileAction) => void;
   }
 
   let {
@@ -27,6 +28,7 @@
     withoutText,
     onTool,
     onPageAction,
+    onFileAction,
   }: Props = $props();
 
   // Same order as `strings.pdfEdit.colorNames`.
@@ -109,6 +111,22 @@
   {/if}
 
   <span class="min-w-0 flex-1 truncate" style="color: var(--pin-text-muted);" title={hint}>{hint}</span>
+
+  <div class="flex items-center gap-0.5 shrink-0">
+    {#each offered(session, PDF_FILE_ACTIONS) as action (action.id)}
+      {@const label = strings.pdfEdit.commands[action.id]}
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        disabled={session.busy}
+        onclick={() => onFileAction(action.id)}
+        class="w-[28px] h-[28px] pin-btn-ghost disabled:opacity-40"
+      >
+        <Icon name={action.icon} size={15} />
+      </button>
+    {/each}
+  </div>
 
   <div class="flex items-center gap-0.5 shrink-0" role="group" aria-label={strings.pdfEdit.page}>
     <span class="px-1 mono-data" style="color: var(--pin-text-subtle);">

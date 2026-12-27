@@ -473,6 +473,20 @@ export interface UiStrings {
     protectedFile: string;
     signedFile: string;
   };
+  /** Saving pages of the edited PDF as new files. */
+  pdfPages: {
+    title: string;
+    onePart: string;
+    pagesLabel: (total: number) => string;
+    split: string;
+    sizeLabel: string;
+    wrong: (total: number) => string;
+    willMake: (files: number) => string;
+    originalStays: string;
+    save: string;
+    chooseFolder: string;
+    made: (files: number) => string;
+  };
   pdfCopySelectionBtn: string;
   pdfPasswordPromptTitle: string;
   pdfPasswordPromptDesc: (title: string) => string;
@@ -1143,6 +1157,8 @@ const AR: UiStrings = {
       pageUp: 'تقديم الصفحة',
       pageDown: 'تأخير الصفحة',
       deletePage: 'حذف الصفحة',
+      insertFile: 'إضافة ملف PDF بعد هذه الصفحة',
+      extractPages: 'حفظ صفحات في ملف جديد',
     },
     hints: {
       select: 'اختر أداة، أو اسحب الصور المصغّرة لترتيب الصفحات.',
@@ -1170,11 +1186,28 @@ const AR: UiStrings = {
       PDF_TEXT_NO_LETTERS: 'في النص رموز لا يملكها أي خط متاح.',
       PDF_TEXT_UNREADABLE: 'لم نستطع قراءة هذا السطر من الملف بدقة، فتركناه كما هو.',
       PDF_IMAGE_FIXED: 'هذه الصورة جزء من رسم مركّب، فلا يمكن تعديلها وحدها.',
+      PDF_INSERT_PROTECTED: 'الملف الذي اخترته محمي، فلا يمكن إضافة صفحاته.',
+      PDF_INSERT_SIGNED: 'الملف الذي اخترته موقّع إلكترونيًا، وإضافة صفحاته تُبطل توقيعه، فلم نضفها.',
+      PDF_INSERT_BROKEN: 'الملف الذي اخترته ليس PDF سليمًا.',
+      PDF_SAME_FILE: 'هذا هو الملف المفتوح نفسه. اختر اسمًا آخر حتى لا تضيع بقية صفحاته.',
     },
     standInFont: (fonts) =>
       `الخط ${fonts.join('، ')} غير موجود على جهازك أو لا يسمح بالتضمين، فاستخدمنا خطًا قريبًا منه.`,
     protectedFile: 'هذا الملف محمي، فلا يمكن تعديله هنا. القراءة تعمل كالمعتاد.',
     signedFile: 'هذا الملف موقّع إلكترونيًا، وأي تعديل يُبطل التوقيع. لذلك لا يُعدَّل هنا.',
+  },
+  pdfPages: {
+    title: 'حفظ صفحات في ملف جديد',
+    onePart: 'صفحات أختارها، في ملف واحد',
+    pagesLabel: (total) => `أرقام الصفحات من 1 إلى ${total}، مثل: 1-3, 5`,
+    split: 'تقسيم الملف كله إلى عدة ملفات',
+    sizeLabel: 'عدد الصفحات في كل ملف',
+    wrong: (total) => `اكتب أرقامًا بين 1 و${total}.`,
+    willMake: (files) => `عدد الملفات الجديدة: ${files}`,
+    originalStays: 'ملفك الأصلي لا يتغير.',
+    save: 'حفظ...',
+    chooseFolder: 'اختيار المجلد...',
+    made: (files) => (files === 1 ? 'حُفظت الصفحات في ملف جديد.' : `حُفظت الصفحات. عدد الملفات: ${files}`),
   },
   pdfCopySelectionBtn: 'نسخ المحدد',
 
@@ -1846,6 +1879,8 @@ const EN: UiStrings = {
       pageUp: 'Move page up',
       pageDown: 'Move page down',
       deletePage: 'Delete the page',
+      insertFile: 'Add a PDF after this page',
+      extractPages: 'Save pages as a new file',
     },
     hints: {
       select: 'Choose a tool, or drag the thumbnails to reorder pages.',
@@ -1874,11 +1909,29 @@ const EN: UiStrings = {
       PDF_TEXT_NO_LETTERS: 'The text has signs that no available font holds.',
       PDF_TEXT_UNREADABLE: 'We could not read this line from the file exactly, so we left it as it is.',
       PDF_IMAGE_FIXED: 'This picture is part of a larger drawing, so it cannot be changed alone.',
+      PDF_INSERT_PROTECTED: 'The file you chose is protected, so its pages cannot be added.',
+      PDF_INSERT_SIGNED: 'The file you chose is signed, and adding its pages would break the signature, so we left it out.',
+      PDF_INSERT_BROKEN: 'The file you chose is not a working PDF.',
+      PDF_SAME_FILE: 'That is the open file itself. Choose another name so its other pages are not lost.',
     },
     standInFont: (fonts) =>
       `${fonts.join(', ')} is not on your computer or may not be embedded, so we used a similar font.`,
     protectedFile: 'This file is protected, so it cannot be edited here. Reading works as usual.',
     signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
+  },
+  pdfPages: {
+    title: 'Save pages as a new file',
+    onePart: 'Pages I choose, in one file',
+    pagesLabel: (total) => `Page numbers from 1 to ${total}, such as 1-3, 5`,
+    split: 'Split the whole file into several',
+    sizeLabel: 'Pages in each file',
+    wrong: (total) => `Write numbers between 1 and ${total}.`,
+    willMake: (files) => `New files: ${files}`,
+    originalStays: 'Your original file does not change.',
+    save: 'Save...',
+    chooseFolder: 'Choose a folder...',
+    made: (files) =>
+      files === 1 ? 'The pages were saved as a new file.' : `The pages were saved in ${files} files.`,
   },
   pdfCopySelectionBtn: 'Copy Selection',
 

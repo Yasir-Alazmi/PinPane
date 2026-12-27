@@ -11,7 +11,7 @@ use pack_sdk::{
     OFFICE_PACK_ID, OfficeConvertConfig, OfficeConvertResult, OfficeExtractTextResult,
     PDF_EDITOR_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackKind, PackMethod, PackProgressEvent,
     PackProgressPhase, PackRequest, PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest,
-    PdfEditOp, PdfEditResult, RemotePackFile, RemotePackGuide, TEXT_EDITOR_PACK_ID,
+    PdfEditOp, PdfEditResult, PdfPart, RemotePackFile, RemotePackGuide, TEXT_EDITOR_PACK_ID,
     current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
     verify_sha256_hex,
 };
@@ -92,7 +92,7 @@ impl SidecarPack {
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
-            Self::Pdf => vec!["edit".to_owned(), "editContent".to_owned()],
+            Self::Pdf => ["edit", "editContent", "files"].map(str::to_owned).to_vec(),
         }
     }
 }
@@ -1166,6 +1166,20 @@ impl PackManager {
         self.call_sidecar_rpc(SidecarPack::Pdf, method, app)
     }
 
+    pub fn extract_pdf(
+        &self,
+        source: &Path,
+        parts: Vec<PdfPart>,
+        app: Option<&AppHandle>,
+    ) -> Result<(), String> {
+        let method = PackMethod::PdfExtract {
+            source: source.to_path_buf(),
+            parts,
+        };
+        self.call_sidecar_rpc::<serde_json::Value>(SidecarPack::Pdf, method, app)
+            .map(|_| ())
+    }
+
     fn call_office_rpc<T: serde::de::DeserializeOwned>(
         &self,
         method: PackMethod,
@@ -1442,6 +1456,7 @@ const fn method_name(method: &PackMethod) -> &'static str {
         PackMethod::OfficeConvertToPdf { .. } => "officeConvertToPdf",
         PackMethod::OfficeExtractText { .. } => "officeExtractText",
         PackMethod::PdfEdit { .. } => "pdfEdit",
+        PackMethod::PdfExtract { .. } => "pdfExtract",
         PackMethod::Shutdown => "shutdown",
     }
 }

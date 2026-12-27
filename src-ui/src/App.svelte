@@ -62,12 +62,13 @@
     closePdfEdit,
     forgetPdfEdit,
     getPdfEdit,
+    insertPdfFiles,
     openPdfEdit,
     pdfEditErrorText,
     writePdf,
+    writePdfParts,
     type PdfEditHost,
   } from './lib/stores/pdfEdit.svelte';
-  import { CONTENT_CAPABILITY } from './lib/pdfCommands';
   import {
     DEFAULT_SETTINGS,
     type DocumentFormat,
@@ -1226,8 +1227,7 @@
   const pdfEditHost: PdfEditHost = {
     strings: () => strings,
     asksWhereToSave: () => settings.editSaveMode === 'safeCopyPrompt',
-    canEditContent: () =>
-      packs.some((p) => p.id === 'pdf-editor' && p.capabilities.includes(CONTENT_CAPABILITY)),
+    capabilities: () => packs.find((p) => p.id === 'pdf-editor')?.capabilities ?? [],
     onShown: (meta) => {
       // What an earlier step was refused for is past once a step works.
       if (statusNotice?.tone === 'error') statusNotice = null;
@@ -2289,6 +2289,9 @@
             onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
             onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
             onPdfEdit={(op: PdfEditOp) => addPdfEdit(paneTab.meta.id, pdfEditHost, op)}
+            onPdfInsert={(at: number) => insertPdfFiles(paneTab.meta.id, pdfEditHost, at)}
+            onPdfParts={(parts: number[][], suggested: string) =>
+              writePdfParts(paneTab.meta.id, pdfEditHost, parts, suggested)}
             onPdfWrite={(options: { copy?: string; force?: boolean; exitAfter?: boolean }) =>
               void writePdf(paneTab.meta.id, pdfEditHost, options)}
           />

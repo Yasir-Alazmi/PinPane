@@ -355,6 +355,20 @@ export async function savePdfEdits(
   return invoke<SavePdfResult>('save_pdf_edits', { docId, copyTo, forceOverwrite });
 }
 
+/** A private copy of a PDF whose pages are being added. */
+export async function stagePdfInsert(docId: string, path: string): Promise<string> {
+  return invoke<string>('stage_pdf_insert', { docId, path });
+}
+
+/** Write pages to new files: one part to the file `target`, several into the folder `target`. */
+export async function extractPdfPages(
+  docId: string,
+  parts: number[][],
+  target: string,
+): Promise<string[]> {
+  return invoke<string[]>('extract_pdf_pages', { docId, parts, target });
+}
+
 export async function closePdfEdits(docId: string): Promise<DocumentMeta> {
   return invoke<DocumentMeta>('close_pdf_edits', { docId });
 }

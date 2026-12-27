@@ -475,7 +475,8 @@ export type PdfEditOp =
   | { op: 'deleteComment'; page: number; index: number }
   | { op: 'movePages'; pages: number[]; to: number }
   | { op: 'rotatePages'; pages: number[]; degrees: number }
-  | { op: 'deletePages'; pages: number[] };
+  | { op: 'deletePages'; pages: number[] }
+  | { op: 'insertFile'; source: string; title: string; at: number };
 
 export interface SavePdfResult {
   status: 'saved' | 'externalConflict' | 'readOnly' | 'fileLocked';

@@ -89,7 +89,9 @@
     | 'strikethrough'
     | 'pen'
     | 'textBox'
-    | 'eraser';
+    | 'eraser'
+    | 'fileAdd'
+    | 'fileOut';
 
   interface Props {
     name: IconName;
@@ -388,5 +390,9 @@
     <path d="M8 9h8M12 9v7" />
   {:else if name === 'eraser'}
     <path d="M8 19l-4-4a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-7 7zM8.5 7.5l8 8M8 19h13" />
+  {:else if name === 'fileAdd'}
+    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M12 11.5v6M9 14.5h6" />
+  {:else if name === 'fileOut'}
+    <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1M13 3v5h5V11M13 3l5 5M10 14.5h11M18 11.5l3 3-3 3" />
   {/if}
 </svg>

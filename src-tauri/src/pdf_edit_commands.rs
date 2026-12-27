@@ -12,7 +12,7 @@ use doc_core::{
     FileFingerprint,
 };
 use engine_pdf::PdfPageContent;
-use pack_sdk::PdfEditOp;
+use pack_sdk::{PdfEditOp, PdfPart};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -37,16 +37,25 @@ pub struct SavePdfResult {
     pub file_size_bytes: Option<u64>,
 }
 
+/// Not `fs::copy`, which would carry a read-only mark over to the copy.
+fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    AtomicFileWriter::write_with(to, false, |out| {
+        std::io::copy(&mut File::open(from)?, out).map(|_| ())
+    })
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The file as it was when editing began; every list of changes starts from it, also after a save.
 fn base_copy(dir: &Path, original: &Path) -> Result<PathBuf, String> {
     let base = dir.join(BASE_NAME);
     if !base.is_file() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        // Not `fs::copy`, which would carry a read-only mark over to the copy.
-        AtomicFileWriter::write_with(&base, false, |out| {
-            std::io::copy(&mut File::open(original)?, out).map(|_| ())
-        })
-        .map_err(|e| e.to_string())?;
+        copy_file(original, &base)?;
     }
     Ok(base)
 }
@@ -109,6 +118,11 @@ pub async fn apply_pdf_edits(
         return Err("Only PDF documents can be edited here".to_owned());
     }
     let dir = state.pdf_edit_dir(&doc_id);
+    if ops.iter().any(|op| {
+        matches!(op, PdfEditOp::InsertFile { source, .. } if source.parent() != Some(dir.as_path()))
+    }) {
+        return Err("Pages are only added from a staged file".to_owned());
+    }
     let packs = Arc::clone(&state.packs);
     let pdf_actor = state.pdf_actor.clone();
     let id = doc_id.clone();
@@ -141,6 +155,100 @@ pub async fn apply_pdf_edits(
         meta,
         stand_in_fonts,
     })
+}
+
+/// A private copy of a PDF whose pages are being added: undo and redo read it again.
+#[tauri::command]
+pub async fn stage_pdf_insert(
+    doc_id: String,
+    path: PathBuf,
+    state: State<'_, AppState>,
+) -> Result<PathBuf, String> {
+    let dir = state.pdf_edit_dir(&doc_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staged = dir.join(format!("insert-{seq}.pdf"));
+        copy_file(&path, &staged)?;
+        Ok(staged)
+    })
+    .await
+    .map_err(|e| format!("PDF insert task failed: {e}"))?
+}
+
+/// `folder/stem 3-5.pdf`, or the next free name after it.
+fn part_path(folder: &Path, stem: &str, pages: &[usize]) -> PathBuf {
+    let number = |page: Option<&usize>| page.map_or(0, |p| p.saturating_add(1));
+    let (first, last) = (number(pages.first()), number(pages.last()));
+    let name = if first == last {
+        format!("{stem} {first}")
+    } else {
+        format!("{stem} {first}-{last}")
+    };
+    let plain = folder.join(format!("{name}.pdf"));
+    std::iter::once(plain.clone())
+        .chain((2..=999).map(|n| folder.join(format!("{name} ({n}).pdf"))))
+        .find(|path| !path.exists())
+        .unwrap_or(plain)
+}
+
+/// Write some pages, as shown now, to new files: one part to the file `target`, several into the
+/// folder `target`. Returns the files.
+#[tauri::command]
+pub async fn extract_pdf_pages(
+    doc_id: String,
+    parts: Vec<Vec<usize>>,
+    target: PathBuf,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<PathBuf>, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    let dir = state.pdf_edit_dir(&doc_id);
+    let shown = entry
+        .render_pdf_path
+        .filter(|path| path.starts_with(&dir))
+        .ok_or_else(|| "This PDF is not being edited".to_owned())?;
+    let original = entry.original_path;
+    let one_file = parts.len() == 1;
+    if one_file && is_same_file(&target, &original) {
+        return Err("PDF_SAME_FILE".to_owned());
+    }
+    let packs = Arc::clone(&state.packs);
+    tauri::async_runtime::spawn_blocking(move || {
+        let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let parts: Vec<PdfPart> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(i, pages)| PdfPart {
+                pages,
+                target: dir.join(format!("part-{seq}-{i}.pdf")),
+            })
+            .collect();
+        let made = packs.extract_pdf(&shown, parts.clone(), Some(&app));
+        let stem = original
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let written = made.and_then(|()| {
+            parts
+                .iter()
+                .map(|part| {
+                    let to = if one_file {
+                        target.clone()
+                    } else {
+                        part_path(&target, &stem, &part.pages)
+                    };
+                    copy_file(&part.target, &to)?;
+                    Ok(to)
+                })
+                .collect()
+        });
+        for part in &parts {
+            let _ = fs::remove_file(&part.target);
+        }
+        written
+    })
+    .await
+    .map_err(|e| format!("PDF pages task failed: {e}"))?
 }
 
 /// Save what the viewer shows to the document's own file, or a copy of it to `copy_to`.
@@ -235,6 +343,24 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_part_is_named_by_its_pages_and_never_replaces_a_file() -> TestResult {
+        let root = std::env::temp_dir().join(format!("pinpane-pdf-parts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        assert_eq!(part_path(&root, "كتاب", &[4]), root.join("كتاب 5.pdf"));
+        let first = part_path(&root, "a", &[0, 1, 2]);
+        assert_eq!(first, root.join("a 1-3.pdf"));
+        fs::write(&first, "kept")?;
+        assert!(is_same_file(&root.join(".").join("a 1-3.pdf"), &first));
+        let second = part_path(&root, "a", &[0, 1, 2]);
+        assert_eq!(second, root.join("a 1-3 (2).pdf"));
+        fs::write(&second, "kept")?;
+        assert_eq!(part_path(&root, "a", &[0, 1, 2]), root.join("a 1-3 (3).pdf"));
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 
     #[test]
     fn the_original_is_only_replaced_when_nobody_else_changed_it() -> TestResult {
