@@ -73,6 +73,18 @@ impl Drop for FlagGuard<'_> {
     }
 }
 
+/// The copies hold what the user may have redacted, and the viewer lets go of the last one a
+/// moment after it is told to.
+fn remove_edit_copies(dir: &Path) {
+    for _ in 0..25 {
+        if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    tracing::warn!("copies of an edited PDF could not be deleted yet");
+}
+
 pub struct AppState {
     pub documents: RwLock<HashMap<String, DocEntry>>,
     pub edit_sessions: RwLock<HashMap<String, EditSessionMeta>>,
@@ -237,7 +249,7 @@ impl AppState {
         }
         self.sheet_cache.evict_doc(doc_id);
         if known {
-            let _ = std::fs::remove_dir_all(self.pdf_edit_dir(doc_id));
+            remove_edit_copies(&self.pdf_edit_dir(doc_id));
         }
         Ok(())
     }
@@ -274,7 +286,7 @@ impl AppState {
         let Some(entry) = docs.get_mut(doc_id) else {
             // The tab was closed while the copy was being made.
             self.pdf_actor.close_document(doc_id.to_owned());
-            let _ = std::fs::remove_dir_all(self.pdf_edit_dir(doc_id));
+            remove_edit_copies(&self.pdf_edit_dir(doc_id));
             return Err(DocError::NotFound {
                 id: doc_id.to_owned(),
             });
@@ -1159,6 +1171,28 @@ fn keep_old_baseline(dirty: bool, clear_dirty: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_copies_go_although_the_viewer_still_holds_one_for_a_moment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane-edit-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("base.pdf"), b"secret")?;
+        std::fs::write(dir.join("3.pdf"), b"shown")?;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut open, 1);
+        let held = open.open(dir.join("3.pdf"))?;
+        let viewer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        remove_edit_copies(&dir);
+        assert!(!dir.exists());
+        viewer.join().map_err(|_| "viewer")?;
+        Ok(())
+    }
 
     #[test]
     fn only_unsaved_edits_keep_the_old_baseline() {

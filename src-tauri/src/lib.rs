@@ -189,6 +189,7 @@ pub fn run() {
             RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
             RunEvent::Exit => {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.close_all_documents();
                     state.packs.shutdown_all();
                 }
             }
