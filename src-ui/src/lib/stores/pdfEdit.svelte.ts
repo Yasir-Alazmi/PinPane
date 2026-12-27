@@ -24,7 +24,8 @@ export type PdfTool =
   | 'draw'
   | 'textBox'
   | 'note'
-  | 'erase';
+  | 'erase'
+  | 'redact';
 
 export class PdfEditSession {
   /** Every change since the file was opened for editing; the add-on applies the whole list each time. */
@@ -38,7 +39,7 @@ export class PdfEditSession {
   busy = $state(false);
   saving = $state(false);
   /** Open "where to save" question, and whether to leave editing after it. */
-  saveQuestion = $state.raw<{ exitAfter: boolean } | null>(null);
+  saveQuestion = $state.raw<{ exitAfter: boolean; redacted?: boolean } | null>(null);
   readOnly = $state(false);
   /** What the installed add-on can do. */
   readonly capabilities: string[];
@@ -115,6 +116,10 @@ export function pdfEditErrorText(err: unknown, strings: UiStrings): string {
   return text;
 }
 
+function redacts(ops: PdfEditOp[] = []): boolean {
+  return ops.some(({ op }) => op === 'redact');
+}
+
 function sameOps(a: PdfEditOp[], b: PdfEditOp[]): boolean {
   return a.length === b.length && a.every((op, i) => op === b[i]);
 }
@@ -127,7 +132,8 @@ function touchPages(docId: string, changed: PdfEditOp[], pageCount: number) {
       // Other fields may be worked out from this one.
       for (const { boxes } of sessions[docId]?.fields ?? []) for (const box of boxes) pages.add(box.page);
       pages.add(op.page);
-    } else if ('page' in op) pages.add(op.page);
+      // A redacted form field also goes from its other pages.
+    } else if ('page' in op && op.op !== 'redact') pages.add(op.page);
     else for (let i = 0; i < pageCount; i++) pages.add(i);
   }
   for (const page of pages) next[page] = (next[page] ?? 0) + 1;
@@ -170,6 +176,9 @@ function change(
       const fonts = meta.standInFonts.filter((font) => !s.standInFonts.includes(font));
       s.standInFonts = meta.standInFonts;
       if (fonts.length > 0) host.toast(host.strings().pdfEdit.standInFont(fonts), 'info');
+      if (meta.redactedTextElsewhere && step.changed.some((op) => op.op === 'redact' && s.ops.includes(op))) {
+        host.toast(host.strings().pdfEdit.redactedElsewhere, 'info');
+      }
       return true;
     } catch (err) {
       if (pending) s.pending = s.pending.filter((op) => op !== pending);
@@ -338,8 +347,10 @@ export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promis
       if (!s) return false;
       const exitAfter = Boolean(options?.exitAfter);
       const ask = options?.forcePrompt || host.asksWhereToSave() || s.readOnly;
-      if (ask && !options?.directReplace) {
-        s.saveQuestion = { exitAfter };
+      // Nothing brings redacted text back once the file is replaced, so that is always asked.
+      const redacted = redacts(s.ops) && !redacts(savedOps.get(docId));
+      if (redacted || (ask && !options?.directReplace)) {
+        s.saveQuestion = { exitAfter, redacted };
         return false;
       }
       return writePdf(docId, host, { exitAfter });

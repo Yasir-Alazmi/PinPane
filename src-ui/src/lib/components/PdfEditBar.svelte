@@ -86,7 +86,7 @@
     {/each}
   </div>
 
-  {#if !['select', 'content', 'form', 'erase'].includes(session.tool)}
+  {#if !['select', 'content', 'form', 'erase', 'redact'].includes(session.tool)}
     <div
       class="flex items-center gap-1 shrink-0 ps-2.5 border-s"
       style="border-color: var(--pin-border-subtle);"

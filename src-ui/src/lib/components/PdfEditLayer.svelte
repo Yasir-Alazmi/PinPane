@@ -3,7 +3,7 @@
   import type { UiStrings } from '../i18n';
   import { commentRect, cssColor } from '../pdfPlaces';
   import type { PdfEditSession } from '../stores/pdfEdit.svelte';
-  import type { PdfAnnotation, PdfEditOp } from '../types';
+  import type { PageRect, PdfAnnotation, PdfEditOp } from '../types';
 
   interface Props {
     session: PdfEditSession;
@@ -37,6 +37,8 @@
   const DEFAULT_BOX_WIDTH = 0.4;
   /** A shorter drag is a click. */
   const MIN_DRAG = 0.02;
+  /** The same for a box to redact, in points: it may be as small as a letter. */
+  const MIN_BOX_PT = 2;
 
   let layer = $state<HTMLDivElement | null>(null);
   let stroke = $state.raw<[number, number][]>([]);
@@ -47,13 +49,20 @@
 
   let scale = $derived(displayW / Math.max(1, widthPt));
   let ink = $derived(cssColor(session.inkColor));
-  let placing = $derived(['draw', 'textBox', 'note'].includes(session.tool));
+  let placing = $derived(['draw', 'textBox', 'note', 'redact'].includes(session.tool));
   let pending = $derived(session.pending.filter((op) => 'page' in op && op.page === page));
   let dragWidth = $derived.by(() => {
     if (!dragFrom || !dragTo || session.tool !== 'textBox') return null;
     const x = Math.min(dragFrom[0], dragTo[0]);
     const width = Math.abs(dragFrom[0] - dragTo[0]);
     return width >= MIN_DRAG ? { x, width } : null;
+  });
+
+  let dragBox = $derived.by((): PageRect | null => {
+    if (!dragFrom || !dragTo || session.tool !== 'redact') return null;
+    const [w, h] = [Math.abs(dragFrom[0] - dragTo[0]), Math.abs(dragFrom[1] - dragTo[1])];
+    if (w * widthPt < MIN_BOX_PT || h * heightPt < MIN_BOX_PT) return null;
+    return [Math.min(dragFrom[0], dragTo[0]), Math.min(dragFrom[1], dragTo[1]), w, h];
   });
 
   function place(e: PointerEvent): [number, number] {
@@ -89,11 +98,16 @@
   function handleUp() {
     const from = dragFrom;
     const dragged = dragWidth;
+    const box = dragBox;
     dragFrom = dragTo = null;
     if (!from) return;
     if (session.tool === 'draw') {
       onEdit({ op: 'draw', page, strokes: [stroke], width: PEN_WIDTH_PT, color: session.inkColor });
       stroke = [];
+      return;
+    }
+    if (session.tool === 'redact') {
+      if (box) onEdit({ op: 'redact', page, rects: [box] });
       return;
     }
     text = '';
@@ -152,6 +166,10 @@
   const percent = (part: number) => `${(part * 100).toFixed(3)}%`;
 </script>
 
+{#snippet blackBox([x, y, w, h]: PageRect, opacity: number)}
+  <rect x={x * widthPt} y={y * heightPt} width={w * widthPt} height={h * heightPt} fill="black" {opacity} />
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={layer}
@@ -194,8 +212,15 @@
             <path d={`M${x * widthPt} ${at}h${w * widthPt}`} stroke={cssColor(op.color)} stroke-width="1" />
           {/if}
         {/each}
+      {:else if op.op === 'redact'}
+        {#each op.rects as rect, k (k)}
+          {@render blackBox(rect, 1)}
+        {/each}
       {/if}
     {/each}
+    {#if dragBox}
+      {@render blackBox(dragBox, 0.55)}
+    {/if}
     {#if stroke.length > 0}
       <path d={linePath(stroke)} stroke={ink} stroke-width={PEN_WIDTH_PT} />
     {/if}

@@ -473,6 +473,8 @@ export interface UiStrings {
     standInFont: (fonts: string[]) => string;
     protectedFile: string;
     signedFile: string;
+    redactedElsewhere: string;
+    redactedSave: string;
   };
   /** Saving pages of the edited PDF as new files. */
   pdfPages: {
@@ -1173,6 +1175,7 @@ const AR: UiStrings = {
       textBox: 'مربع نص',
       note: 'ملاحظة',
       erase: 'مسح تعليق',
+      redact: 'حجب نهائي',
       rotatePage: 'تدوير الصفحة',
       pageUp: 'تقديم الصفحة',
       pageDown: 'تأخير الصفحة',
@@ -1192,6 +1195,7 @@ const AR: UiStrings = {
       textBox: 'اضغط مكان النص، أو اسحب لتحدد عرضه.',
       note: 'اضغط المكان الذي تريد الملاحظة فيه.',
       erase: 'اضغط التعليق الذي تريد مسحه.',
+      redact: 'اسحب مربعًا فوق ما تريد حذفه من الملف نهائيًا، نصًا كان أو صورة. كل حرف يلمسه المربع يُحذف كاملًا.',
     },
     noText: 'هذه الصفحة بلا نص يمكن تحديده. استخدم الرسم الحر.',
     formPrograms: 'في هذا النموذج خانات تُحسب ببرنامج مكتوب داخله، ولا نشغّله. راجع المجاميع بنفسك.',
@@ -1209,6 +1213,8 @@ const AR: UiStrings = {
       PDF_TEXT_NO_LETTERS: 'في النص رموز لا يملكها أي خط متاح.',
       PDF_TEXT_UNREADABLE: 'لم نستطع قراءة هذا السطر من الملف بدقة، فتركناه كما هو.',
       PDF_IMAGE_FIXED: 'هذه الصورة جزء من رسم مركّب، فلا يمكن تعديلها وحدها.',
+      PDF_REDACT_MARKED: 'في هذه الصفحة علامات حجب من برنامج آخر لم تُنفَّذ بعد. نفّذها أو احذفها في البرنامج الذي وضعها، ثم احجب هنا.',
+      PDF_REDACT_UNSAFE: 'لا نستطيع أن نضمن حذف ما تحت المربع في هذه الصفحة، فلم نغيّر شيئًا.',
       PDF_INSERT_PROTECTED: 'الملف الذي اخترته محمي، فلا يمكن إضافة صفحاته.',
       PDF_INSERT_SIGNED: 'الملف الذي اخترته موقّع إلكترونيًا، وإضافة صفحاته تُبطل توقيعه، فلم نضفها.',
       PDF_INSERT_BROKEN: 'الملف الذي اخترته ليس PDF سليمًا.',
@@ -1221,6 +1227,9 @@ const AR: UiStrings = {
       `الخط ${fonts.join('، ')} غير موجود على جهازك أو لا يسمح بالتضمين، فاستخدمنا خطًا قريبًا منه.`,
     protectedFile: 'هذا الملف محمي، فلا يمكن تعديله هنا. القراءة تعمل كالمعتاد.',
     signedFile: 'هذا الملف موقّع إلكترونيًا، وأي تعديل يُبطل التوقيع. لذلك لا يُعدَّل هنا.',
+    redactedElsewhere: 'حُجب من الصفحة. وفي الملف فهرس أو تعليقات أو روابط أو مرفقات قد تحمل الكلام نفسه، فراجعها.',
+    redactedSave:
+      'ما حجبته يُحذف من الملف المحفوظ ولا يعود، ولا نحتفظ بنسخة احتياطية منه. لكن أي نسخة أخرى عندك، ومنها ملفات ‎.bak القديمة، ما زالت تحمله.',
   },
   pdfPages: {
     title: 'حفظ صفحات في ملف جديد',
@@ -1919,6 +1928,7 @@ const EN: UiStrings = {
       textBox: 'Text box',
       note: 'Note',
       erase: 'Erase a comment',
+      redact: 'Redact for good',
       rotatePage: 'Turn the page',
       pageUp: 'Move page up',
       pageDown: 'Move page down',
@@ -1938,6 +1948,7 @@ const EN: UiStrings = {
       textBox: 'Click where the text goes, or drag to set its width.',
       note: 'Click where the note goes.',
       erase: 'Click the comment you want to erase.',
+      redact: 'Drag a box over the text or picture to take out of the file for good. A letter the box touches goes whole.',
     },
     noText: 'This page has no text to select. Use the drawing tool.',
     formPrograms: 'This form works out some fields with a program inside it, which we do not run. Check the totals yourself.',
@@ -1956,6 +1967,9 @@ const EN: UiStrings = {
       PDF_TEXT_NO_LETTERS: 'The text has signs that no available font holds.',
       PDF_TEXT_UNREADABLE: 'We could not read this line from the file exactly, so we left it as it is.',
       PDF_IMAGE_FIXED: 'This picture is part of a larger drawing, so it cannot be changed alone.',
+      PDF_REDACT_MARKED:
+        'This page has redaction marks from another program that were never applied. Apply or delete them in that program, then redact here.',
+      PDF_REDACT_UNSAFE: 'We cannot be sure that everything under the box would go on this page, so nothing was changed.',
       PDF_INSERT_PROTECTED: 'The file you chose is protected, so its pages cannot be added.',
       PDF_INSERT_SIGNED: 'The file you chose is signed, and adding its pages would break the signature, so we left it out.',
       PDF_INSERT_BROKEN: 'The file you chose is not a working PDF.',
@@ -1968,6 +1982,10 @@ const EN: UiStrings = {
       `${fonts.join(', ')} is not on your computer or may not be embedded, so we used a similar font.`,
     protectedFile: 'This file is protected, so it cannot be edited here. Reading works as usual.',
     signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
+    redactedElsewhere:
+      'Taken off the page. The file also has bookmarks, comments, links or attachments that may hold the same words, so check them.',
+    redactedSave:
+      'What you redacted leaves the saved file for good, and we keep no backup of it. Any other copy you have, old .bak files included, still holds it.',
   },
   pdfPages: {
     title: 'Save pages as a new file',

@@ -289,6 +289,11 @@ pub enum PdfEditOp {
         title: String,
         at: usize,
     },
+    /// Takes everything under `rects` out of the file for good and leaves black boxes there.
+    Redact {
+        page: usize,
+        rects: Vec<[f64; 4]>,
+    },
     /// Fills the form field called `name`.
     SetField {
         name: String,
@@ -433,6 +438,10 @@ pub struct PdfEditResult {
     /// The form works out some fields with a program that is not run here.
     #[serde(default)]
     pub has_form_programs: bool,
+    /// Text taken out by [`PdfEditOp::Redact`] may still be in a bookmark, a comment, a link
+    /// or an attached file.
+    #[serde(default)]
+    pub redacted_text_elsewhere: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

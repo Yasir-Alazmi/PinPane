@@ -11,6 +11,7 @@
     open: boolean;
     fileName: string;
     isReadOnly: boolean;
+    warning?: string | null;
     busy?: boolean;
     exportFormats: SaveExportChoice[];
     strings: UiStrings;
@@ -25,6 +26,7 @@
     open,
     fileName,
     isReadOnly,
+    warning = null,
     busy = false,
     exportFormats,
     strings,
@@ -119,6 +121,16 @@
       </div>
     {/if}
 
+    {#if warning}
+      <div
+        class="px-3 py-2 rounded-lg border flex items-start gap-2 text-[11px] leading-relaxed"
+        style="background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);"
+      >
+        <Icon name="alert" size={14} class="shrink-0 mt-0.5" />
+        <span>{warning}</span>
+      </div>
+    {/if}
+
     <div class="pin-card-group overflow-hidden">
       <!-- Option 1: Replace Original -->
       <button
@@ -138,9 +150,12 @@
           <span class="block text-xs font-semibold" style="color: var(--pin-text);">
             {strings.saveReplaceOriginal}
           </span>
-          <span class="block text-[11px] leading-snug" style="color: var(--pin-text-muted);">
-            {strings.saveReplaceOriginalDesc}
-          </span>
+          <!-- It promises a backup, which a file with a warning may not get. -->
+          {#if !warning}
+            <span class="block text-[11px] leading-snug" style="color: var(--pin-text-muted);">
+              {strings.saveReplaceOriginalDesc}
+            </span>
+          {/if}
         </span>
       </button>
 

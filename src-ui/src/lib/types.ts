@@ -475,6 +475,8 @@ export type PdfEditOp =
   | { op: 'addImage'; page: number; rect: PageRect; png: string }
   | { op: 'deleteImage'; page: number; rect: PageRect }
   | { op: 'deleteComment'; page: number; index: number }
+  /** Takes everything under `rects` out of the file for good. */
+  | { op: 'redact'; page: number; rects: PageRect[] }
   | { op: 'movePages'; pages: number[]; to: number }
   | { op: 'rotatePages'; pages: number[]; degrees: number }
   | { op: 'deletePages'; pages: number[] }
@@ -511,6 +513,8 @@ export interface ShownPdf extends DocumentMeta {
   standInFonts: string[];
   fields: PdfField[];
   hasFormPrograms: boolean;
+  /** Redacted text may still be in a bookmark, a comment, a link or an attached file. */
+  redactedTextElsewhere: boolean;
 }
 
 export interface SavePdfResult {

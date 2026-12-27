@@ -26,6 +26,7 @@ export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
   { id: 'textBox', icon: 'textBox', key: 'T' },
   { id: 'note', icon: 'stickyNote', key: 'N' },
   { id: 'erase', icon: 'eraser', key: 'E' },
+  { id: 'redact', icon: 'redact', key: 'R', needs: 'redact' },
 ];
 
 export const PDF_FILE_ACTIONS: PdfCommand<PdfFileAction>[] = [

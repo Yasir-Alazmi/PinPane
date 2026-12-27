@@ -20,6 +20,21 @@ use crate::state::AppState;
 
 const BASE_NAME: &str = "base.pdf";
 static RESULT_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Ends the name of a result that text was taken out of for good.
+const REDACTED: &str = "-redacted.pdf";
+
+fn result_name(seq: u64, ops: &[PdfEditOp]) -> String {
+    if ops.iter().any(|op| matches!(op, PdfEditOp::Redact { .. })) {
+        format!("{seq}{REDACTED}")
+    } else {
+        format!("{seq}.pdf")
+    }
+}
+
+/// Saving over the file keeps no copy of what it was when that would keep the redacted text.
+fn may_keep_a_backup(shown: &Path) -> bool {
+    !shown.to_string_lossy().ends_with(REDACTED)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +106,8 @@ pub struct ShownPdf {
     pub stand_in_fonts: Vec<String>,
     pub fields: Vec<PdfField>,
     pub has_form_programs: bool,
+    /// Redacted text may still be in a bookmark, a comment, a link or an attached file.
+    pub redacted_text_elsewhere: bool,
 }
 
 /// The text and the pictures of a page, as shown now, that can be edited.
@@ -133,7 +150,7 @@ pub async fn apply_pdf_edits(
         let base = base_copy(&dir, &original)?;
         // A new name each time: a large file stays open in the viewer until the next one is.
         let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let shown = dir.join(format!("{seq}.pdf"));
+        let shown = dir.join(result_name(seq, &ops));
         // Without changes too: the add-on says here whether this file can be edited at all.
         let edited = packs.edit_pdf(&base, &shown, ops, Some(&app))?;
         let opened = pdf_actor
@@ -158,6 +175,7 @@ pub async fn apply_pdf_edits(
         stand_in_fonts: edited.stand_in_fonts,
         fields: edited.fields,
         has_form_programs: edited.has_form_programs,
+        redacted_text_elsewhere: edited.redacted_text_elsewhere,
     })
 }
 
@@ -277,7 +295,7 @@ pub async fn save_pdf_edits(
     let in_place = copy_to
         .as_ref()
         .is_none_or(|path| *path == entry.original_path);
-    let backup = if in_place {
+    let backup = if in_place && may_keep_a_backup(&shown) {
         BackupPolicy::from_settings(settings.edit_create_backup, &settings.edit_backup_policy)
     } else {
         BackupPolicy::Disabled
@@ -364,6 +382,14 @@ mod tests {
         assert_eq!(part_path(&root, "a", &[0, 1, 2]), root.join("a 1-3 (3).pdf"));
         fs::remove_dir_all(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn a_redacted_result_is_saved_without_a_backup_of_the_text() {
+        let turn = PdfEditOp::RotatePages { pages: vec![0], degrees: 90 };
+        let redact = PdfEditOp::Redact { page: 0, rects: vec![[0.1, 0.1, 0.2, 0.1]] };
+        assert!(may_keep_a_backup(Path::new(&result_name(1, std::slice::from_ref(&turn)))));
+        assert!(!may_keep_a_backup(&Path::new("dir").join(result_name(2, &[redact, turn]))));
     }
 
     #[test]

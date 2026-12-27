@@ -1226,6 +1226,7 @@
       open={pdfEdit.saveQuestion !== null}
       fileName={tab.meta.title}
       isReadOnly={pdfEdit.readOnly}
+      warning={pdfEdit.saveQuestion?.redacted ? strings.pdfEdit.redactedSave : null}
       busy={pdfEdit.saving}
       exportFormats={[]}
       {strings}
