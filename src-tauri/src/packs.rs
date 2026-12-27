@@ -596,19 +596,25 @@ impl PackManager {
         locale: &str,
         settings_token: &str,
     ) -> Result<Vec<String>, String> {
-        let mut files = self.guide(pack_id).images;
+        let guide = self.guide(pack_id);
         let mut urls = Vec::new();
-        for file in files.remove(locale).unwrap_or_default() {
-            let path = self.guide_file(&file, settings_token).await?;
+        for file in pack_sdk::for_locale(&guide.images, locale).into_iter().flatten() {
+            let path = self.guide_file(file, settings_token).await?;
             urls.push(pack_catalog::webp_data_url(&path)?);
         }
         Ok(urls)
     }
 
-    pub async fn sample_path(&self, pack_id: &str, settings_token: &str) -> Result<PathBuf, String> {
-        let sample = self.guide(pack_id).sample;
-        let file = sample.ok_or_else(|| format!("Add-on '{pack_id}' has no sample file"))?;
-        self.guide_file(&file, settings_token).await
+    pub async fn sample_path(
+        &self,
+        pack_id: &str,
+        locale: &str,
+        settings_token: &str,
+    ) -> Result<PathBuf, String> {
+        let guide = self.guide(pack_id);
+        let file = pack_sdk::for_locale(&guide.samples, locale)
+            .ok_or_else(|| format!("Add-on '{pack_id}' has no sample file"))?;
+        self.guide_file(file, settings_token).await
     }
 
     fn guide(&self, pack_id: &str) -> RemotePackGuide {

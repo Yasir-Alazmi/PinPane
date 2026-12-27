@@ -153,12 +153,17 @@ pub struct RemotePackEntry {
     pub guide: RemotePackGuide,
 }
 
-/// What the add-on's page shows before installing; `images` maps a locale to one picture per step.
+/// What the add-on's page shows, by locale: one picture per step, and a file to try it on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RemotePackGuide {
     pub images: BTreeMap<String, Vec<RemotePackFile>>,
-    pub sample: Option<RemotePackFile>,
+    pub samples: BTreeMap<String, RemotePackFile>,
+}
+
+/// The entry for `locale`, or the English one for a language that has none yet.
+pub fn for_locale<'a, T>(by_locale: &'a BTreeMap<String, T>, locale: &str) -> Option<&'a T> {
+    by_locale.get(locale).or_else(|| by_locale.get("en"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,7 +554,7 @@ mod tests {
             },
             "guide": {
               "images": { "ar": [{ "url": "https://example.invalid/office-engine-ar-1.webp", "sha256": "bb" }] },
-              "sample": null
+              "samples": { "en": { "url": "https://example.invalid/office-engine-sample-en.docx", "sha256": "cc" } }
             }
           }]
         }"#;
@@ -560,7 +565,11 @@ mod tests {
             .ok_or("office-engine entry missing")?;
         assert_eq!(entry.protocol_version, PROTOCOL_VERSION);
         assert_eq!(entry.guide.images["ar"].len(), 1);
-        assert_eq!(entry.guide.sample, None);
+        let samples = &entry.guide.samples;
+        assert_eq!(for_locale(samples, "en").map(|f| f.sha256.as_str()), Some("cc"));
+        assert_eq!(for_locale(samples, "fr"), for_locale(samples, "en"));
+        assert_eq!(for_locale(&entry.guide.images, "ar").map(Vec::len), Some(1));
+        assert_eq!(for_locale(&entry.guide.images, "en"), None);
         let artifact = entry
             .platforms
             .get("windows-x86_64")

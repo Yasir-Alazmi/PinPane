@@ -39,13 +39,14 @@ pub async fn pack_guide_images(
 #[tauri::command]
 pub async fn pack_sample_path(
     pack_id: String,
+    locale: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let token = state
         .read_settings()
         .map(|s| s.github_update_token)
         .unwrap_or_default();
-    let path = state.packs.sample_path(&pack_id, &token).await?;
+    let path = state.packs.sample_path(&pack_id, &locale, &token).await?;
     Ok(path.to_string_lossy().into_owned())
 }
 

@@ -15,7 +15,11 @@ export interface AddonInfo {
   title: string;
   summary: string;
   desc: string;
+  /** What it does, then the file types it does it for. */
+  formats?: Array<[string, string]>;
   steps?: string[];
+  /** Keys, then what they do. */
+  shortcuts?: Array<[string, string]>;
   memoryOpen?: string;
   internet?: string;
   access?: string;
@@ -422,6 +426,7 @@ export interface UiStrings {
   addonNothing: string;
   addonNotYetTitle: string;
   addonGuideLater: string;
+  addonShortcutsTitle: string;
   addonTrySample: string;
   addonSampleFailed: string;
   addonUntrusted: string;
@@ -923,22 +928,45 @@ const AR: UiStrings = {
           title: 'محرر النصوص وMarkdown',
           summary: 'عدّل ملفات Markdown والنصوص',
           desc: 'يأتي مع البرنامج، ولا يُحمَّل إلا حين تبدأ التحرير.',
+          formats: [
+            ['يعدّل', 'MD, TXT, JSON, TOML, YAML, LOG, INI, CONF'],
+          ],
+          shortcuts: [
+            ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
+            ['Ctrl + S', 'حفظ'],
+            ['Ctrl + Shift + S', 'حفظ باسم'],
+            ['Ctrl + F', 'بحث'],
+            ['Ctrl + H', 'بحث واستبدال'],
+          ],
         };
       case 'office-engine':
         return {
-          title: 'عارض Word وPowerPoint',
-          summary: 'افتح المستندات والعروض، وحوّلها إلى PDF',
-          desc: 'يفتح ملفات Word وPowerPoint داخل البرنامج، ويضيف إلى العجلة تحويلها إلى PDF.',
+          title: 'عارض ومحوّل الملفات',
+          summary: 'يعرض ملفات Word وPowerPoint، ويحوّلها إلى PDF أو صور أو نص',
+          desc: 'يعرض الملف داخل البرنامج بلا حاجة إلى Office، ويحوّله من العجلة. أما ملفات PDF والصور والجداول فيعرضها البرنامج ويحوّلها دون هذه الإضافة.',
+          formats: [
+            ['يعرض', 'DOCX, PPTX'],
+            ['يعرض النص فقط من', 'DOC, PPT'],
+            ['يحوّل DOCX وPPTX إلى', 'PDF, PNG, JPG, TXT'],
+            ['يحوّل DOC وPPT إلى', 'TXT'],
+          ],
           steps: [
             'ثبّت الإضافة، ثم افتح ملف Word أو PowerPoint كأي ملف آخر.',
             'تصفّح الصفحات وابحث داخلها.',
-            'لتحويل الملف، اسحبه وافتح العجلة واختر PDF.',
+            'لتحويل الملف، اسحبه وافتح العجلة، ثم أفلته على PDF أو PNG أو JPG أو TXT.',
+          ],
+          shortcuts: [
+            ['Ctrl + F', 'بحث داخل المستند'],
+            ['Ctrl + Wheel', 'تكبير وتصغير'],
+            ['Home / End', 'أول صفحة أو آخر صفحة'],
+            ['Ctrl + \\', 'عرض ملفين جنبًا إلى جنب'],
           ],
           memoryOpen: '30 إلى 280 م.ب أثناء التحويل، ثم تُغلق',
           internet: 'لا، إلا عند تنزيلها',
           access: 'الملف الذي تفتحه أو تحوّله',
           notYet: [
             'لا تعدّل الملف، بل تعرضه وتحوّله فقط.',
+            'التحويل يعمل على Windows فقط، لأنه من العجلة.',
             'قد يختلف شكل المستندات المعقدة قليلًا عن Word.',
           ],
         };
@@ -947,10 +975,26 @@ const AR: UiStrings = {
           title: 'محرر PDF',
           summary: 'علّق على الملف ورتّب صفحاته',
           desc: 'يعدّل ملف PDF نفسه: تظليل ورسم وملاحظات ومربعات نص، وترتيب الصفحات وتدويرها وحذفها.',
+          formats: [
+            ['يعدّل', 'PDF'],
+          ],
           steps: [
             'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
             'اختر أداة: ظلّل النص، أو ارسم، أو اكتب ملاحظة.',
             'رتّب الصفحات بسحب صورها المصغّرة، ثم احفظ.',
+          ],
+          shortcuts: [
+            ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
+            ['H', 'تظليل'],
+            ['U', 'تسطير'],
+            ['K', 'شطب'],
+            ['D', 'رسم'],
+            ['T', 'مربع نص'],
+            ['N', 'ملاحظة'],
+            ['E', 'ممحاة'],
+            ['V', 'مؤشر التحديد'],
+            ['Ctrl + Z / Ctrl + Y', 'تراجع أو إعادة'],
+            ['Ctrl + S', 'حفظ'],
           ],
           internet: 'لا، إلا عند تنزيلها',
           access: 'الملف الذي تعدّله',
@@ -1005,6 +1049,7 @@ const AR: UiStrings = {
   addonNothing: 'صفر',
   addonNotYetTitle: 'ما لا تفعله بعد',
   addonGuideLater: 'يظهر الشرح بالخطوات حين تجهز الإضافة.',
+  addonShortcutsTitle: 'الاختصارات',
   addonTrySample: 'جرّبها على ملف مثال',
   addonSampleFailed: 'تعذّر تنزيل ملف المثال. تحقّق من الاتصال ثم أعد المحاولة.',
   addonUntrusted: 'لم نتأكد أن قائمة الإضافات صادرة منّا، فلم يُثبَّت شيء. حدّث البرنامج ثم أعد المحاولة.',
@@ -1569,22 +1614,45 @@ const EN: UiStrings = {
           title: 'Text and Markdown editor',
           summary: 'Edit Markdown and text files',
           desc: 'Comes with the app and loads only when you start editing.',
+          formats: [
+            ['Edits', 'MD, TXT, JSON, TOML, YAML, LOG, INI, CONF'],
+          ],
+          shortcuts: [
+            ['Ctrl + E', 'Start editing, or return to reading'],
+            ['Ctrl + S', 'Save'],
+            ['Ctrl + Shift + S', 'Save as'],
+            ['Ctrl + F', 'Find'],
+            ['Ctrl + H', 'Find and replace'],
+          ],
         };
       case 'office-engine':
         return {
-          title: 'Word and PowerPoint viewer',
-          summary: 'Open documents and slides, and turn them into PDF',
-          desc: 'Opens Word and PowerPoint files inside the app, and lets the wheel turn them into PDF.',
+          title: 'File viewer and converter',
+          summary: 'Shows Word and PowerPoint files, and turns them into PDF, pictures or text',
+          desc: 'Shows the file inside the app without needing Office, and converts it from the wheel. PDFs, pictures and sheets are shown and converted without this add-on.',
+          formats: [
+            ['Shows', 'DOCX, PPTX'],
+            ['Shows only the text of', 'DOC, PPT'],
+            ['Converts DOCX and PPTX to', 'PDF, PNG, JPG, TXT'],
+            ['Converts DOC and PPT to', 'TXT'],
+          ],
           steps: [
             'Install the add-on, then open a Word or PowerPoint file like any other file.',
             'Browse the pages and search inside them.',
-            'To convert the file, drag it, open the wheel and choose PDF.',
+            'To convert the file, drag it, open the wheel, then drop it on PDF, PNG, JPG or TXT.',
+          ],
+          shortcuts: [
+            ['Ctrl + F', 'Find in the document'],
+            ['Ctrl + Wheel', 'Zoom in and out'],
+            ['Home / End', 'First or last page'],
+            ['Ctrl + \\', 'Show two files side by side'],
           ],
           memoryOpen: '30 to 280 MB while converting, then it closes',
           internet: 'No, only to download it',
           access: 'The file you open or convert',
           notYet: [
             'It does not edit the file; it only shows and converts it.',
+            'Converting works on Windows only, because it uses the wheel.',
             'Complex documents may look slightly different from Word.',
           ],
         };
@@ -1593,10 +1661,26 @@ const EN: UiStrings = {
           title: 'PDF editor',
           summary: 'Comment on the file and arrange its pages',
           desc: 'Edits the PDF itself: highlights, drawings, notes and text boxes, and moves, turns or deletes pages.',
+          formats: [
+            ['Edits', 'PDF'],
+          ],
           steps: [
             'Open a PDF, then press Edit at the top of the page.',
             'Choose a tool: highlight text, draw, or write a note.',
             'Drag the thumbnails to reorder pages, then save.',
+          ],
+          shortcuts: [
+            ['Ctrl + E', 'Start editing, or return to reading'],
+            ['H', 'Highlight'],
+            ['U', 'Underline'],
+            ['K', 'Strike out'],
+            ['D', 'Draw'],
+            ['T', 'Text box'],
+            ['N', 'Note'],
+            ['E', 'Eraser'],
+            ['V', 'Select'],
+            ['Ctrl + Z / Ctrl + Y', 'Undo or redo'],
+            ['Ctrl + S', 'Save'],
           ],
           internet: 'No, only to download it',
           access: 'The file you edit',
@@ -1651,6 +1735,7 @@ const EN: UiStrings = {
   addonNothing: 'None',
   addonNotYetTitle: 'What it does not do yet',
   addonGuideLater: 'The step-by-step guide appears when the add-on is ready.',
+  addonShortcutsTitle: 'Shortcuts',
   addonTrySample: 'Try it on a sample file',
   addonSampleFailed: 'The sample file could not be downloaded. Check your connection and try again.',
   addonUntrusted: 'We could not confirm that the add-on list comes from us, so nothing was installed. Update the app and try again.',

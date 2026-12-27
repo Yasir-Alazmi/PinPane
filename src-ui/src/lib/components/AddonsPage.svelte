@@ -100,7 +100,7 @@
   async function trySample(id: string) {
     sampleFailed = false;
     try {
-      await onOpenFile?.(await packSamplePath(id));
+      await onOpenFile?.(await packSamplePath(id, locale));
     } catch {
       sampleFailed = true;
     }
@@ -245,6 +245,17 @@
     <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
   {/if}
 
+  {#if info.formats}
+    <dl class="pin-card-group">
+      {#each info.formats as [does, types] (does)}
+        <div class="px-3.5 py-2 flex justify-between gap-4">
+          <dt class="font-medium">{does}</dt>
+          <dd class="text-end mono-data" dir="ltr">{types}</dd>
+        </div>
+      {/each}
+    </dl>
+  {/if}
+
   {#if info.steps}
     <ol class="space-y-3">
       {#each info.steps as step, i (i)}
@@ -284,6 +295,26 @@
     </div>
   {/if}
 
+  {#if info.shortcuts}
+    <section class="space-y-2">
+      <h3 class="font-semibold">{strings.addonShortcutsTitle}</h3>
+      <dl class="pin-card-group">
+        {#each info.shortcuts as [keys, action] (action)}
+          <div class="px-3.5 py-2 flex items-center justify-between gap-4">
+            <dt style="color: var(--pin-text-muted);">{action}</dt>
+            <dd>
+              <kbd
+                dir="ltr"
+                class="px-2 py-0.5 rounded-md border text-[11px] mono-data shrink-0"
+                style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
+              >{keys}</kbd>
+            </dd>
+          </div>
+        {/each}
+      </dl>
+    </section>
+  {/if}
+
   {@const rows = facts(pack, info)}
   <dl class="pin-card-group">
     {#each rows as [name, value] (name)}
@@ -292,12 +323,14 @@
         <dd class="font-medium text-end"><bdi>{value}</bdi></dd>
       </div>
     {/each}
-    <div class="px-3.5 py-2 flex justify-between gap-4">
-      <dt style="color: var(--pin-text-muted);">{strings.addonFactFormats}</dt>
-      <dd class="font-medium text-end mono-data" dir="ltr">
-        {pack.supportedExtensions.join(', ').toUpperCase()}
-      </dd>
-    </div>
+    {#if !info.formats}
+      <div class="px-3.5 py-2 flex justify-between gap-4">
+        <dt style="color: var(--pin-text-muted);">{strings.addonFactFormats}</dt>
+        <dd class="font-medium text-end mono-data" dir="ltr">
+          {pack.supportedExtensions.join(', ').toUpperCase()}
+        </dd>
+      </div>
+    {/if}
   </dl>
 
   {#if info.notYet}

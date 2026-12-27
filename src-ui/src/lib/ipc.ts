@@ -187,8 +187,8 @@ export async function packGuideImages(packId: string, locale: string): Promise<s
   return invoke<string[]>('pack_guide_images', { packId, locale });
 }
 
-export async function packSamplePath(packId: string): Promise<string> {
-  return invoke<string>('pack_sample_path', { packId });
+export async function packSamplePath(packId: string, locale: string): Promise<string> {
+  return invoke<string>('pack_sample_path', { packId, locale });
 }
 
 export async function installPack(packId: string): Promise<PackStatusInfo> {

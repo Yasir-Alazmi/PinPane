@@ -590,7 +590,7 @@ jobs:
             throw new Error('No optional pack manifests (*.pack.json) found across any platform.');
           }
 
-          // addons/<pack id>/ holds the pictures (<locale>-<step>.webp), the sample file, and
+          // addons/<pack id>/ holds pictures (<locale>-<step>.webp), files to try (sample-<locale>.*), and
           // <platform>.pack.json for an add-on that is built elsewhere and already uploaded.
           const crypto = require('node:crypto');
           const { execFileSync } = require('node:child_process');
@@ -609,7 +609,7 @@ jobs:
           }
           const guideFor = (packId) => {
             const dir = path.join('addons', packId);
-            const guide = { images: {}, sample: null };
+            const guide = { images: {}, samples: {} };
             if (!fs.existsSync(dir)) return guide;
             for (const name of fs.readdirSync(dir).sort()) {
               if (name.endsWith('.pack.json')) continue;
@@ -619,10 +619,11 @@ jobs:
                 url: `https://github.com/${repo}/releases/download/${tag}/${assetName}`,
                 sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
               };
-              const picture = /^(ar|en)-\d\.webp$/.exec(name);
+              const picture = /^([a-z]{2})-\d\.webp$/.exec(name);
               if (picture) (guide.images[picture[1]] ??= []).push(file);
-              else if (/^sample\.[a-z0-9]+$/.test(name)) guide.sample = file;
-              else throw new Error(`Unexpected add-on guide file: ${dir}/${name}`);
+              const sample = /^sample-([a-z]{2})\.[a-z0-9]+$/.exec(name);
+              if (sample) guide.samples[sample[1]] = file;
+              if (!picture && !sample) throw new Error(`Unexpected add-on guide file: ${dir}/${name}`);
               fs.mkdirSync('guide-assets', { recursive: true });
               fs.writeFileSync(path.join('guide-assets', assetName), bytes);
               uploadFiles.push(path.join('guide-assets', assetName));
