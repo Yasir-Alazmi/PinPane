@@ -67,6 +67,7 @@
     writePdf,
     type PdfEditHost,
   } from './lib/stores/pdfEdit.svelte';
+  import { CONTENT_CAPABILITY } from './lib/pdfCommands';
   import {
     DEFAULT_SETTINGS,
     type DocumentFormat,
@@ -1225,7 +1226,11 @@
   const pdfEditHost: PdfEditHost = {
     strings: () => strings,
     asksWhereToSave: () => settings.editSaveMode === 'safeCopyPrompt',
+    canEditContent: () =>
+      packs.some((p) => p.id === 'pdf-editor' && p.capabilities.includes(CONTENT_CAPABILITY)),
     onShown: (meta) => {
+      // What an earlier step was refused for is past once a step works.
+      if (statusNotice?.tone === 'error') statusNotice = null;
       tabs = tabs.map((t) =>
         t.meta.id === meta.id
           ? { ...t, meta, currentPage: Math.min(t.currentPage, Math.max(0, meta.pageCount - 1)) }

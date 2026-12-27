@@ -441,6 +441,15 @@ export interface PdfAnnotation {
 /** Red, green, blue from 0 to 1. */
 export type PdfRgb = [number, number, number];
 
+/** `[x, y, width, height]` as fractions of the displayed page from its top-left corner. */
+export type PageRect = [number, number, number, number];
+
+/** What can be edited on a PDF page. Text comes in lines, or cells of a table. */
+export interface PdfPageContent {
+  texts: { rect: PageRect; text: string; size: number }[];
+  images: PageRect[];
+}
+
 /** Places are fractions of the displayed page from its top-left corner; sizes and widths are points. */
 export type PdfEditOp =
   | {
@@ -460,6 +469,9 @@ export type PdfEditOp =
       size: number;
       color: PdfRgb;
     }
+  | { op: 'replaceText'; page: number; rect: PageRect; old: string; text: string }
+  | { op: 'placeImage'; page: number; from: PageRect; to: PageRect }
+  | { op: 'deleteImage'; page: number; rect: PageRect }
   | { op: 'deleteComment'; page: number; index: number }
   | { op: 'movePages'; pages: number[]; to: number }
   | { op: 'rotatePages'; pages: number[]; degrees: number }

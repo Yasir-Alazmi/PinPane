@@ -92,7 +92,7 @@ impl SidecarPack {
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
-            Self::Pdf => vec!["edit".to_owned()],
+            Self::Pdf => vec!["edit".to_owned(), "editContent".to_owned()],
         }
     }
 }

@@ -465,6 +465,11 @@ export interface UiStrings {
     add: string;
     eraseThis: string;
     lastPage: string;
+    imageHere: string;
+    deleteImage: string;
+    /** The words by which the add-on names why it left the page as it was. */
+    refused: Record<string, string>;
+    standInFont: (fonts: string[]) => string;
     protectedFile: string;
     signedFile: string;
   };
@@ -973,18 +978,19 @@ const AR: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'محرر PDF',
-          summary: 'علّق على الملف ورتّب صفحاته',
-          desc: 'يعدّل ملف PDF نفسه: تظليل ورسم وملاحظات ومربعات نص، وترتيب الصفحات وتدويرها وحذفها.',
+          summary: 'عدّل نص الملف وصوره، وعلّق عليه',
+          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ومعه تظليل ورسم وملاحظات، وترتيب الصفحات وتدويرها وحذفها.',
           formats: [
             ['يعدّل', 'PDF'],
           ],
           steps: [
             'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
-            'اختر أداة: ظلّل النص، أو ارسم، أو اكتب ملاحظة.',
+            'اختر «تعديل النص والصور» ثم اضغط سطرًا أو صورة، أو اختر التظليل أو الرسم أو الملاحظة.',
             'رتّب الصفحات بسحب صورها المصغّرة، ثم احفظ.',
           ],
           shortcuts: [
             ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
+            ['X', 'تعديل النص والصور'],
             ['H', 'تظليل'],
             ['U', 'تسطير'],
             ['K', 'شطب'],
@@ -999,7 +1005,8 @@ const AR: UiStrings = {
           internet: 'لا، إلا عند تنزيلها',
           access: 'الملف الذي تعدّله',
           notYet: [
-            'لا تغيّر النص والصور الموجودة في الصفحة.',
+            'يُعدَّل النص سطرًا سطرًا، ولا تنتقل الكلمات الزائدة إلى السطر التالي.',
+            'لا يتغير سطر فيه أكثر من لون أو خط، ولا نص الصفحات الممسوحة ضوئيًا.',
             'لا تملأ النماذج ولا توقّع.',
             'لا تعدّل الملفات المحمية بكلمة مرور ولا الموقّعة.',
           ],
@@ -1124,6 +1131,7 @@ const AR: UiStrings = {
     colorNames: ['أصفر', 'أخضر', 'أزرق', 'أحمر', 'أسود'],
     commands: {
       select: 'تحديد',
+      content: 'تعديل النص والصور',
       highlight: 'تظليل النص',
       underline: 'خط تحت النص',
       strikeOut: 'شطب النص',
@@ -1138,6 +1146,7 @@ const AR: UiStrings = {
     },
     hints: {
       select: 'اختر أداة، أو اسحب الصور المصغّرة لترتيب الصفحات.',
+      content: 'اضغط سطرًا لتغيير كلماته، أو صورة لنقلها أو تكبيرها أو حذفها.',
       highlight: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
       underline: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
       strikeOut: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
@@ -1151,6 +1160,19 @@ const AR: UiStrings = {
     add: 'إضافة',
     eraseThis: 'امسح هذا التعليق',
     lastPage: 'لا بد أن تبقى صفحة واحدة على الأقل.',
+    imageHere: 'صورة',
+    deleteImage: 'احذف الصورة',
+    refused: {
+      PDF_TEXT_TOO_LONG: 'النص الجديد أطول من مكانه في السطر. اختصره قليلًا.',
+      PDF_TEXT_MIXED: 'في هذا السطر أكثر من لون أو حجم أو خط، فلا يمكن تعديله بلا تغيير شكله.',
+      PDF_TEXT_SCANNED: 'هذه الصفحة صورة ممسوحة، والنص فيها مخفي خلف الصورة، فلا يمكن تعديله.',
+      PDF_TEXT_VERSE: 'هذا السطر فيه آية بالرسم العثماني. لا نعيد كتابتها حتى لا يتغير تشكيلها.',
+      PDF_TEXT_NO_LETTERS: 'في النص رموز لا يملكها أي خط متاح.',
+      PDF_TEXT_UNREADABLE: 'لم نستطع قراءة هذا السطر من الملف بدقة، فتركناه كما هو.',
+      PDF_IMAGE_FIXED: 'هذه الصورة جزء من رسم مركّب، فلا يمكن تعديلها وحدها.',
+    },
+    standInFont: (fonts) =>
+      `الخط ${fonts.join('، ')} غير موجود على جهازك أو لا يسمح بالتضمين، فاستخدمنا خطًا قريبًا منه.`,
     protectedFile: 'هذا الملف محمي، فلا يمكن تعديله هنا. القراءة تعمل كالمعتاد.',
     signedFile: 'هذا الملف موقّع إلكترونيًا، وأي تعديل يُبطل التوقيع. لذلك لا يُعدَّل هنا.',
   },
@@ -1659,18 +1681,19 @@ const EN: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'PDF editor',
-          summary: 'Comment on the file and arrange its pages',
-          desc: 'Edits the PDF itself: highlights, drawings, notes and text boxes, and moves, turns or deletes pages.',
+          summary: 'Change text and pictures, and comment on the file',
+          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also highlights, draws, adds notes, and moves, turns or deletes pages.',
           formats: [
             ['Edits', 'PDF'],
           ],
           steps: [
             'Open a PDF, then press Edit at the top of the page.',
-            'Choose a tool: highlight text, draw, or write a note.',
+            'Choose “Edit text and pictures” and press a line or a picture, or choose a highlight, drawing or note.',
             'Drag the thumbnails to reorder pages, then save.',
           ],
           shortcuts: [
             ['Ctrl + E', 'Start editing, or return to reading'],
+            ['X', 'Edit text and pictures'],
             ['H', 'Highlight'],
             ['U', 'Underline'],
             ['K', 'Strike out'],
@@ -1685,7 +1708,8 @@ const EN: UiStrings = {
           internet: 'No, only to download it',
           access: 'The file you edit',
           notYet: [
-            'It does not change the text and pictures already on the page.',
+            'Text changes one line at a time; extra words do not move to the next line.',
+            'A line with more than one colour or font, and the text of scanned pages, cannot be changed.',
             'It does not fill in forms or sign.',
             'It does not edit password-protected or signed files.',
           ],
@@ -1810,6 +1834,7 @@ const EN: UiStrings = {
     colorNames: ['Yellow', 'Green', 'Blue', 'Red', 'Black'],
     commands: {
       select: 'Select',
+      content: 'Edit text and pictures',
       highlight: 'Highlight text',
       underline: 'Underline text',
       strikeOut: 'Strike out text',
@@ -1824,6 +1849,7 @@ const EN: UiStrings = {
     },
     hints: {
       select: 'Choose a tool, or drag the thumbnails to reorder pages.',
+      content: 'Click a line to change its words, or a picture to move, resize or delete it.',
       highlight: 'Select text with the mouse to mark it.',
       underline: 'Select text with the mouse to mark it.',
       strikeOut: 'Select text with the mouse to mark it.',
@@ -1837,6 +1863,20 @@ const EN: UiStrings = {
     add: 'Add',
     eraseThis: 'Erase this comment',
     lastPage: 'At least one page has to stay.',
+    imageHere: 'Picture',
+    deleteImage: 'Delete the picture',
+    refused: {
+      PDF_TEXT_TOO_LONG: 'The new text is longer than its place in the line. Shorten it a little.',
+      PDF_TEXT_MIXED:
+        'This line has more than one colour, size or font, so changing it would change its look.',
+      PDF_TEXT_SCANNED: 'This page is a scan with its text hidden behind the picture, so it cannot be changed.',
+      PDF_TEXT_VERSE: 'This line holds a Quran verse. We do not write it again, to keep its signs exact.',
+      PDF_TEXT_NO_LETTERS: 'The text has signs that no available font holds.',
+      PDF_TEXT_UNREADABLE: 'We could not read this line from the file exactly, so we left it as it is.',
+      PDF_IMAGE_FIXED: 'This picture is part of a larger drawing, so it cannot be changed alone.',
+    },
+    standInFont: (fonts) =>
+      `${fonts.join(', ')} is not on your computer or may not be embedded, so we used a similar font.`,
     protectedFile: 'This file is protected, so it cannot be edited here. Reading works as usual.',
     signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
   },

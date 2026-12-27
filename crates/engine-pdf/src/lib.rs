@@ -464,6 +464,11 @@ enum ActorJob {
         page_index: usize,
         reply: mpsc::Sender<DocResult<String>>,
     },
+    ExtractPageContent {
+        doc_id: String,
+        page_index: usize,
+        reply: mpsc::Sender<DocResult<PdfPageContent>>,
+    },
     ExtractPageLines {
         doc_id: String,
         page_index: usize,
@@ -667,6 +672,23 @@ impl PdfActorHandle {
 
         reply_rx.recv().map_err(|_| DocError::EngineFailure {
             detail: "PDFium actor dropped text reply".to_owned(),
+        })?
+    }
+
+    /// What can be edited on a page.
+    pub fn extract_page_content(
+        &self,
+        doc_id: String,
+        page_index: usize,
+    ) -> DocResult<PdfPageContent> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.sender
+            .send(ActorJob::ExtractPageContent { doc_id, page_index, reply: reply_tx })
+            .map_err(|_| DocError::EngineFailure {
+                detail: "PDFium actor channel closed".to_owned(),
+            })?;
+        reply_rx.recv().map_err(|_| DocError::EngineFailure {
+            detail: "PDFium actor dropped content reply".to_owned(),
         })?
     }
 
@@ -901,6 +923,14 @@ fn run_actor_loop(
                     None => Err(DocError::NotFound { id: doc_id }),
                     Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt)
                         .and_then(|pdfium| extract_pdf_page_text(pdfium, &cached_doc, page_index)),
+                };
+                let _ = reply.send(res);
+            }
+            ActorJob::ExtractPageContent { doc_id, page_index, reply } => {
+                let res = match docs.get(&doc_id).cloned() {
+                    None => Err(DocError::NotFound { id: doc_id }),
+                    Some(cached_doc) => ensure_pdfium(&locator, &mut pdfium_opt)
+                        .and_then(|pdfium| extract_pdf_page_content(pdfium, &cached_doc, page_index)),
                 };
                 let _ = reply.send(res);
             }
@@ -1180,6 +1210,7 @@ fn reading_lines(mut glyphs: Vec<Glyph>) -> Vec<Vec<Glyph>> {
         }
     }
     for line in &mut lines {
+        turn_words(line);
         settle_marks(line);
         // Also on a page of English alone, when the file as a whole reads from the right.
         straighten_latin(line);
@@ -1230,6 +1261,37 @@ const SPACE: f32 = 0.12;
 
 const fn is_arabic_mark(c: char) -> bool {
     matches!(c, '\u{064B}'..='\u{0655}' | '\u{0670}')
+}
+
+/// PDFium does not see that a word reads from the right when its leftmost letter is stored as a
+/// joined shape, as in every file that Chrome prints. Such a word comes out backwards, or a part of
+/// it does: its letters go back to where they stand.
+fn turn_words(line: &mut [Glyph]) {
+    let is_part = |g: &Glyph| is_arabic_letter(g.c) || is_arabic_mark(g.c);
+    for word in line.chunk_by_mut(|a, b| is_part(a) && is_part(b)) {
+        let letters = || word.iter().filter(|g| is_arabic_letter(g.c));
+        let is_backwards = |(a, b): (&Glyph, &Glyph)| b.left - a.left > a.size * SPACE;
+        if !letters().zip(letters().skip(1)).any(is_backwards)
+            || !letters().all(|g| g.at.is_some() && is_level(&word[0], g))
+        {
+            continue;
+        }
+        let (mut out, marks): (Vec<Glyph>, Vec<Glyph>) =
+            word.iter().partition(|g| is_arabic_letter(g.c));
+        let middle = |g: &Glyph| f32::midpoint(g.left, g.right);
+        out.sort_by(|a, b| middle(b).total_cmp(&middle(a)));
+        for mark in marks {
+            let from = |g: &Glyph| (middle(g) - middle(&mark)).abs();
+            let letter = (0..out.len())
+                .filter(|&i| is_arabic_letter(out[i].c))
+                .min_by(|&a, &b| from(&out[a]).total_cmp(&from(&out[b])));
+            let place = letter.map_or(0, |i| {
+                i + 1 + out[i + 1..].iter().take_while(|g| is_arabic_mark(g.c)).count()
+            });
+            out.insert(place, mark);
+        }
+        word.copy_from_slice(&out);
+    }
 }
 
 /// Files that draw vowel signs on their own leave them loose between words. Each one goes back
@@ -1291,18 +1353,145 @@ fn straighten_latin(line: &mut Vec<Glyph>) {
         *line = parts.join(&Glyph { c: WORD_CUT, ..line[0] });
         return;
     }
+    if line.iter().any(|g| g.c.is_alphanumeric() && !is_arabic_letter(g.c)) {
+        *line = mixed_order(line);
+    }
+}
+
+/// An Arabic word with its signs, or one other letter, digit or sign.
+#[derive(Debug, Clone, Copy)]
+struct Piece<'a> {
+    glyphs: &'a [Glyph],
+    left: f32,
+    right: f32,
+    /// Its place in the line as PDFium gave it, and how many spaces came before it there.
+    place: usize,
+    word: usize,
+}
+
+impl Piece<'_> {
+    fn c(&self) -> char {
+        self.glyphs.first().map_or(' ', |g| g.c)
+    }
+    fn is_arabic(&self) -> bool {
+        is_arabic_letter(self.c()) || self.c() == 'ـ'
+    }
+    fn is_latin(&self) -> bool {
+        self.c().is_alphabetic() && !self.is_arabic()
+    }
+    fn is_digit(&self) -> bool {
+        self.c().is_numeric()
+    }
+}
+
+/// The reading order of a line that mixes Arabic with English or numbers, from where its pieces
+/// stand: the text that, written again, puts each of them back in its place.
+fn mixed_order(line: &[Glyph]) -> Vec<Glyph> {
+    let mut pieces: Vec<Piece<'_>> = Vec::new();
+    let mut word = 0;
+    let is_one = |a: &Glyph, b: &Glyph| {
+        is_arabic_mark(b.c) || (is_arabic_letter(b.c) && (is_arabic_letter(a.c) || is_arabic_mark(a.c)))
+    };
+    for glyphs in line.chunk_by(is_one) {
+        if glyphs[0].c.is_whitespace() || glyphs[0].c == WORD_CUT {
+            word += 1;
+            continue;
+        }
+        let left = glyphs.iter().map(|g| g.left).fold(f32::MAX, f32::min);
+        let right = glyphs.iter().map(|g| g.right).fold(f32::MIN, f32::max);
+        pieces.push(Piece { glyphs, left, right, place: pieces.len(), word });
+    }
+    let Some(first) = pieces.first().map(|p| p.glyphs[0]) else { return line.to_vec() };
+    if line.iter().any(|g| g.at.is_none() || !is_level(&first, g)) {
+        return line.to_vec();
+    }
+    pieces.sort_by(|a, b| (a.left + a.right).total_cmp(&(b.left + b.right)));
+    let size = pieces.iter().flat_map(|p| p.glyphs).map(|g| g.size).fold(0.0, f32::max);
+    let is_near = |a: &Piece<'_>, b: &Piece<'_>| b.left - a.right < size * CELL_GAP;
+    let mut cells: Vec<_> = pieces.chunk_by(is_near).collect();
+    if reads_from_right(&pieces) {
+        cells.reverse();
+    }
     let mut out: Vec<Glyph> = Vec::with_capacity(line.len());
-    for run in line.chunk_by(|a, b| is_arabic_letter(a.c) == is_arabic_letter(b.c)) {
-        // The signs around the English words belong to the Arabic.
-        let is_inner = |g: &Glyph| g.c.is_ascii_alphanumeric();
-        let start = run.iter().position(is_inner).unwrap_or(0);
-        let end = run.iter().rposition(is_inner).map_or(0, |i| i + 1).max(start);
-        match straightened(&run[start..end]) {
-            Some(turned) => out.extend(run[..start].iter().chain(&turned).chain(&run[end..])),
-            None => out.extend(run),
+    let mut last: Option<Piece<'_>> = None;
+    for piece in cells.into_iter().flat_map(cell_order) {
+        if let Some(last) = last {
+            let gap = (piece.left - last.right).max(last.left - piece.right);
+            // Pieces that were side by side keep the space they had, or had not.
+            if piece.word != last.word && (gap > size * SPACE || piece.place.abs_diff(last.place) == 1) {
+                out.push(Glyph { c: ' ', ..piece.glyphs[0] });
+            }
+        }
+        out.extend(piece.glyphs);
+        last = Some(piece);
+    }
+    out.extend(line.last().filter(|g| g.c == WORD_CUT));
+    out
+}
+
+/// Whether a line of these pieces starts at the right.
+fn reads_from_right(line: &[Piece<'_>]) -> bool {
+    // Arabic at both ends is an Arabic line, however long the English in it is.
+    let mut words = line.iter().filter(|p| p.is_arabic() || p.is_latin());
+    if words.next().is_some_and(Piece::is_arabic) && words.next_back().is_some_and(Piece::is_arabic) {
+        return true;
+    }
+    let count = |n: i32, g: &Glyph| n + i32::from(is_arabic_letter(g.c)) - i32::from(g.c.is_ascii_alphabetic());
+    line.iter().flat_map(|p| p.glyphs).fold(0, count) >= 0
+}
+
+/// Undoes what the Unicode rules for two directions do to a line when it is drawn. `cell` goes
+/// from left to right.
+fn cell_order<'a>(cell: &[Piece<'a>]) -> Vec<Piece<'a>> {
+    if !reads_from_right(cell) {
+        // English with Arabic words in it: each group of them goes from right to left.
+        let mut out = cell.to_vec();
+        for run in out.chunk_by_mut(|a, b| a.is_latin() == b.is_latin()) {
+            let Some(start) = run.iter().position(Piece::is_arabic) else { continue };
+            let end = run.iter().rposition(Piece::is_arabic).map_or(start, |i| i + 1);
+            run[start..end].reverse();
+            straighten_numbers(&mut run[start..end], true);
+        }
+        return out;
+    }
+    let mut out: Vec<Piece<'a>> = cell.iter().rev().copied().collect();
+    let mut after_arabic = false;
+    for run in out.chunk_by_mut(|a, b| a.is_arabic() == b.is_arabic()) {
+        if run[0].is_arabic() {
+            after_arabic = true;
+        } else if run.iter().any(Piece::is_latin) {
+            // The signs around the English words belong to the Arabic.
+            let is_inner = |p: &Piece<'_>| p.is_latin() || p.is_digit();
+            let start = run.iter().position(is_inner).unwrap_or(0);
+            let end = run.iter().rposition(is_inner).map_or(start, |i| i + 1);
+            run[start..end].reverse();
+        } else {
+            straighten_numbers(run, after_arabic);
         }
     }
-    *line = out;
+    out
+}
+
+/// Numbers go from left to right on their own. After an Arabic word a dash or a percent sign is
+/// not a part of them.
+fn straighten_numbers(run: &mut [Piece<'_>], after_arabic: bool) {
+    let mut start = 0;
+    while start < run.len() {
+        let is_part = |i: usize| {
+            let Some(piece) = run.get(i) else { return false };
+            let is_between = |signs: &str| {
+                signs.contains(piece.c()) && i > start && run[i - 1].is_digit() && run.get(i + 1).is_some_and(Piece::is_digit)
+            };
+            let is_split = i > start && run[i - 1].left - piece.right > piece.glyphs[0].size * SPACE;
+            !is_split
+                && (piece.is_digit()
+                    || is_between(".,:/")
+                    || (!after_arabic && (is_between("+-") || "%$€#°".contains(piece.c()))))
+        };
+        let end = (start..run.len()).find(|&i| !is_part(i)).unwrap_or(run.len());
+        run[start..end].reverse();
+        start = end.max(start + 1);
+    }
 }
 
 fn is_level(a: &Glyph, b: &Glyph) -> bool {
@@ -1368,7 +1557,92 @@ pub struct PdfPageLines {
     pub lines: Vec<PdfLine>,
 }
 
+/// Text that is edited as one: a line, or one cell of a table's row.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfTextPiece {
+    /// `[x, y, width, height]` as parts of the page as displayed.
+    pub rect: [f32; 4],
+    pub text: String,
+    /// Points.
+    pub size: f32,
+}
+
+/// The text and the pictures of a page that can be edited.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct PdfPageContent {
+    pub texts: Vec<PdfTextPiece>,
+    /// Places as in [`PdfTextPiece::rect`], cut at the edges of the page. The upper of two pictures
+    /// comes last.
+    pub images: Vec<[f64; 4]>,
+}
+
+impl PdfPageLines {
+    #[must_use]
+    pub fn pieces(&self) -> Vec<PdfTextPiece> {
+        let mut pieces = Vec::new();
+        for line in &self.lines {
+            // Cells are told apart by where words stand: English inside Arabic is not read in the
+            // order it stands.
+            let mut words: Vec<&PdfWord> = line.words.iter().collect();
+            words.sort_by(|a, b| a.left.total_cmp(&b.left));
+            let mut cells: Vec<(f32, f32)> = Vec::new();
+            for word in words {
+                match cells.last_mut() {
+                    Some((_, right)) if word.left - *right < word.size * CELL_GAP => *right = right.max(word.right),
+                    _ => cells.push((word.left, word.right)),
+                }
+            }
+            for (left, right) in cells {
+                let piece: Vec<_> = line.words.iter().filter(|w| (left..=right).contains(&w.left)).collect();
+                let size = piece.iter().map(|w| w.size).fold(0.0, f32::max);
+                let bottom = piece.iter().map(|w| w.baseline).fold(f32::MIN, f32::max);
+                let words: Vec<&str> = piece.iter().map(|w| w.text.as_str()).collect();
+                pieces.push(PdfTextPiece {
+                    rect: [
+                        left / self.width_pt,
+                        (bottom - size * 0.85) / self.height_pt,
+                        (right - left) / self.width_pt,
+                        size * 1.15 / self.height_pt,
+                    ],
+                    text: words.join(" "),
+                    size,
+                });
+            }
+        }
+        pieces
+    }
+}
+
+/// A gap this wide, in letter heights, parts two cells of a table.
+const CELL_GAP: f32 = 1.5;
+
 const WORD_CUT: char = '\u{2}';
+
+fn extract_pdf_page_content(
+    pdfium: &Pdfium,
+    cached: &CachedPdfDoc,
+    page_index: usize,
+) -> DocResult<PdfPageContent> {
+    let texts = extract_pdf_page_lines(pdfium, cached, page_index)?.pieces();
+    let failed = |err: PdfiumError| DocError::EngineFailure {
+        detail: format!("PDF pictures of page {page_index}: {err}"),
+    };
+    let doc = load_pdf_readonly(pdfium, cached).map_err(failed)?;
+    let page = doc.pages().get(i32::try_from(page_index).unwrap_or(i32::MAX)).map_err(failed)?;
+    let (crop_box, turn) = (page_crop_box(&page), page_inherent_rot_deg(&page));
+    let place = |object: PdfPageObject<'_>| {
+        object.as_image_object()?;
+        let area = object.bounds().ok()?;
+        let corner = |x: PdfPoints, y: PdfPoints| {
+            pdf_point_to_display_norm(f64::from(x.value), f64::from(y.value), crop_box, turn)
+        };
+        let (a, b) = (corner(area.left(), area.top()), corner(area.right(), area.bottom()));
+        Some([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()])
+    };
+    let images = page.objects().iter().filter_map(place).collect();
+    Ok(PdfPageContent { texts, images })
+}
 
 fn extract_pdf_page_lines(
     pdfium: &Pdfium,
@@ -1445,7 +1719,8 @@ fn extract_pdf_page_lines(
 /// PDFium writes U+0002 where a word is cut at the end of a line, and some fonts name their
 /// shapes with other control codes. A form feed among them would even start a new page.
 fn is_noise(c: char) -> bool {
-    c.is_control() && !matches!(c, '\r' | '\n' | '\t')
+    // The joiner has no shape either; files give it to the parts of a letter drawn apart.
+    c == '\u{200d}' || c.is_control() && !matches!(c, '\r' | '\n' | '\t')
 }
 
 const fn is_arabic_letter(c: char) -> bool {
@@ -1490,7 +1765,23 @@ fn mend_brackets(line: &str) -> String {
         let turned: String = line.chars().map(turn).collect();
         if fits(&turned) {
             line = turned;
+            continue;
         }
+        // English between two brackets that look the same way: PDFium turned only one of them.
+        let mut letters: Vec<char> = line.chars().collect();
+        let places: Vec<usize> =
+            (0..letters.len()).filter(|&i| letters[i] == open || letters[i] == close).collect();
+        for pair in places.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            let inside = &letters[from + 1..to];
+            if letters[from] == letters[to]
+                && inside.iter().any(char::is_ascii_alphabetic)
+                && !inside.iter().copied().any(is_arabic_letter)
+            {
+                (letters[from], letters[to]) = (open, close);
+            }
+        }
+        line = letters.into_iter().collect();
     }
     line
 }
@@ -1513,8 +1804,14 @@ fn search_all_pdf_pages(
         detail: format!("failed loading PDF for search: {err}"),
     })?;
 
-    let has_lam_alef = ["لا", "لأ", "لإ", "لآ"].iter().any(|pair| needle.contains(pair));
-    let bones = has_lam_alef.then(|| without_lam_alef(&needle));
+    // The words of an Arabic needle, each as PDFium may hand it over: see `turn_shapes` and
+    // `turn_words`.
+    let bones: Vec<[String; 2]> = needle
+        .split_whitespace()
+        .filter(|word| word.chars().any(is_arabic_letter))
+        .map(without_lam_alef)
+        .map(|word| [word.chars().rev().collect(), word])
+        .collect();
     let pages = doc.pages();
     let count = pages.len();
     let mut matches = Vec::new();
@@ -1522,11 +1819,12 @@ fn search_all_pdf_pages(
         if let Ok(page) = pages.get(idx) {
             let page_text_hit = page.text().ok().is_some_and(|tp| {
                 let raw = tp.all().to_lowercase();
-                // PDFium hands a joined lam-alef over backwards. Reading a page letter by letter
-                // is slow, so only pages that fit without looking at lams and alefs are read so.
+                // PDFium hands some Arabic over backwards. Reading a page letter by letter is slow, so
+                // only pages that have all the words, either way around, are read so.
                 raw.contains(&needle)
-                    || bones.as_ref().is_some_and(|bones| {
-                        without_lam_alef(&raw).contains(bones)
+                    || (!bones.is_empty() && {
+                        let raw = without_lam_alef(&raw);
+                        bones.iter().all(|word| word.iter().any(|way| raw.contains(way)))
                             && page_lines_text(&tp.chars()).to_lowercase().contains(&needle)
                     })
             });
@@ -3281,6 +3579,10 @@ mod tests {
         // Its own alef and lam, each at its own place, stay as they are.
         assert_eq!(read(&[('أ', 9), ('ل', 8), ('ف', 7)]), "ألف");
         assert_eq!(read(&[('ل', 8), ('أ', 8), ('ن', 7)]), "لأن");
+        // A word handed over backwards, whole or in part, with its sign.
+        assert_eq!(read(&[('ة', 0), ('ق', 2), ('ي', 4), ('د', 6)]), "ديقة");
+        let part = [('ن', 2), ('ا', 4), ('ك', 6), ('م', 8), ('\u{64B}', 2), ('ا', 0)];
+        assert_eq!(read(&part), "مكان\u{64B}ا");
         // A mark drawn over its letter is not a joined shape.
         assert_eq!(read(&[('ت', 9), ('\u{64B}', 9)]), "ت\u{64B}");
         // A loose mark returns to its letter and closes the hole it made; real spaces stay.
@@ -3316,9 +3618,56 @@ mod tests {
         // Every part of a web address, not only its words.
         let address = [('ب', 90), ('\n', 0), ('o', 40), ('.', 32), ('a', 30), ('b', 31)];
         assert_eq!(read(&address), "ب\nab. o");
-        for kept in ["العدد (10) هنا", "أ) أول", "f)x(", "بند )1( و(2)"] {
+        assert_eq!(mend_brackets("منهج )Panel data ) هنا"), "منهج (Panel data ) هنا");
+        for kept in ["أ) أول ب) ثان", "العدد (10) هنا", "أ) أول", "f)x(", "بند )1( و(2)"] {
             assert_eq!(mend_brackets(kept), kept);
         }
+    }
+
+    /// A line given as it stands on the page, from left to right, comes out in reading order.
+    /// Arabic words are handed over as PDFium does: turned around already.
+    #[test]
+    fn numbers_and_signs_in_arabic_lines_come_out_in_reading_order() {
+        let read = |words: &[(&str, f32)]| {
+            let mut glyphs = Vec::new();
+            for &(word, left) in words {
+                let step = |i: usize| f32::from(u16::try_from(i).unwrap_or(0)) * 5.0;
+                let is_arabic = word.chars().any(is_arabic_letter);
+                let count = word.chars().count();
+                if !glyphs.is_empty() {
+                    glyphs.push(Glyph { c: ' ', at: Some((left, 7.0)), left, right: left, size: 10.0, index: 0 });
+                }
+                for (i, c) in word.chars().enumerate() {
+                    let left = left + step(if is_arabic { count - 1 - i } else { i });
+                    glyphs.push(Glyph { c, at: Some((left, 7.0)), left, right: left + 5.0, size: 10.0, index: 0 });
+                }
+            }
+            let lines = reading_lines(glyphs);
+            lines.iter().flatten().map(|g| g.c).collect::<String>()
+        };
+        // "3. دراسة": the dot stands to the left of its number.
+        assert_eq!(read(&[(".3", 40.0), ("دراسة", 10.0)]), "3. دراسة");
+        assert_eq!(read(&[("عام", 50.0), ("،2020", 20.0), ("أثر", 0.0)]), "عام 2020، أثر");
+        // Dots and commas inside a number belong to it, and a range reads from the right.
+        assert_eq!(read(&[("نحو", 50.0), ("104,000", 10.0)]), "نحو 104,000");
+        assert_eq!(read(&[("سنة", 60.0), ("2019-2017", 10.0)]), "سنة 2017-2019");
+        // An English line that ends in Arabic words, handed over from its left.
+        let journal = [("InternationalJournal", 0.0), ("العلمية", 105.0), ("البيان", 145.0), ("مجلة", 180.0)];
+        assert_eq!(read(&journal), "InternationalJournal مجلة البيان العلمية");
+        // English inside Arabic keeps its own order.
+        assert_eq!(read(&[("من", 60.0), ("Open", 20.0), ("AI", 45.0), ("هنا", 0.0)]), "من Open AI هنا");
+    }
+
+    #[test]
+    fn cells_of_a_row_are_pieces_of_their_own() {
+        let word = |text: &str, left, right| PdfWord {
+            text: text.to_owned(), left, right, baseline: 50.0, size: 10.0, bold: false,
+        };
+        let line = |words| PdfLine { words, ..PdfLine::default() };
+        let lines = vec![line(vec![word("اسم", 80.0, 95.0), word("Al", 40.0, 48.0), word("Bo", 51.0, 60.0)])];
+        let page = PdfPageLines { width_pt: 100.0, height_pt: 100.0, lines };
+        let texts: Vec<_> = page.pieces().into_iter().map(|p| p.text).collect();
+        assert_eq!(texts, ["Al Bo", "اسم"]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { UiStrings } from '../i18n';
-  import { PDF_PAGE_ACTIONS, PDF_TOOLS, type PdfPageAction } from '../pdfCommands';
-  import type { PdfEditSession, PdfTool } from '../stores/pdfEdit.svelte';
+  import { PDF_PAGE_ACTIONS, type PdfPageAction } from '../pdfCommands';
+  import { pdfEditTools, type PdfEditSession, type PdfTool } from '../stores/pdfEdit.svelte';
   import type { PdfRgb } from '../types';
   import { cssColor } from '../pdfPlaces';
   import Icon from './Icon.svelte';
@@ -64,7 +64,7 @@
   style="background-color: var(--pin-canvas); border-color: var(--pin-border-subtle); color: var(--pin-text);"
 >
   <div class="flex items-center gap-0.5 shrink-0">
-    {#each PDF_TOOLS as tool (tool.id)}
+    {#each pdfEditTools(session) as tool (tool.id)}
       {@const label = strings.pdfEdit.commands[tool.id]}
       <button
         type="button"
@@ -80,7 +80,7 @@
     {/each}
   </div>
 
-  {#if session.tool !== 'select' && session.tool !== 'erase'}
+  {#if !['select', 'content', 'erase'].includes(session.tool)}
     <div
       class="flex items-center gap-1 shrink-0 ps-2.5 border-s"
       style="border-color: var(--pin-border-subtle);"

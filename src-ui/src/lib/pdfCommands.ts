@@ -11,9 +11,13 @@ interface PdfCommand<Id extends PdfCommandId> {
   key?: string;
 }
 
+/** The add-on's name for changing the page itself: only its newer versions do. */
+export const CONTENT_CAPABILITY = 'editContent';
+
 /** The PDF editing tools, in toolbar order. Names are in `strings.pdfEdit.commands`. */
 export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
   { id: 'select', icon: 'cursor', key: 'V' },
+  { id: 'content', icon: 'edit', key: 'X' },
   { id: 'highlight', icon: 'highlighter', key: 'H' },
   { id: 'underline', icon: 'underline', key: 'U' },
   { id: 'strikeOut', icon: 'strikethrough', key: 'K' },

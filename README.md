@@ -54,12 +54,13 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
   *(Optional **Direct Save** mode is available in Settings.)*
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
 
-### PDF Comments, Drawing & Pages (Windows, optional add-on)
-Install the **PDF editor** add-on (about 2 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
+### PDF Editing: Text, Pictures, Comments & Pages (Windows, optional add-on)
+Install the **PDF editor** add-on (about 3 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
+- **Text and pictures:** press a line to change its words, in Arabic or English, with the letters joined and vowel signs in place; drag a picture to move or resize it, or delete it. A line that cannot be rewritten exactly is left as it is, and PinPane says why.
 - **Mark up:** highlight, underline, strike out, draw, sticky notes and text boxes, in Arabic and English.
 - **Pages:** drag the thumbnails to reorder, turn a page, or delete it, with full undo and redo.
 - **Safe saving:** the original stays untouched until you save, and PinPane asks first when another program changed the file.
-- The add-on is a separate, closed-source program and works offline. Changing the PDF's own text is not supported yet.
+- The add-on is a separate, closed-source program and works offline. Text is edited one line at a time and does not flow to the next line.
 
 ### Split-Screen Dual-Document View (`Ctrl+\`)
 - **Side-by-Side Workspace:** Open any two documents together in the same PinPane window (e.g., PDF + PDF, PDF + Markdown, CSV + JSON, or Image + PDF) from the Titlebar toggle, `Ctrl+\`, or tab right-click (**Open in Split View**).

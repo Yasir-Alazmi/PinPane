@@ -10,6 +10,7 @@ import type {
   PackStatusInfo,
   PdfDocumentDiffSummary,
   PdfEditOp,
+  PdfPageContent,
   PdfPageAnnotationInspection,
   PdfPageDiffResult,
   PdfPageTextInspection,
@@ -335,8 +336,15 @@ export async function checkEditFileStatus(docId: string): Promise<EditFileStatus
 }
 
 /** Show the PDF with all of `ops` applied to the file as it was opened. */
-export async function applyPdfEdits(docId: string, ops: PdfEditOp[]): Promise<DocumentMeta> {
-  return invoke<DocumentMeta>('apply_pdf_edits', { docId, ops });
+export async function applyPdfEdits(
+  docId: string,
+  ops: PdfEditOp[],
+): Promise<DocumentMeta & { standInFonts: string[] }> {
+  return invoke('apply_pdf_edits', { docId, ops });
+}
+
+export async function pdfPageContent(docId: string, pageIndex: number): Promise<PdfPageContent> {
+  return invoke<PdfPageContent>('pdf_page_content', { docId, pageIndex });
 }
 
 export async function savePdfEdits(

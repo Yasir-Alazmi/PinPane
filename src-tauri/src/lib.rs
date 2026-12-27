@@ -160,6 +160,7 @@ pub fn run() {
             text_edit_commands::reload_text_document,
             text_edit_commands::check_edit_file_status,
             pdf_edit_commands::apply_pdf_edits,
+            pdf_edit_commands::pdf_page_content,
             pdf_edit_commands::save_pdf_edits,
             pdf_edit_commands::close_pdf_edits,
             pdf_view_commands::inspect_pdf_page_text,

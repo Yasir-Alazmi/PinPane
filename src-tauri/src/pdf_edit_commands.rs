@@ -11,6 +11,7 @@ use doc_core::{
     AtomicFileWriter, BackupPolicy, DocError, DocumentFormat, DocumentMeta, EditSessionMeta,
     FileFingerprint,
 };
+use engine_pdf::PdfPageContent;
 use pack_sdk::PdfEditOp;
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -72,6 +73,29 @@ fn write_result(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownPdf {
+    #[serde(flatten)]
+    pub meta: DocumentMeta,
+    /// Fonts of edited text that another font stands in for.
+    pub stand_in_fonts: Vec<String>,
+}
+
+/// The text and the pictures of a page, as shown now, that can be edited.
+#[tauri::command]
+pub async fn pdf_page_content(
+    doc_id: String,
+    page_index: usize,
+    state: State<'_, AppState>,
+) -> Result<PdfPageContent, String> {
+    let pdf_actor = state.pdf_actor.clone();
+    tauri::async_runtime::spawn_blocking(move || pdf_actor.extract_page_content(doc_id, page_index))
+        .await
+        .map_err(|e| format!("PDF content task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
 /// Show the PDF with `ops` applied and return what the viewer needs to know about it.
 #[tauri::command]
 pub async fn apply_pdf_edits(
@@ -79,7 +103,7 @@ pub async fn apply_pdf_edits(
     ops: Vec<PdfEditOp>,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<DocumentMeta, String> {
+) -> Result<ShownPdf, String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
     if entry.meta.format != DocumentFormat::Pdf {
         return Err("Only PDF documents can be edited here".to_owned());
@@ -89,17 +113,17 @@ pub async fn apply_pdf_edits(
     let pdf_actor = state.pdf_actor.clone();
     let id = doc_id.clone();
     let original = entry.original_path.clone();
-    let (opened, shown) = tauri::async_runtime::spawn_blocking(move || {
+    let (opened, shown, stand_in_fonts) = tauri::async_runtime::spawn_blocking(move || {
         let base = base_copy(&dir, &original)?;
         // A new name each time: a large file stays open in the viewer until the next one is.
         let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
         let shown = dir.join(format!("{seq}.pdf"));
         // Without changes too: the add-on says here whether this file can be edited at all.
-        packs.edit_pdf(&base, &shown, ops, Some(&app))?;
+        let edited = packs.edit_pdf(&base, &shown, ops, Some(&app))?;
         let opened = pdf_actor
             .open_document(id, shown.clone())
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((opened, shown))
+        Ok::<_, String>((opened, shown, edited.stand_in_fonts))
     })
     .await
     .map_err(|e| format!("PDF edit task failed: {e}"))??;
@@ -110,9 +134,13 @@ pub async fn apply_pdf_edits(
     {
         let _ = fs::remove_file(old);
     }
-    state
+    let meta = state
         .show_pdf_file(&doc_id, &opened, shown)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(ShownPdf {
+        meta,
+        stand_in_fonts,
+    })
 }
 
 /// Save what the viewer shows to the document's own file, or a copy of it to `copy_to`.

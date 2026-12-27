@@ -241,6 +241,24 @@ pub enum PdfEditOp {
         size: f64,
         color: PdfRgb,
     },
+    /// Writes `text` over one piece of a line of the page's own text. `old` is what the app reads
+    /// there, in reading order; the add-on checks that it finds the same letters.
+    ReplaceText {
+        page: usize,
+        rect: [f64; 4],
+        old: String,
+        text: String,
+    },
+    /// `from` is the picture's place as the app shows it.
+    PlaceImage {
+        page: usize,
+        from: [f64; 4],
+        to: [f64; 4],
+    },
+    DeleteImage {
+        page: usize,
+        rect: [f64; 4],
+    },
     /// `index` counts the page's `/Annots` entries.
     DeleteComment {
         page: usize,
@@ -312,6 +330,9 @@ pub struct OfficeExtractTextResult {
 #[serde(rename_all = "camelCase")]
 pub struct PdfEditResult {
     pub page_count: usize,
+    /// Fonts of edited text that another font had to stand in for.
+    #[serde(default)]
+    pub stand_in_fonts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

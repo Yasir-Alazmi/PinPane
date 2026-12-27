@@ -6,11 +6,12 @@
     inspectPdfPageText,
   } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import { PDF_TOOLS, type PdfPageAction } from '../pdfCommands';
+  import { type PdfPageAction } from '../pdfCommands';
   import { selectedTextRects } from '../pdfPlaces';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
   import {
     getPdfEdit,
+    pdfEditTools,
     pdfPageRevision,
     settlePending,
     type PdfTool,
@@ -31,6 +32,7 @@
   import SaveDecisionDialog from './editors/SaveDecisionDialog.svelte';
   import Icon from './Icon.svelte';
   import PdfEditBar from './PdfEditBar.svelte';
+  import PdfContentLayer from './PdfContentLayer.svelte';
   import PdfEditLayer from './PdfEditLayer.svelte';
 
   interface Props {
@@ -754,7 +756,7 @@
     } else if (pdfEdit && e.key === 'Escape') {
       pdfEdit.tool = 'select';
     } else if (pdfEdit && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat) {
-      const tool = PDF_TOOLS.find((t) => e.code === `Key${t.key}`);
+      const tool = pdfEditTools(pdfEdit).find((t) => e.code === `Key${t.key}`);
       if (tool && rootRef?.contains(document.activeElement)) {
         e.preventDefault();
         chooseTool(tool.id);
@@ -1279,6 +1281,18 @@
           onEdit={(op) => void onPdfEdit?.(op)}
           {onTypingFocusChange}
         />
+        {#if pdfEdit.tool === 'content'}
+          <PdfContentLayer
+            docId={tab.meta.id}
+            page={origPageIndex}
+            revision={pdfPageRevision(tab.meta.id, origPageIndex)}
+            scale={displayW / Math.max(1, dims.widthPt)}
+            busy={pdfEdit.busy}
+            {strings}
+            onEdit={(op) => void onPdfEdit?.(op)}
+            {onTypingFocusChange}
+          />
+        {/if}
       {/if}
     {/if}
   {/snippet}

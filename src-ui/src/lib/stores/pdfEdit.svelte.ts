@@ -8,11 +8,13 @@ import {
   savePdfEdits,
   setEditDirty,
 } from '../ipc';
+import { PDF_TOOLS } from '../pdfCommands';
 import type { DocumentMeta, PdfEditOp, PdfRgb } from '../types';
 import { patchTabEdit, registerTabEditorController, setTabEditFromSession } from './editState.svelte';
 
 export type PdfTool =
   | 'select'
+  | 'content'
   | 'highlight'
   | 'underline'
   | 'strikeOut'
@@ -35,16 +37,26 @@ export class PdfEditSession {
   /** Open "where to save" question, and whether to leave editing after it. */
   saveQuestion = $state.raw<{ exitAfter: boolean } | null>(null);
   readOnly = $state(false);
+  /** The add-on can change the page's own text and pictures. */
+  readonly canEditContent: boolean;
+  /** Fonts the user was already told about. */
+  standInFonts: string[] = [];
 
-  constructor(readOnly: boolean) {
+  constructor(readOnly: boolean, canEditContent: boolean) {
     this.readOnly = readOnly;
+    this.canEditContent = canEditContent;
   }
+}
+
+export function pdfEditTools(session: PdfEditSession) {
+  return PDF_TOOLS.filter((tool) => tool.id !== 'content' || session.canEditContent);
 }
 
 /** What the app does for an edited tab, also while another tab is shown. */
 export interface PdfEditHost {
   strings: () => UiStrings;
   asksWhereToSave: () => boolean;
+  canEditContent: () => boolean;
   onShown: (meta: DocumentMeta) => void;
   onExit: (docId: string) => Promise<void>;
   /** The changes went to another file: show that one. */
@@ -79,6 +91,9 @@ export function pdfEditErrorText(err: unknown, strings: UiStrings): string {
   const text = String(err);
   if (text.includes('PDF_PROTECTED')) return strings.pdfEdit.protectedFile;
   if (text.includes('PDF_SIGNED')) return strings.pdfEdit.signedFile;
+  for (const [code, reason] of Object.entries(strings.pdfEdit.refused)) {
+    if (text.includes(code)) return reason;
+  }
   if (text.includes('PACK_STOPPED')) return strings.packStoppedNotice;
   return text;
 }
@@ -130,6 +145,9 @@ function change(
       touchPages(docId, step.changed, meta.pageCount);
       host.onShown(meta);
       reportState(docId);
+      const fonts = meta.standInFonts.filter((font) => !s.standInFonts.includes(font));
+      s.standInFonts = meta.standInFonts;
+      if (fonts.length > 0) host.toast(host.strings().pdfEdit.standInFont(fonts), 'info');
       return true;
     } catch (err) {
       if (pending) s.pending = s.pending.filter((op) => op !== pending);
@@ -236,7 +254,10 @@ export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promis
     throw err;
   }
   savedOps.delete(docId);
-  sessions[docId] = new PdfEditSession(!session.capabilities.canSaveInPlace);
+  sessions[docId] = new PdfEditSession(
+    !session.capabilities.canSaveInPlace,
+    host.canEditContent(),
+  );
   setTabEditFromSession(session);
   registerTabEditorController(docId, {
     undo: () => undo(docId, host),
