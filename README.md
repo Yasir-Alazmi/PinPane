@@ -54,12 +54,13 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
   *(Optional **Direct Save** mode is available in Settings.)*
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
 
-### PDF Editing: Text, Forms, Signature, Comments & Pages (Windows, optional add-on)
-Install the **PDF editor** add-on (about 5 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
+### PDF Editing: Text, Forms, Signature, Redaction & Pages (Windows, optional add-on)
+Install the **PDF editor** add-on (about 6 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
 - **Text and pictures:** press a line to change its words, in Arabic or English, with the letters joined and vowel signs in place; drag a picture to move or resize it, or delete it. A line that cannot be rewritten exactly is left as it is, and PinPane says why.
 - **Mark up:** highlight, underline, strike out, draw, sticky notes and text boxes, in Arabic and English.
 - **Forms:** type into fields, tick boxes and pick from lists on the page itself, in Arabic and English. Scripts inside forms are not run.
 - **Signature:** draw it, or use a picture with the paper colour removed, then move and resize it. This is a signature people can see, not a digital certificate.
+- **Redaction:** drag a box over a name, a number or a picture, and saving takes it out of the file itself, not only out of sight. No backup is kept, and a page where that cannot be ensured is left as it is.
 - **Pages and files:** drag the thumbnails to reorder, turn or delete pages, add the pages of another PDF, and save chosen pages as new files, with full undo and redo.
 - **Safe saving:** the original stays untouched until you save, and PinPane asks first when another program changed the file.
 - The add-on is a separate, closed-source program and works offline. Text is edited one line at a time and does not flow to the next line.

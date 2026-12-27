@@ -1011,7 +1011,7 @@ const AR: UiStrings = {
         return {
           title: 'محرر PDF',
           summary: 'عدّل الملف واملأ نماذجه ووقّعه',
-          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ويملأ النماذج، ويضع توقيعك، ويظلّل ويرسم، ويرتّب الصفحات ويضيفها ويفصلها.',
+          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ويملأ النماذج، ويضع توقيعك، ويظلّل ويرسم، ويرتّب الصفحات ويضيفها ويفصلها. ويحذف ما تريد إخفاءه من الملف نهائيًا.',
           formats: [
             ['يعدّل', 'PDF'],
           ],
@@ -1020,6 +1020,7 @@ const AR: UiStrings = {
             'اختر «تعديل النص والصور» ثم اضغط سطرًا أو صورة، أو اختر التظليل أو الرسم أو الملاحظة.',
             'في النموذج، اكتب في الخانات مباشرة. ثم اضغط زر التوقيع لترسمه أو تختار صورته، واسحبه إلى مكانه.',
             'رتّب الصفحات بسحب صورها المصغّرة، أو أضف صفحات ملف آخر، ثم احفظ.',
+            'لإخفاء اسم أو رقم قبل إرسال الملف، اختر «حجب نهائي» وارسم مربعًا فوقه. يُحذف من الملف نفسه عند الحفظ.',
           ],
           shortcuts: [
             ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
@@ -1032,6 +1033,7 @@ const AR: UiStrings = {
             ['T', 'مربع نص'],
             ['N', 'ملاحظة'],
             ['E', 'ممحاة'],
+            ['R', 'حجب نهائي'],
             ['V', 'مؤشر التحديد'],
             ['Ctrl + Z / Ctrl + Y', 'تراجع أو إعادة'],
             ['Ctrl + S', 'حفظ'],
@@ -1764,7 +1766,7 @@ const EN: UiStrings = {
         return {
           title: 'PDF editor',
           summary: 'Edit the file, fill in its forms and sign it',
-          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also fills in forms, places your signature, highlights, draws, and reorders, adds or splits off pages.',
+          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also fills in forms, places your signature, highlights, draws, and reorders, adds or splits off pages, and takes out for good what you want hidden.',
           formats: [
             ['Edits', 'PDF'],
           ],
@@ -1773,6 +1775,7 @@ const EN: UiStrings = {
             'Choose “Edit text and pictures” and press a line or a picture, or choose a highlight, drawing or note.',
             'In a form, type straight into its fields. Then press the signature button to draw yours or choose a picture of it, and drag it into place.',
             'Drag the thumbnails to reorder pages, or add the pages of another file, then save.',
+            'To hide a name or a number before you send the file, choose “Redact for good” and drag a box over it. Saving takes it out of the file itself.',
           ],
           shortcuts: [
             ['Ctrl + E', 'Start editing, or return to reading'],
@@ -1785,6 +1788,7 @@ const EN: UiStrings = {
             ['T', 'Text box'],
             ['N', 'Note'],
             ['E', 'Eraser'],
+            ['R', 'Redact for good'],
             ['V', 'Select'],
             ['Ctrl + Z / Ctrl + Y', 'Undo or redo'],
             ['Ctrl + S', 'Save'],

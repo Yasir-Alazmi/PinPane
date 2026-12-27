@@ -1,6 +1,6 @@
 {
   "packId": "pdf-editor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "protocolVersion": 1,
   "supportedExtensions": [
     "pdf"
@@ -10,14 +10,15 @@
     "editContent",
     "files",
     "forms",
-    "sign"
+    "sign",
+    "redact"
   ],
   "arch": "windows-x86_64",
   "artifact": {
-    "url": "https://github.com/Yasir-Alazmi/PinPane/releases/download/addon-pdf-editor-0.3.0/pinpane-pack-pdf-0.3.0-windows-x86_64.zip",
-    "sha256": "10ecd88322ff87413f78e2dea47bfbbfc470a4190638ca115f0c0a975326fe75",
-    "downloadBytes": 4660950,
-    "installedBytes": 9153024,
+    "url": "https://github.com/Yasir-Alazmi/PinPane/releases/download/addon-pdf-editor-0.4.0/pinpane-pack-pdf-0.4.0-windows-x86_64.zip",
+    "sha256": "0a49236f9db22e859c842a11345d0d87f54ab521114c771b41997541bd9d968f",
+    "downloadBytes": 5726006,
+    "installedBytes": 11393536,
     "binaryName": "pinpane-pack-pdf.exe"
   }
 }
