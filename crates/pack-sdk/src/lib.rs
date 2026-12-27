@@ -17,6 +17,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Built-in / on-demand / upcoming pack identifiers matching frontend & manifest contracts.
 pub const TEXT_EDITOR_PACK_ID: &str = "text-editor";
 pub const OFFICE_PACK_ID: &str = "office-engine";
+pub const PDF_EDITOR_PACK_ID: &str = "pdf-editor";
 
 #[derive(Debug, Error)]
 pub enum PackSdkError {
@@ -192,6 +193,69 @@ pub struct PackHandshake {
     pub supported_extensions: Vec<String>,
 }
 
+/// Colour channels from 0 to 1.
+pub type PdfRgb = [f64; 3];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfMarkupKind {
+    Highlight,
+    Underline,
+    StrikeOut,
+}
+
+/// One change to a PDF. Pages count from 0 in the document as the earlier changes left it. Places
+/// and sizes on a page are fractions of the page as it is displayed, from its top-left corner;
+/// `size` and `width` are points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum PdfEditOp {
+    /// `rects` are `[x, y, width, height]`, one per line of text.
+    Markup {
+        page: usize,
+        kind: PdfMarkupKind,
+        rects: Vec<[f64; 4]>,
+        color: PdfRgb,
+    },
+    Note {
+        page: usize,
+        at: [f64; 2],
+        text: String,
+        color: PdfRgb,
+    },
+    Draw {
+        page: usize,
+        strokes: Vec<Vec<[f64; 2]>>,
+        width: f64,
+        color: PdfRgb,
+    },
+    TextBox {
+        page: usize,
+        rect: [f64; 4],
+        text: String,
+        size: f64,
+        color: PdfRgb,
+    },
+    /// `index` counts the page's `/Annots` entries.
+    DeleteComment {
+        page: usize,
+        index: usize,
+    },
+    /// `to` is the place among the pages that stay.
+    MovePages {
+        pages: Vec<usize>,
+        to: usize,
+    },
+    /// Clockwise, in quarter turns.
+    RotatePages {
+        pages: Vec<usize>,
+        degrees: i64,
+    },
+    DeletePages {
+        pages: Vec<usize>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "camelCase")]
 pub enum PackMethod {
@@ -209,6 +273,12 @@ pub enum PackMethod {
     },
     OfficeExtractText {
         path: PathBuf,
+    },
+    /// Write `source` with every change in `ops`, in order, to `target`. `source` is never changed.
+    PdfEdit {
+        source: PathBuf,
+        target: PathBuf,
+        ops: Vec<PdfEditOp>,
     },
     Shutdown,
 }
@@ -231,6 +301,12 @@ pub struct OfficeConvertResult {
 #[serde(rename_all = "camelCase")]
 pub struct OfficeExtractTextResult {
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfEditResult {
+    pub page_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

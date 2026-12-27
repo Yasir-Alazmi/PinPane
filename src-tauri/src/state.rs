@@ -20,6 +20,8 @@ use crate::settings::{
     save_settings, save_window_bounds,
 };
 
+const PDF_EDIT_DIR: &str = "pdf-edit";
+
 #[derive(Debug, Clone)]
 pub struct DocEntry {
     pub meta: DocumentMeta,
@@ -109,6 +111,8 @@ impl AppState {
             .unwrap_or_else(|_| std::env::temp_dir().join("pinpane-cache"));
         let office_cache_dir = base_cache_dir.join("office-pdf");
         let cache_dir = base_cache_dir.join("working-drafts");
+        // Copies a crash left behind; only one PinPane runs at a time.
+        let _ = std::fs::remove_dir_all(cache_dir.join(PDF_EDIT_DIR));
 
         let config_dir = app
             .path()
@@ -218,13 +222,13 @@ impl AppState {
     }
 
     pub fn remove_entry(&self, doc_id: &str) -> DocResult<()> {
-        if let Ok(mut guard) = self.documents.write() {
-            guard.remove(doc_id);
+        let known = if let Ok(mut guard) = self.documents.write() {
+            guard.remove(doc_id).is_some()
         } else {
             return Err(DocError::EngineFailure {
                 detail: "document registry lock poisoned".to_owned(),
             });
-        }
+        };
         if let Ok(mut edit_guard) = self.edit_sessions.write() {
             edit_guard.remove(doc_id);
         }
@@ -232,6 +236,9 @@ impl AppState {
             text_guard.remove(doc_id);
         }
         self.sheet_cache.evict_doc(doc_id);
+        if known {
+            let _ = std::fs::remove_dir_all(self.pdf_edit_dir(doc_id));
+        }
         Ok(())
     }
 
@@ -243,6 +250,37 @@ impl AppState {
             self.pdf_actor.close_document(id.clone());
             let _ = self.remove_entry(&id);
         }
+    }
+
+    /// Where the copies of an edited PDF live while its tab is open.
+    #[must_use]
+    pub fn pdf_edit_dir(&self, doc_id: &str) -> PathBuf {
+        self.cache_dir.join(PDF_EDIT_DIR).join(doc_id)
+    }
+
+    /// `doc_id` is now drawn from `shown`, which `opened` describes.
+    pub fn show_pdf_file(
+        &self,
+        doc_id: &str,
+        opened: &DocumentMeta,
+        shown: PathBuf,
+    ) -> DocResult<DocumentMeta> {
+        let mut docs = self
+            .documents
+            .write()
+            .map_err(|_| DocError::EngineFailure {
+                detail: "document registry lock poisoned".to_owned(),
+            })?;
+        let entry = docs.get_mut(doc_id).ok_or_else(|| DocError::NotFound {
+            id: doc_id.to_owned(),
+        })?;
+        entry.meta.page_count = opened.page_count;
+        entry
+            .meta
+            .page_dimensions
+            .clone_from(&opened.page_dimensions);
+        entry.render_pdf_path = Some(shown);
+        Ok(entry.meta.clone())
     }
 
     #[must_use]

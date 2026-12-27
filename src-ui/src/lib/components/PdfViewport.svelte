@@ -6,12 +6,21 @@
     inspectPdfPageText,
   } from '../ipc';
   import type { UiStrings } from '../i18n';
+  import { PDF_TOOLS, type PdfPageAction } from '../pdfCommands';
+  import { selectedTextRects } from '../pdfPlaces';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
+  import {
+    getPdfEdit,
+    pdfPageRevision,
+    settlePending,
+    type PdfTool,
+  } from '../stores/pdfEdit.svelte';
   import type {
     OpenTab,
     PaperCareMode,
     PdfAnnotation,
     PdfDiffOverlayState,
+    PdfEditOp,
     PdfPageSlot,
     PdfTextBlock,
     PdfViewMode,
@@ -19,7 +28,10 @@
   } from '../types';
   import EditContextBar from './EditContextBar.svelte';
   import EditModeToggle from './EditModeToggle.svelte';
+  import SaveDecisionDialog from './editors/SaveDecisionDialog.svelte';
   import Icon from './Icon.svelte';
+  import PdfEditBar from './PdfEditBar.svelte';
+  import PdfEditLayer from './PdfEditLayer.svelte';
 
   interface Props {
     tab: OpenTab;
@@ -50,6 +62,8 @@
     onRequestExitEdit?: () => void;
     onDiscardAndExitEdit?: () => void;
     onKeepEditing?: () => void;
+    onPdfEdit?: (op: PdfEditOp) => Promise<boolean>;
+    onPdfWrite?: (options: { copy?: string; force?: boolean; exitAfter?: boolean }) => void;
   }
 
   let {
@@ -74,6 +88,8 @@
     onRequestExitEdit,
     onDiscardAndExitEdit,
     onKeepEditing,
+    onPdfEdit,
+    onPdfWrite,
   }: Props = $props();
 
   const REF_WIDTH_PX = 840;
@@ -116,6 +132,7 @@
   let lastJumpSeq = -1;
 
   let isPdfFormat = $derived(tab.meta.format === 'pdf');
+  let pdfEdit = $derived(getPdfEdit(tab.meta.id));
 
   let rawTotalPages = $derived(Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1));
   let activePageSlots = $derived<PdfPageSlot[]>(
@@ -127,7 +144,7 @@
   let panReady = $derived(handPanMode || spaceHeld);
 
   // Read-Mode Sticky Note Reader Popover + Direct Text Selection state
-  let readModeNotes = $state<Record<string, PdfAnnotation[]>>({});
+  let pageComments = $state<Record<string, PdfAnnotation[]>>({});
   let openReadNote = $state<{ key: string; note: PdfAnnotation } | null>(null);
   let fetchingReadNotes = new Set<string>();
 
@@ -154,18 +171,22 @@
   }
 
   function readNoteCacheKey(pageIdx: number): string {
-    return `${tab.meta.id}:${tab.generation}:${pageIdx}`;
+    return `${tab.meta.id}:${frameGeneration(pageIdx)}:${pageIdx}`;
+  }
+
+  /** Only the pages an edit changed are drawn again. */
+  function frameGeneration(pageIdx: number): number {
+    return tab.generation + pdfPageRevision(tab.meta.id, pageIdx);
   }
 
   async function ensureReadNotesForPage(pageIdx: number) {
     if (!isPdfFormat) return;
     const key = readNoteCacheKey(pageIdx);
-    if (readModeNotes[key] || fetchingReadNotes.has(key)) return;
+    if (pageComments[key] || fetchingReadNotes.has(key)) return;
     fetchingReadNotes.add(key);
     try {
       const res = await inspectPdfPageAnnotations(tab.meta.id, pageIdx);
-      const notes = res.annotations.filter((a) => a.kind === 'note' && a.rect && (a.text ?? '').trim().length > 0);
-      readModeNotes = { ...readModeNotes, [key]: notes };
+      pageComments = { ...pageComments, [key]: res.annotations };
     } catch {
       // ignore transient inspection error
     } finally {
@@ -206,8 +227,69 @@
     }
   });
 
+  function chooseTool(tool: PdfTool) {
+    if (!pdfEdit) return;
+    pdfEdit.tool = tool;
+    markSelectedText();
+  }
+
+  /** With a marking tool on, selected text is marked as soon as the selection ends. */
+  function markSelectedText() {
+    const session = pdfEdit;
+    if (!session || !rootRef) return;
+    const kind = session.tool;
+    if (kind !== 'highlight' && kind !== 'underline' && kind !== 'strikeOut') return;
+    const selection = window.getSelection();
+    const color = kind === 'highlight' ? session.highlightColor : session.inkColor;
+    // shortcut: a selection over several pages is one change per page, so undo takes one step for each.
+    for (const [page, rects] of selectedTextRects(rootRef, selection)) {
+      void onPdfEdit?.({ op: 'markup', page, kind, rects, color });
+      selection?.removeAllRanges();
+      readSelectionText = '';
+    }
+  }
+
+  async function movePage(from: number, to: number) {
+    if (from === to) return;
+    if (await onPdfEdit?.({ op: 'movePages', pages: [from], to })) void jumpToPage(to);
+  }
+
+  async function handlePageAction(action: PdfPageAction) {
+    const page = tab.currentPage;
+    if (action === 'rotatePage') await onPdfEdit?.({ op: 'rotatePages', pages: [page], degrees: 90 });
+    else if (action === 'pageUp') await movePage(page, page - 1);
+    else if (action === 'pageDown') await movePage(page, page + 1);
+    else if (await onPdfEdit?.({ op: 'deletePages', pages: [page] })) {
+      onPageChange(Math.min(page, totalPages - 1));
+    }
+  }
+
+  // Dragging a thumbnail to another place. Pointer events: the window keeps file drops for itself.
+  let thumbDrag = $state<{ from: number; to: number; startY: number; moved: boolean } | null>(null);
+
+  function handleThumbDown(e: PointerEvent, idx: number) {
+    if (!pdfEdit || e.button !== 0) return;
+    thumbDrag = { from: idx, to: idx, startY: e.clientY, moved: false };
+  }
+
+  function handleThumbMove(e: PointerEvent) {
+    if (!thumbDrag) return;
+    if (!thumbDrag.moved && Math.abs(e.clientY - thumbDrag.startY) < 6) return;
+    thumbDrag.moved = true;
+    const over = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-thumb-index]');
+    if (over && thumbScrollRef?.contains(over)) thumbDrag.to = Number(over.dataset.thumbIndex);
+  }
+
+  function handleThumbUp() {
+    const drag = thumbDrag;
+    if (!drag) return;
+    if (drag.moved) void movePage(drag.from, drag.to);
+    // The click that follows this release must not jump to the dragged page.
+    setTimeout(() => (thumbDrag = null));
+  }
+
   function refreshReadSelection() {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || (pdfEdit && pdfEdit.tool !== 'select')) {
       readSelectionText = '';
       return;
     }
@@ -668,6 +750,14 @@
     } else if (e.key === 'End') {
       e.preventDefault();
       void jumpToPage(totalPages - 1);
+    } else if (pdfEdit && e.key === 'Escape') {
+      pdfEdit.tool = 'select';
+    } else if (pdfEdit && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+      const tool = PDF_TOOLS.find((t) => e.code === `Key${t.key}`);
+      if (tool && rootRef?.contains(document.activeElement)) {
+        e.preventDefault();
+        chooseTool(tool.id);
+      }
     }
   }
 
@@ -705,10 +795,11 @@
     }
   }
 
-  function markLoaded(url: string) {
+  function markLoaded(url: string, page: number) {
     if (!loadedUrls[url]) {
       loadedUrls = { ...loadedUrls, [url]: true };
     }
+    settlePending(tab.meta.id, page);
     if (failedUrls[url]) {
       const copy = { ...failedUrls };
       delete copy[url];
@@ -743,6 +834,13 @@
   onkeydown={handleWindowKeyDown}
   onkeyup={handleWindowKeyUp}
   onpointerdown={handleWindowPointerDown}
+  onpointermove={handleThumbMove}
+  onpointerup={() => {
+    handleThumbUp();
+    // The selection is final only after this event.
+    if (pdfEdit) setTimeout(markSelectedText);
+  }}
+  onpointercancel={() => (thumbDrag = null)}
 />
 
 <div
@@ -967,6 +1065,7 @@
         <Icon name={paperMode === 'night' ? 'moon' : paperMode === 'sepia' ? 'eyeCare' : 'sun'} size={13} />
       </button>
 
+      {#if !pdfEdit}
       <button
         type="button"
         aria-label={strings.rotate90}
@@ -979,6 +1078,7 @@
           <span class="mono-data text-[10px]">{tab.rotationDeg}°</span>
         {/if}
       </button>
+      {/if}
 
       {#if onOpenSearch}
         <button
@@ -994,19 +1094,17 @@
     </div>
     </div>
 
-    {#if !isPdfFormat}
-      <EditModeToggle
-        editMode={Boolean(editState?.editMode)}
-        isDirty={Boolean(editState?.isDirty)}
-        busy={editBusy}
-        {strings}
-        {onEnterEdit}
-        {onRequestExitEdit}
-      />
-    {/if}
+    <EditModeToggle
+      editMode={Boolean(editState?.editMode)}
+      isDirty={Boolean(editState?.isDirty)}
+      busy={editBusy}
+      {strings}
+      {onEnterEdit}
+      {onRequestExitEdit}
+    />
   </div>
 
-  {#if editState && !isPdfFormat}
+  {#if editState}
     <EditContextBar
       format={tab.meta.format}
       {editState}
@@ -1024,12 +1122,65 @@
       onKeepEditing={() => onKeepEditing?.()}
     />
   {/if}
+  {#if pdfEdit}
+    <PdfEditBar
+      session={pdfEdit}
+      {strings}
+      {isRtl}
+      currentPage={tab.currentPage}
+      {totalPages}
+      withoutText={readModeBlocks[readNoteCacheKey(tab.currentPage)]?.length === 0}
+      onTool={chooseTool}
+      onPageAction={(action) => void handlePageAction(action)}
+    />
+    {#if editState?.externalConflict}
+      <div
+        role="alert"
+        class="shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-[11px]"
+        style="background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);"
+      >
+        <span class="flex items-center gap-2 min-w-0 font-semibold">
+          <Icon name="alert" size={13} />
+          {strings.externalConflictNotice}
+        </span>
+        <span class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick={() => onPdfWrite?.({ force: true })} class="h-6 px-2 pin-btn-surface">
+            {strings.overwriteDiskBtn}
+          </button>
+          <button
+            type="button"
+            onclick={() => onPdfWrite?.({ copy: tab.meta.path })}
+            class="h-6 px-2 pin-btn-surface"
+          >
+            {strings.saveAsCopyBtn}
+          </button>
+        </span>
+      </div>
+    {/if}
+    <SaveDecisionDialog
+      open={pdfEdit.saveQuestion !== null}
+      fileName={tab.meta.title}
+      isReadOnly={pdfEdit.readOnly}
+      busy={pdfEdit.saving}
+      exportFormats={[]}
+      {strings}
+      {isRtl}
+      onCancel={() => {
+        if (pdfEdit) pdfEdit.saveQuestion = null;
+      }}
+      onReplaceOriginal={() => onPdfWrite?.({ exitAfter: pdfEdit?.saveQuestion?.exitAfter })}
+      onSaveAsNewFile={() =>
+        onPdfWrite?.({ copy: tab.meta.path, exitAfter: pdfEdit?.saveQuestion?.exitAfter })}
+      onExportFormat={() => undefined}
+    />
+  {/if}
 
   {#snippet renderReadOverlay(origPageIndex: number, dims: { widthPt: number; heightPt: number }, displayW: number)}
     {#if isPdfFormat}
       <!-- Read-Mode Direct Text Selection Layer + Sticky Note Reader Popover -->
       {@const rKey = readNoteCacheKey(origPageIndex)}
-      {@const rNotes = readModeNotes[rKey] ?? []}
+      {@const comments = pageComments[rKey] ?? []}
+      {@const rNotes = comments.filter((a) => a.kind === 'note' && a.rect && (a.text ?? '').trim().length > 0)}
       {@const rBlocks = readModeBlocks[rKey] ?? []}
       {@const rPtToPx = displayW / Math.max(1, dims.widthPt)}
       {#if rBlocks.length > 0 && !panReady}
@@ -1037,6 +1188,7 @@
         <div
           onmouseup={refreshReadSelection}
           onkeyup={refreshReadSelection}
+          data-text-page={origPageIndex}
           class="pin-pdf-text-layer absolute inset-0 z-[5] select-text cursor-text overflow-hidden"
         >
           {#each rBlocks as blk (blk.id)}
@@ -1051,7 +1203,7 @@
           {/each}
         </div>
       {/if}
-      {#if rNotes.length > 0}
+      {#if rNotes.length > 0 && (!pdfEdit || pdfEdit.tool === 'select')}
         <div class="absolute inset-0 z-20 pointer-events-none">
           {#each rNotes as note (note.id)}
             {#if note.rect}
@@ -1112,6 +1264,20 @@
             {/if}
           {/each}
         </div>
+      {/if}
+      {#if pdfEdit && !panReady}
+        <PdfEditLayer
+          session={pdfEdit}
+          page={origPageIndex}
+          widthPt={dims.widthPt}
+          heightPt={dims.heightPt}
+          {displayW}
+          {comments}
+          {strings}
+          {isRtl}
+          onEdit={(op) => void onPdfEdit?.(op)}
+          {onTypingFocusChange}
+        />
       {/if}
     {/if}
   {/snippet}
@@ -1183,18 +1349,23 @@
               tab.meta.id,
               slot.origPageIndex,
               220,
-              tab.generation,
+              frameGeneration(slot.origPageIndex),
               tab.rotationDeg % 360,
             )}
             <button
               use:registerThumb={idx}
               data-thumb-index={idx}
               type="button"
+              onpointerdown={(e) => handleThumbDown(e, idx)}
               onclick={() => {
+                if (thumbDrag?.moved) return;
                 void jumpToPage(idx, true);
                 if (isNarrowViewport) thumbnailsOpen = false;
               }}
               class="w-full rounded-lg p-1.5 flex flex-col items-center gap-1 cursor-pointer transition-all border text-center"
+              class:opacity-50={thumbDrag?.moved && thumbDrag.from === idx}
+              class:pin-thumb-before={thumbDrag?.moved && thumbDrag.to === idx && idx < thumbDrag.from}
+              class:pin-thumb-after={thumbDrag?.moved && thumbDrag.to === idx && idx > thumbDrag.from}
               style={isCurrent
                 ? 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent);'
                 : isActiveMatch || isMatch
@@ -1211,6 +1382,7 @@
                   <img
                     src={thumbUrl}
                     alt={strings.pageLabel(idx + 1)}
+                    draggable="false"
                     class="w-full h-full object-contain block"
                     style={getPaperFilterStyle()}
                     loading="lazy"
@@ -1272,7 +1444,7 @@
               tab.meta.id,
               slot.origPageIndex,
               fetchW,
-              tab.generation,
+              frameGeneration(slot.origPageIndex),
               tab.rotationDeg % 360,
             )}
             {@const mounted = isPageMounted(idx)}
@@ -1325,7 +1497,7 @@
                     </button>
                   </div>
                 {:else if mounted}
-                  {#if !loadedUrls[frameUrl]}
+                  {#if !loadedUrls[frameUrl] && !pdfEdit}
                     <div
                       class="absolute inset-0 flex items-center justify-center mono-data text-xs"
                       style="background-color: var(--pin-surface); color: var(--pin-text-subtle);"
@@ -1339,7 +1511,7 @@
                     draggable="false"
                     class="w-full h-full object-contain block select-none"
                     style={getPaperFilterStyle()}
-                    onload={() => markLoaded(frameUrl)}
+                    onload={() => markLoaded(frameUrl, slot.origPageIndex)}
                     onerror={() => markFailed(frameUrl)}
                   />
                   {#if diffOverlay && diffOverlay.pageIndex === idx}
@@ -1374,7 +1546,7 @@
           tab.meta.id,
           slot.origPageIndex,
           fetchW,
-          tab.generation,
+          frameGeneration(slot.origPageIndex),
           tab.rotationDeg % 360,
         )}
         {@const isMatch = matchedSet.has(slot.origPageIndex)}
@@ -1416,7 +1588,7 @@
                   </button>
                 </div>
               {:else}
-                {#if !loadedUrls[frameUrl]}
+                {#if !loadedUrls[frameUrl] && !pdfEdit}
                   <div
                     class="absolute inset-0 flex items-center justify-center mono-data text-xs"
                     style="background-color: var(--pin-surface); color: var(--pin-text-subtle);"
@@ -1430,7 +1602,7 @@
                   draggable="false"
                   class="w-full h-full object-contain block select-none"
                   style={getPaperFilterStyle()}
-                  onload={() => markLoaded(frameUrl)}
+                  onload={() => markLoaded(frameUrl, slot.origPageIndex)}
                   onerror={() => markFailed(frameUrl)}
                 />
                 {#if diffOverlay && diffOverlay.pageIndex === idx}
@@ -1458,7 +1630,7 @@
               tab.meta.id,
               slot.origPageIndex,
               320,
-              tab.generation,
+              frameGeneration(slot.origPageIndex),
               tab.rotationDeg % 360,
             )}
             {@const isCurrent = tab.currentPage === idx}
@@ -1486,6 +1658,7 @@
                   <img
                     src={thumbUrl}
                     alt={strings.pageLabel(idx + 1)}
+                    draggable="false"
                     class="w-full h-full object-contain block"
                     style={getPaperFilterStyle()}
                     loading="lazy"
@@ -1587,5 +1760,12 @@
   .pin-pdf-text-layer :global(::selection) {
     background-color: rgba(59, 130, 246, 0.32);
     color: transparent;
+  }
+  /* Where a dragged page will land. */
+  .pin-thumb-before {
+    box-shadow: 0 -5px 0 0 var(--pin-accent);
+  }
+  .pin-thumb-after {
+    box-shadow: 0 5px 0 0 var(--pin-accent);
   }
 </style>

@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 
 use doc_core::{AtomicFileWriter, DocError, DocResult, DocumentFormat, DocumentMeta, SafeArchiveGuard};
 use pack_sdk::{
-    OFFICE_PACK_ID, OfficeConvertConfig,
-    OfficeConvertResult, OfficeExtractTextResult, PROTOCOL_VERSION,
-    PackHandshake, PackKind, PackMethod, PackProgressEvent, PackProgressPhase, PackRequest,
-    PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest, RemotePackFile,
-    RemotePackGuide, TEXT_EDITOR_PACK_ID,
+    OFFICE_PACK_ID, OfficeConvertConfig, OfficeConvertResult, OfficeExtractTextResult,
+    PDF_EDITOR_PACK_ID, PROTOCOL_VERSION, PackHandshake, PackKind, PackMethod, PackProgressEvent,
+    PackProgressPhase, PackRequest, PackResponse, PackRuntimeState, PackStatusInfo, PacksManifest,
+    PdfEditOp, PdfEditResult, RemotePackFile, RemotePackGuide, TEXT_EDITOR_PACK_ID,
     current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
     verify_sha256_hex,
 };
@@ -31,16 +30,19 @@ const MAX_UNPACKED_PACK_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL_BYTES: u64 = 65_536;
 const REGISTRY_FILENAME: &str = "installed-packs.json";
 const OFFICE_BINARY_BASE: &str = "pinpane-pack-office";
+const PDF_BINARY_BASE: &str = "pinpane-pack-pdf";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidecarPack {
     Office,
+    Pdf,
 }
 
 impl SidecarPack {
     fn from_pack_id(pack_id: &str) -> Option<Self> {
         match pack_id {
             OFFICE_PACK_ID => Some(Self::Office),
+            PDF_EDITOR_PACK_ID => Some(Self::Pdf),
             _ => None,
         }
     }
@@ -48,42 +50,49 @@ impl SidecarPack {
     const fn pack_id(self) -> &'static str {
         match self {
             Self::Office => OFFICE_PACK_ID,
+            Self::Pdf => PDF_EDITOR_PACK_ID,
         }
     }
 
     const fn binary_base(self) -> &'static str {
         match self {
             Self::Office => OFFICE_BINARY_BASE,
+            Self::Pdf => PDF_BINARY_BASE,
         }
     }
 
     const fn required_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_REQUIRED:office-engine",
+            Self::Pdf => "PACK_REQUIRED:pdf-editor",
         }
     }
 
     const fn disabled_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_DISABLED:office-engine",
+            Self::Pdf => "PACK_DISABLED:pdf-editor",
         }
     }
 
     const fn stopped_error(self) -> &'static str {
         match self {
             Self::Office => "PACK_STOPPED:office-engine",
+            Self::Pdf => "PACK_STOPPED:pdf-editor",
         }
     }
 
     fn default_exts(self) -> Vec<String> {
         match self {
             Self::Office => default_office_exts(),
+            Self::Pdf => vec!["pdf".to_owned()],
         }
     }
 
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
+            Self::Pdf => vec!["edit".to_owned()],
         }
     }
 }
@@ -108,6 +117,8 @@ struct PackRegistryFile {
     pub text_editor_enabled: bool,
     pub office_sideload_enabled: bool,
     pub office_pack: Option<InstalledSidecarRecord>,
+    pub pdf_sideload_enabled: bool,
+    pub pdf_pack: Option<InstalledSidecarRecord>,
 }
 
 impl Default for PackRegistryFile {
@@ -116,6 +127,8 @@ impl Default for PackRegistryFile {
             text_editor_enabled: true,
             office_sideload_enabled: true,
             office_pack: None,
+            pdf_sideload_enabled: true,
+            pdf_pack: None,
         }
     }
 }
@@ -124,24 +137,28 @@ impl PackRegistryFile {
     fn sidecar_record(&self, pack: SidecarPack) -> Option<&InstalledSidecarRecord> {
         match pack {
             SidecarPack::Office => self.office_pack.as_ref(),
+            SidecarPack::Pdf => self.pdf_pack.as_ref(),
         }
     }
 
     fn sidecar_record_mut(&mut self, pack: SidecarPack) -> &mut Option<InstalledSidecarRecord> {
         match pack {
             SidecarPack::Office => &mut self.office_pack,
+            SidecarPack::Pdf => &mut self.pdf_pack,
         }
     }
 
     const fn sideload_enabled(&self, pack: SidecarPack) -> bool {
         match pack {
             SidecarPack::Office => self.office_sideload_enabled,
+            SidecarPack::Pdf => self.pdf_sideload_enabled,
         }
     }
 
     fn set_sideload_enabled(&mut self, pack: SidecarPack, enabled: bool) {
         match pack {
             SidecarPack::Office => self.office_sideload_enabled = enabled,
+            SidecarPack::Pdf => self.pdf_sideload_enabled = enabled,
         }
     }
 }
@@ -307,6 +324,17 @@ enum SidecarResolution {
     Ready { binary_path: PathBuf },
 }
 
+/// What the manager keeps for one sidecar pack while the app runs.
+#[derive(Default)]
+struct SidecarSlot {
+    downloading: AtomicBool,
+    last_error: RwLock<Option<String>>,
+    runtime: Arc<Mutex<Option<SidecarRuntime>>>,
+    /// Separate short-lived lock: `runtime` stays locked for a whole call.
+    control: Mutex<Option<SidecarControl>>,
+    watchdog_active: Arc<AtomicBool>,
+}
+
 pub struct PackManager {
     core_version: String,
     config_dir: PathBuf,
@@ -315,14 +343,10 @@ pub struct PackManager {
     exe_dir: Option<PathBuf>,
     registry: RwLock<PackRegistryFile>,
     remote_catalog: RwLock<Option<PacksManifest>>,
-    office_downloading: AtomicBool,
-    office_last_error: RwLock<Option<String>>,
-    office_runtime: Arc<Mutex<Option<SidecarRuntime>>>,
-    /// Separate short-lived lock: `office_runtime` stays locked for a whole conversion.
-    office_control: Mutex<Option<SidecarControl>>,
+    office: SidecarSlot,
+    pdf: SidecarSlot,
     shutting_down: AtomicBool,
     replacing: AtomicBool,
-    watchdog_active: Arc<AtomicBool>,
     install_lock: tauri::async_runtime::Mutex<()>,
 }
 
@@ -346,13 +370,10 @@ impl PackManager {
             exe_dir,
             registry: RwLock::new(registry),
             remote_catalog: RwLock::new(None),
-            office_downloading: AtomicBool::new(false),
-            office_last_error: RwLock::new(None),
-            office_runtime: Arc::new(Mutex::new(None)),
-            office_control: Mutex::new(None),
+            office: SidecarSlot::default(),
+            pdf: SidecarSlot::default(),
             shutting_down: AtomicBool::new(false),
             replacing: AtomicBool::new(false),
-            watchdog_active: Arc::new(AtomicBool::new(false)),
             install_lock: tauri::async_runtime::Mutex::new(()),
         }
     }
@@ -372,7 +393,8 @@ impl PackManager {
         catalog: Option<&PacksManifest>,
     ) -> PackStatusInfo {
         let pack_error = self
-            .sidecar_error_lock(pack)
+            .slot(pack)
+            .last_error
             .read()
             .map(|g| g.clone())
             .unwrap_or(None);
@@ -425,7 +447,12 @@ impl PackManager {
                 )
             };
 
-        let downloading = self.sidecar_downloading_flag(pack).load(Ordering::SeqCst);
+        // Its first build is not published yet: no install button until the catalog lists it.
+        if pack == SidecarPack::Pdf && !installed && remote_entry.is_none() {
+            return coming_soon_pack(pack.pack_id(), &["pdf"]);
+        }
+
+        let downloading = self.slot(pack).downloading.load(Ordering::SeqCst);
         let state = if downloading {
             PackRuntimeState::Downloading
         } else if !installed {
@@ -510,7 +537,7 @@ impl PackManager {
                 error: None,
             },
             self.build_sidecar_status(SidecarPack::Office, &reg, catalog.as_ref()),
-            coming_soon_pack("pdf-editor", &["pdf"]),
+            self.build_sidecar_status(SidecarPack::Pdf, &reg, catalog.as_ref()),
             coming_soon_pack("sheet-editor", &["xlsx", "csv"]),
             coming_soon_pack("word-editor", &["docx"]),
             coming_soon_pack("slides-editor", &["pptx"]),
@@ -552,6 +579,7 @@ impl PackManager {
             *guard = Some(manifest);
         }
         self.clear_sidecar_error(SidecarPack::Office);
+        self.clear_sidecar_error(SidecarPack::Pdf);
 
         let packs = self.list_packs();
         if let Some(app_handle) = app {
@@ -623,14 +651,14 @@ impl PackManager {
         };
 
         let _install_guard = self.install_lock.lock().await;
-        self.sidecar_downloading_flag(pack)
-            .store(true, Ordering::SeqCst);
+        self.slot(pack).downloading.store(true, Ordering::SeqCst);
         self.clear_sidecar_error(pack);
         self.emit_packs_changed(Some(app));
 
-        let res = self.install_sidecar_pack_inner(pack, settings_token, app).await;
-        self.sidecar_downloading_flag(pack)
-            .store(false, Ordering::SeqCst);
+        let res = self
+            .install_sidecar_pack_inner(pack, settings_token, app)
+            .await;
+        self.slot(pack).downloading.store(false, Ordering::SeqCst);
 
         match res {
             Ok(status) => {
@@ -942,6 +970,7 @@ impl PackManager {
     pub fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         self.stop_sidecar_internal(SidecarPack::Office);
+        self.stop_sidecar_internal(SidecarPack::Pdf);
     }
 
     /// Allow sidecars again when the app keeps running after `shutdown_all` (failed update install).
@@ -1109,6 +1138,27 @@ impl PackManager {
         Ok(res.text)
     }
 
+    /// Whether PDF editing can start; the error says what the add-on needs first.
+    pub fn check_pdf_editor(&self) -> Result<(), String> {
+        self.ready_binary(SidecarPack::Pdf).map(|_| ())
+    }
+
+    /// Write `source` with `ops` applied to `target`.
+    pub fn edit_pdf(
+        &self,
+        source: &Path,
+        target: &Path,
+        ops: Vec<PdfEditOp>,
+        app: Option<&AppHandle>,
+    ) -> Result<PdfEditResult, String> {
+        let method = PackMethod::PdfEdit {
+            source: source.to_path_buf(),
+            target: target.to_path_buf(),
+            ops,
+        };
+        self.call_sidecar_rpc(SidecarPack::Pdf, method, app)
+    }
+
     fn call_office_rpc<T: serde::de::DeserializeOwned>(
         &self,
         method: PackMethod,
@@ -1144,23 +1194,26 @@ impl PackManager {
 
         let result = {
             let mut guard = self
-                .sidecar_runtime(pack)
+                .slot(pack)
+                .runtime
                 .lock()
                 .map_err(|_| format!("{pack_id} sidecar lock poisoned"))?;
             let reused = guard.take().filter(|rt| rt.control.is_alive());
             let fresh = reused.is_none();
             let runtime = match reused {
                 Some(rt) => Ok(rt),
-                None => SidecarRuntime::spawn_command(pack, make_cmd, self.control_slot(pack), || {
-                    self.shutting_down.load(Ordering::SeqCst)
-                        || self.replacing.load(Ordering::SeqCst)
-                }),
+                None => {
+                    SidecarRuntime::spawn_command(pack, make_cmd, &self.slot(pack).control, || {
+                        self.shutting_down.load(Ordering::SeqCst)
+                            || self.replacing.load(Ordering::SeqCst)
+                    })
+                }
             };
             runtime.and_then(|mut rt| {
                 if fresh && let Some(app_handle) = app {
                     // Before the handshake, so the UI can offer "stop" during the first conversion.
                     self.emit_packs_changed(app);
-                    self.ensure_idle_watchdog(app_handle.clone());
+                    self.ensure_idle_watchdog(pack, app_handle.clone());
                 }
                 let res = if fresh { rt.handshake(pack) } else { Ok(()) }
                     .and_then(|()| rt.call(method));
@@ -1193,12 +1246,13 @@ impl PackManager {
         result
     }
 
-    fn ensure_idle_watchdog(&self, app: AppHandle) {
-        if self.watchdog_active.swap(true, Ordering::SeqCst) {
+    fn ensure_idle_watchdog(&self, pack: SidecarPack, app: AppHandle) {
+        let slot = self.slot(pack);
+        if slot.watchdog_active.swap(true, Ordering::SeqCst) {
             return;
         }
-        let runtime = Arc::clone(&self.office_runtime);
-        let active_flag = Arc::clone(&self.watchdog_active);
+        let runtime = Arc::clone(&slot.runtime);
+        let active_flag = Arc::clone(&slot.watchdog_active);
 
         std::thread::spawn(move || {
             loop {
@@ -1242,36 +1296,19 @@ impl PackManager {
         });
     }
 
-    fn sidecar_runtime(&self, pack: SidecarPack) -> &Arc<Mutex<Option<SidecarRuntime>>> {
+    const fn slot(&self, pack: SidecarPack) -> &SidecarSlot {
         match pack {
-            SidecarPack::Office => &self.office_runtime,
-        }
-    }
-
-    fn sidecar_downloading_flag(&self, pack: SidecarPack) -> &AtomicBool {
-        match pack {
-            SidecarPack::Office => &self.office_downloading,
-        }
-    }
-
-    fn sidecar_error_lock(&self, pack: SidecarPack) -> &RwLock<Option<String>> {
-        match pack {
-            SidecarPack::Office => &self.office_last_error,
-        }
-    }
-
-    fn control_slot(&self, pack: SidecarPack) -> &Mutex<Option<SidecarControl>> {
-        match pack {
-            SidecarPack::Office => &self.office_control,
+            SidecarPack::Office => &self.office,
+            SidecarPack::Pdf => &self.pdf,
         }
     }
 
     fn current_control(&self, pack: SidecarPack) -> Option<SidecarControl> {
-        self.control_slot(pack).lock().ok().and_then(|g| g.clone())
+        self.slot(pack).control.lock().ok().and_then(|g| g.clone())
     }
 
     fn release_control(&self, pack: SidecarPack, control: &SidecarControl) {
-        if let Ok(mut slot) = self.control_slot(pack).lock()
+        if let Ok(mut slot) = self.slot(pack).control.lock()
             && slot
                 .as_ref()
                 .is_some_and(|current| Arc::ptr_eq(&current.child, &control.child))
@@ -1363,7 +1400,7 @@ impl PackManager {
     }
 
     fn set_sidecar_error(&self, pack: SidecarPack, err: Option<String>) {
-        if let Ok(mut guard) = self.sidecar_error_lock(pack).write() {
+        if let Ok(mut guard) = self.slot(pack).last_error.write() {
             *guard = err;
         }
     }
@@ -1397,6 +1434,7 @@ const fn method_name(method: &PackMethod) -> &'static str {
         PackMethod::OfficeInspect { .. } => "officeInspect",
         PackMethod::OfficeConvertToPdf { .. } => "officeConvertToPdf",
         PackMethod::OfficeExtractText { .. } => "officeExtractText",
+        PackMethod::PdfEdit { .. } => "pdfEdit",
         PackMethod::Shutdown => "shutdown",
     }
 }
@@ -1748,6 +1786,12 @@ mod tests {
         assert_eq!(initial[0].kind, PackKind::BuiltinLazy);
         assert_eq!(initial[1].id, OFFICE_PACK_ID);
         assert_eq!(initial[1].state, PackRuntimeState::NotInstalled);
+        assert_eq!(initial[2].id, PDF_EDITOR_PACK_ID);
+        assert_eq!(initial[2].kind, PackKind::ComingSoon);
+        assert_eq!(
+            mgr.check_pdf_editor(),
+            Err("PACK_REQUIRED:pdf-editor".to_owned())
+        );
 
         mgr.update_and_persist_registry(|r| {
             r.text_editor_enabled = false;

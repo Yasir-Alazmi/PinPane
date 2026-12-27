@@ -30,7 +30,8 @@ export type EditSubFormat =
   | 'bmp'
   | 'gif'
   | 'markdown'
-  | 'plaintext';
+  | 'plaintext'
+  | 'pdf';
 
 export type EditCapability =
   | 'fullNative'
@@ -435,6 +436,38 @@ export interface PdfAnnotation {
   direction?: 'auto' | 'rtl' | 'ltr' | null;
   lineHeight?: number | null;
   arrowEnd?: boolean | null;
+}
+
+/** Red, green, blue from 0 to 1. */
+export type PdfRgb = [number, number, number];
+
+/** Places are fractions of the displayed page from its top-left corner; sizes and widths are points. */
+export type PdfEditOp =
+  | {
+      op: 'markup';
+      page: number;
+      kind: 'highlight' | 'underline' | 'strikeOut';
+      rects: [number, number, number, number][];
+      color: PdfRgb;
+    }
+  | { op: 'note'; page: number; at: [number, number]; text: string; color: PdfRgb }
+  | { op: 'draw'; page: number; strokes: [number, number][][]; width: number; color: PdfRgb }
+  | {
+      op: 'textBox';
+      page: number;
+      rect: [number, number, number, number];
+      text: string;
+      size: number;
+      color: PdfRgb;
+    }
+  | { op: 'deleteComment'; page: number; index: number }
+  | { op: 'movePages'; pages: number[]; to: number }
+  | { op: 'rotatePages'; pages: number[]; degrees: number }
+  | { op: 'deletePages'; pages: number[] };
+
+export interface SavePdfResult {
+  status: 'saved' | 'externalConflict' | 'readOnly' | 'fileLocked';
+  fileSizeBytes: number | null;
 }
 
 export interface PdfTextBlock {

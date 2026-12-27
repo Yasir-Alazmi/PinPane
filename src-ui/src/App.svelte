@@ -58,6 +58,16 @@
     setTabEditFromSession,
   } from './lib/stores/editState.svelte';
   import {
+    addPdfEdit,
+    closePdfEdit,
+    forgetPdfEdit,
+    getPdfEdit,
+    openPdfEdit,
+    pdfEditErrorText,
+    writePdf,
+    type PdfEditHost,
+  } from './lib/stores/pdfEdit.svelte';
+  import {
     DEFAULT_SETTINGS,
     type DocumentMeta,
     type EditSessionMeta,
@@ -69,6 +79,7 @@
     type PackProgressEvent,
     type PackStatusInfo,
     type PdfDiffOverlayState,
+    type PdfEditOp,
     type PinPaneSettings,
     type RecentFileEntry,
     type SavedSessionState,
@@ -1007,6 +1018,7 @@
       }
       await closeDocument(docId).catch(() => undefined);
     }
+    forgetPdfEdit(docId);
     clearTabEdit(docId);
     const idx = tabs.findIndex((t) => t.meta.id === docId);
     tabs = tabs.filter((t) => t.meta.id !== docId);
@@ -1152,10 +1164,6 @@
   async function handleEnterEditForTab(docId: string) {
     const target = tabs.find((t) => t.meta.id === docId);
     if (!target) return;
-    if (target.meta.format === 'pdf') {
-      showInfoToast(strings.pdfEditUnavailable);
-      return;
-    }
     editBusyDocId = docId;
     let resolvedId = docId;
     try {
@@ -1174,12 +1182,25 @@
         await closeSearchBox();
       }
       editBusyDocId = resolvedId;
-      const session = await enterEditMode(resolvedId);
-      setTabEditFromSession(session);
+      const meta = tabs.find((t) => t.meta.id === resolvedId)?.meta;
+      if (meta?.format === 'pdf') {
+        await openPdfEdit(meta, pdfEditHost);
+        tabs = tabs.map((t) =>
+          t.meta.id === resolvedId && t.rotationDeg !== 0
+            ? { ...t, rotationDeg: 0, generation: t.generation + 1 }
+            : t,
+        );
+      } else {
+        setTabEditFromSession(await enterEditMode(resolvedId));
+      }
       clearStatusNotice();
     } catch (err) {
       const packErr = parsePackError(err);
       if (packErr) {
+        if (packs.find((p) => p.id === packErr.packId)?.kind === 'comingSoon') {
+          showInfoToast(strings.pdfEditUnavailable);
+          return;
+        }
         clearStatusNotice();
         missingPackPrompt = {
           packId: packErr.packId,
@@ -1189,13 +1210,29 @@
         };
         return;
       }
-      showErrorStatus(String(err));
+      showErrorStatus(pdfEditErrorText(err, strings));
     } finally {
       editBusyDocId = null;
     }
   }
 
+  const pdfEditHost: PdfEditHost = {
+    strings: () => strings,
+    asksWhereToSave: () => settings.editSaveMode === 'safeCopyPrompt',
+    onShown: (meta) => {
+      tabs = tabs.map((t) =>
+        t.meta.id === meta.id
+          ? { ...t, meta, currentPage: Math.min(t.currentPage, Math.max(0, meta.pageCount - 1)) }
+          : t,
+      );
+    },
+    onExit: (docId) => handleDiscardAndExitEdit(docId),
+    onCopySaved: async (path) => void (await handleOpenPath(path)),
+    toast: (message, tone) => (tone === 'error' ? showErrorStatus(message) : showInfoToast(message)),
+  };
+
   async function handleDiscardAndExitEdit(docId: string) {
+    await closePdfEdit(docId, pdfEditHost);
     await exitEditMode(docId, true).catch(() => undefined);
     clearTabEdit(docId);
   }
@@ -1396,6 +1433,18 @@
           void activeCtrl.save({ exitAfter: false });
         }
       }
+    } else if (
+      e.ctrlKey &&
+      !e.altKey &&
+      (e.code === 'KeyZ' || e.code === 'KeyY') &&
+      activeCtrl &&
+      targetTabId &&
+      getPdfEdit(targetTabId) &&
+      !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+    ) {
+      e.preventDefault();
+      if (e.code === 'KeyY' || e.shiftKey) activeCtrl.redo();
+      else activeCtrl.undo();
     } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'e' && targetTabId) {
       e.preventDefault();
       void handleToggleEditMode(targetTabId);
@@ -1718,7 +1767,6 @@
     onCloseOtherTabs={handleCloseOtherTabs}
     onCloseTabsToRight={handleCloseTabsToRight}
     onToggleEditMode={(id) => void handleToggleEditMode(id)}
-    canEditTab={(id) => tabs.find((t) => t.meta.id === id)?.meta.format !== 'pdf'}
     onOpenInSplitView={(id) => void handleOpenInSplitView(id)}
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
@@ -2226,6 +2274,9 @@
             onRequestExitEdit={() => void handleRequestExitEdit(paneTab.meta.id)}
             onDiscardAndExitEdit={() => void handleDiscardAndExitEdit(paneTab.meta.id)}
             onKeepEditing={() => patchTabEdit(paneTab.meta.id, { dirtyConfirmOpen: false })}
+            onPdfEdit={(op: PdfEditOp) => addPdfEdit(paneTab.meta.id, pdfEditHost, op)}
+            onPdfWrite={(options: { copy?: string; force?: boolean; exitAfter?: boolean }) =>
+              void writePdf(paneTab.meta.id, pdfEditHost, options)}
           />
         {/if}
       {:else if isSheetTab(paneTab)}

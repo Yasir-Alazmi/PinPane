@@ -169,6 +169,7 @@
       </button>
 
       <!-- Option 3: Save / Export in Another Format -->
+      {#if exportFormats.length > 0}
       <div class="px-3.5 py-2.5 flex flex-col gap-2">
         <div class="flex items-start gap-2.5">
           <span
@@ -220,6 +221,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     </div>
 
     <div class="flex items-center justify-between gap-2 pt-0.5">

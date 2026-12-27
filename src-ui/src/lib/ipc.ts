@@ -9,9 +9,11 @@ import type {
   OverlayState,
   PackStatusInfo,
   PdfDocumentDiffSummary,
+  PdfEditOp,
   PdfPageAnnotationInspection,
   PdfPageDiffResult,
   PdfPageTextInspection,
+  SavePdfResult,
   PinPaneSettings,
   SaveAsTextResult,
   SavedSessionState,
@@ -330,6 +332,23 @@ export async function reloadTextDocument(
 
 export async function checkEditFileStatus(docId: string): Promise<EditFileStatus> {
   return invoke<EditFileStatus>('check_edit_file_status', { docId });
+}
+
+/** Show the PDF with all of `ops` applied to the file as it was opened. */
+export async function applyPdfEdits(docId: string, ops: PdfEditOp[]): Promise<DocumentMeta> {
+  return invoke<DocumentMeta>('apply_pdf_edits', { docId, ops });
+}
+
+export async function savePdfEdits(
+  docId: string,
+  copyTo: string | null,
+  forceOverwrite: boolean,
+): Promise<SavePdfResult> {
+  return invoke<SavePdfResult>('save_pdf_edits', { docId, copyTo, forceOverwrite });
+}
+
+export async function closePdfEdits(docId: string): Promise<DocumentMeta> {
+  return invoke<DocumentMeta>('close_pdf_edits', { docId });
 }
 
 export async function inspectPdfPageText(

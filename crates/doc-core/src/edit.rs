@@ -28,6 +28,7 @@ pub enum EditSubFormat {
     Gif,
     Markdown,
     PlainText,
+    Pdf,
 }
 
 impl EditSubFormat {
@@ -53,6 +54,7 @@ impl EditSubFormat {
             "bmp" => Some(Self::Bmp),
             "gif" => Some(Self::Gif),
             "md" | "markdown" => Some(Self::Markdown),
+            "pdf" => Some(Self::Pdf),
             "txt" | "json" | "toml" | "yaml" | "yml" | "log" | "ini" | "conf" => {
                 Some(Self::PlainText)
             }
@@ -71,6 +73,14 @@ impl EditSubFormat {
                 can_save_in_place: true,
                 can_save_as: true,
                 save_as_extensions: str_list(&["md", "txt"]),
+                warnings: Vec::new(),
+            },
+            Self::Pdf => EditCapabilities {
+                capability: EditCapability::FullNative,
+                sub_format: self,
+                can_save_in_place: true,
+                can_save_as: true,
+                save_as_extensions: str_list(&["pdf"]),
                 warnings: Vec::new(),
             },
             Self::PlainText => EditCapabilities {
@@ -228,6 +238,10 @@ mod tests {
         let json = EditSubFormat::from_path(Path::new("config.json"));
         assert_eq!(json, Some(EditSubFormat::PlainText));
 
-        assert_eq!(EditSubFormat::from_path(Path::new("a.pdf")), None);
+        assert_eq!(
+            EditSubFormat::from_path(Path::new("a.pdf")),
+            Some(EditSubFormat::Pdf)
+        );
+        assert_eq!(EditSubFormat::from_path(Path::new("a.zip")), None);
     }
 }

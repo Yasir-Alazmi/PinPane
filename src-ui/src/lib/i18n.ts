@@ -5,6 +5,8 @@ import type {
   PackRuntimeState,
   WindowPreset,
 } from './types';
+import type { PdfCommandId } from './pdfCommands';
+import type { PdfTool } from './stores/pdfEdit.svelte';
 
 export type ResolvedLocale = 'ar' | 'en';
 
@@ -446,6 +448,21 @@ export interface UiStrings {
   // PDF viewing
   pdfToolNote: string;
   pdfEditUnavailable: string;
+  pdfEdit: {
+    toolbar: string;
+    page: string;
+    color: string;
+    colorNames: string[];
+    commands: Record<PdfCommandId, string>;
+    hints: Record<PdfTool, string>;
+    noText: string;
+    placeholder: string;
+    add: string;
+    eraseThis: string;
+    lastPage: string;
+    protectedFile: string;
+    signedFile: string;
+  };
   pdfCopySelectionBtn: string;
   pdfPasswordPromptTitle: string;
   pdfPasswordPromptDesc: (title: string) => string;
@@ -928,8 +945,20 @@ const AR: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'محرر PDF',
-          summary: 'عدّل النص والصفحات وعلّق عليها',
-          desc: 'يعدّل ملف PDF نفسه: التعليقات والصفحات أولًا، ثم النص والصور.',
+          summary: 'علّق على الملف ورتّب صفحاته',
+          desc: 'يعدّل ملف PDF نفسه: تظليل ورسم وملاحظات ومربعات نص، وترتيب الصفحات وتدويرها وحذفها.',
+          steps: [
+            'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
+            'اختر أداة: ظلّل النص، أو ارسم، أو اكتب ملاحظة.',
+            'رتّب الصفحات بسحب صورها المصغّرة، ثم احفظ.',
+          ],
+          internet: 'لا، إلا عند تنزيلها',
+          access: 'الملف الذي تعدّله',
+          notYet: [
+            'لا تغيّر النص والصور الموجودة في الصفحة.',
+            'لا تملأ النماذج ولا توقّع.',
+            'لا تعدّل الملفات المحمية بكلمة مرور ولا الموقّعة.',
+          ],
         };
       case 'sheet-editor':
         return {
@@ -1042,7 +1071,44 @@ const AR: UiStrings = {
   packPromptManageBtn: 'إدارة الحزم',
 
   pdfToolNote: 'ملاحظة',
-  pdfEditUnavailable: 'تحرير PDF غير متاح في هذه النسخة. القراءة والبحث والنسخ تعمل.',
+  pdfEditUnavailable: 'تحرير PDF إضافة قادمة، ولم تصدر بعد. القراءة والبحث والنسخ تعمل.',
+  pdfEdit: {
+    toolbar: 'أدوات تعديل PDF',
+    page: 'الصفحة الحالية',
+    color: 'اللون',
+    colorNames: ['أصفر', 'أخضر', 'أزرق', 'أحمر', 'أسود'],
+    commands: {
+      select: 'تحديد',
+      highlight: 'تظليل النص',
+      underline: 'خط تحت النص',
+      strikeOut: 'شطب النص',
+      draw: 'رسم حر',
+      textBox: 'مربع نص',
+      note: 'ملاحظة',
+      erase: 'مسح تعليق',
+      rotatePage: 'تدوير الصفحة',
+      pageUp: 'تقديم الصفحة',
+      pageDown: 'تأخير الصفحة',
+      deletePage: 'حذف الصفحة',
+    },
+    hints: {
+      select: 'اختر أداة، أو اسحب الصور المصغّرة لترتيب الصفحات.',
+      highlight: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
+      underline: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
+      strikeOut: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
+      draw: 'ارسم فوق الصفحة بالفأرة أو القلم.',
+      textBox: 'اضغط مكان النص، أو اسحب لتحدد عرضه.',
+      note: 'اضغط المكان الذي تريد الملاحظة فيه.',
+      erase: 'اضغط التعليق الذي تريد مسحه.',
+    },
+    noText: 'هذه الصفحة بلا نص يمكن تحديده. استخدم الرسم الحر.',
+    placeholder: 'اكتب هنا...',
+    add: 'إضافة',
+    eraseThis: 'امسح هذا التعليق',
+    lastPage: 'لا بد أن تبقى صفحة واحدة على الأقل.',
+    protectedFile: 'هذا الملف محمي، فلا يمكن تعديله هنا. القراءة تعمل كالمعتاد.',
+    signedFile: 'هذا الملف موقّع إلكترونيًا، وأي تعديل يُبطل التوقيع. لذلك لا يُعدَّل هنا.',
+  },
   pdfCopySelectionBtn: 'نسخ المحدد',
 
   pdfPasswordPromptTitle: 'ملف PDF محمي بكلمة مرور',
@@ -1525,8 +1591,20 @@ const EN: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'PDF editor',
-          summary: 'Edit text and pages, and add comments',
-          desc: 'Edits the PDF itself: comments and pages first, then text and pictures.',
+          summary: 'Comment on the file and arrange its pages',
+          desc: 'Edits the PDF itself: highlights, drawings, notes and text boxes, and moves, turns or deletes pages.',
+          steps: [
+            'Open a PDF, then press Edit at the top of the page.',
+            'Choose a tool: highlight text, draw, or write a note.',
+            'Drag the thumbnails to reorder pages, then save.',
+          ],
+          internet: 'No, only to download it',
+          access: 'The file you edit',
+          notYet: [
+            'It does not change the text and pictures already on the page.',
+            'It does not fill in forms or sign.',
+            'It does not edit password-protected or signed files.',
+          ],
         };
       case 'sheet-editor':
         return {
@@ -1639,8 +1717,44 @@ const EN: UiStrings = {
   packPromptManageBtn: 'Manage Packs',
 
   pdfToolNote: 'Sticky Note',
-  pdfEditUnavailable:
-    "PDF editing isn't available in this version. Reading, search, and copy still work.",
+  pdfEditUnavailable: 'PDF editing is an add-on that is not out yet. Reading, search and copying work.',
+  pdfEdit: {
+    toolbar: 'PDF editing tools',
+    page: 'Current page',
+    color: 'Colour',
+    colorNames: ['Yellow', 'Green', 'Blue', 'Red', 'Black'],
+    commands: {
+      select: 'Select',
+      highlight: 'Highlight text',
+      underline: 'Underline text',
+      strikeOut: 'Strike out text',
+      draw: 'Draw',
+      textBox: 'Text box',
+      note: 'Note',
+      erase: 'Erase a comment',
+      rotatePage: 'Turn the page',
+      pageUp: 'Move page up',
+      pageDown: 'Move page down',
+      deletePage: 'Delete the page',
+    },
+    hints: {
+      select: 'Choose a tool, or drag the thumbnails to reorder pages.',
+      highlight: 'Select text with the mouse to mark it.',
+      underline: 'Select text with the mouse to mark it.',
+      strikeOut: 'Select text with the mouse to mark it.',
+      draw: 'Draw on the page with the mouse or a pen.',
+      textBox: 'Click where the text goes, or drag to set its width.',
+      note: 'Click where the note goes.',
+      erase: 'Click the comment you want to erase.',
+    },
+    noText: 'This page has no text to select. Use the drawing tool.',
+    placeholder: 'Type here...',
+    add: 'Add',
+    eraseThis: 'Erase this comment',
+    lastPage: 'At least one page has to stay.',
+    protectedFile: 'This file is protected, so it cannot be edited here. Reading works as usual.',
+    signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
+  },
   pdfCopySelectionBtn: 'Copy Selection',
 
   pdfPasswordPromptTitle: 'Password-Protected PDF',

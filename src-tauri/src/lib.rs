@@ -6,6 +6,7 @@ mod main_window;
 mod pack_catalog;
 mod pack_commands;
 mod packs;
+mod pdf_edit_commands;
 mod pdf_view_commands;
 mod protocol;
 #[cfg(windows)]
@@ -158,6 +159,9 @@ pub fn run() {
             text_edit_commands::save_text_document_as,
             text_edit_commands::reload_text_document,
             text_edit_commands::check_edit_file_status,
+            pdf_edit_commands::apply_pdf_edits,
+            pdf_edit_commands::save_pdf_edits,
+            pdf_edit_commands::close_pdf_edits,
             pdf_view_commands::inspect_pdf_page_text,
             pdf_view_commands::inspect_pdf_page_annotations,
             pdf_view_commands::compare_pdf_documents_summary,

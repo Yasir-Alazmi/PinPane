@@ -1,0 +1,243 @@
+//! PDF editing. The add-on applies the whole list of changes to a private copy of the file each
+//! time, and the viewer shows the result, so undo is a shorter list and the user's file is only
+//! written by [`save_pdf_edits`].
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use doc_core::{
+    AtomicFileWriter, BackupPolicy, DocError, DocumentFormat, DocumentMeta, EditSessionMeta,
+    FileFingerprint,
+};
+use pack_sdk::PdfEditOp;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+
+use crate::state::AppState;
+
+const BASE_NAME: &str = "base.pdf";
+static RESULT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SavePdfStatus {
+    Saved,
+    ExternalConflict,
+    ReadOnly,
+    FileLocked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavePdfResult {
+    pub status: SavePdfStatus,
+    pub file_size_bytes: Option<u64>,
+}
+
+/// The file as it was when editing began; every list of changes starts from it, also after a save.
+fn base_copy(dir: &Path, original: &Path) -> Result<PathBuf, String> {
+    let base = dir.join(BASE_NAME);
+    if !base.is_file() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // Not `fs::copy`, which would carry a read-only mark over to the copy.
+        AtomicFileWriter::write_with(&base, false, |out| {
+            std::io::copy(&mut File::open(original)?, out).map(|_| ())
+        })
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(base)
+}
+
+/// Write the edited copy `shown` over `target` unless the file changed since `baseline`.
+fn write_result(
+    shown: &Path,
+    target: &Path,
+    baseline: Option<&FileFingerprint>,
+    backup: BackupPolicy,
+    force: bool,
+) -> Result<(SavePdfStatus, Option<FileFingerprint>), String> {
+    if EditSessionMeta::is_disk_read_only(target) {
+        return Ok((SavePdfStatus::ReadOnly, None));
+    }
+    let written = AtomicFileWriter::write_with_policy(target, baseline, backup, force, |out| {
+        std::io::copy(&mut File::open(shown)?, out).map(|_| ())
+    });
+    match written {
+        Ok(fingerprint) => Ok((SavePdfStatus::Saved, Some(fingerprint))),
+        Err(DocError::ExternalConflict { .. }) => Ok((SavePdfStatus::ExternalConflict, None)),
+        Err(DocError::FileLocked { .. }) => Ok((SavePdfStatus::FileLocked, None)),
+        Err(other) => Err(other.to_string()),
+    }
+}
+
+/// Show the PDF with `ops` applied and return what the viewer needs to know about it.
+#[tauri::command]
+pub async fn apply_pdf_edits(
+    doc_id: String,
+    ops: Vec<PdfEditOp>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DocumentMeta, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    if entry.meta.format != DocumentFormat::Pdf {
+        return Err("Only PDF documents can be edited here".to_owned());
+    }
+    let dir = state.pdf_edit_dir(&doc_id);
+    let packs = Arc::clone(&state.packs);
+    let pdf_actor = state.pdf_actor.clone();
+    let id = doc_id.clone();
+    let original = entry.original_path.clone();
+    let (opened, shown) = tauri::async_runtime::spawn_blocking(move || {
+        let base = base_copy(&dir, &original)?;
+        // A new name each time: a large file stays open in the viewer until the next one is.
+        let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let shown = dir.join(format!("{seq}.pdf"));
+        // Without changes too: the add-on says here whether this file can be edited at all.
+        packs.edit_pdf(&base, &shown, ops, Some(&app))?;
+        let opened = pdf_actor
+            .open_document(id, shown.clone())
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>((opened, shown))
+    })
+    .await
+    .map_err(|e| format!("PDF edit task failed: {e}"))??;
+
+    if let Some(old) = entry
+        .render_pdf_path
+        .filter(|old| old.starts_with(state.pdf_edit_dir(&doc_id)))
+    {
+        let _ = fs::remove_file(old);
+    }
+    state
+        .show_pdf_file(&doc_id, &opened, shown)
+        .map_err(|e| e.to_string())
+}
+
+/// Save what the viewer shows to the document's own file, or a copy of it to `copy_to`.
+#[tauri::command]
+pub async fn save_pdf_edits(
+    doc_id: String,
+    copy_to: Option<PathBuf>,
+    force_overwrite: bool,
+    state: State<'_, AppState>,
+) -> Result<SavePdfResult, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    let shown = entry
+        .render_pdf_path
+        .filter(|path| path.starts_with(state.pdf_edit_dir(&doc_id)))
+        .ok_or_else(|| "This PDF has no changes to save".to_owned())?;
+    let settings = state.read_settings().map_err(|e| e.to_string())?;
+    let baseline = state
+        .edit_sessions
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.clone()));
+    let in_place = copy_to
+        .as_ref()
+        .is_none_or(|path| *path == entry.original_path);
+    let backup = if in_place {
+        BackupPolicy::from_settings(settings.edit_create_backup, &settings.edit_backup_policy)
+    } else {
+        BackupPolicy::Disabled
+    };
+    let original = entry.original_path;
+    let (status, fingerprint) = tauri::async_runtime::spawn_blocking(move || {
+        match copy_to.filter(|_| !in_place) {
+            // The save dialog already asked before replacing another file.
+            Some(copy) => write_result(&shown, &copy, None, backup, true),
+            None => write_result(
+                &shown,
+                &original,
+                baseline.as_ref(),
+                backup,
+                force_overwrite,
+            ),
+        }
+    })
+    .await
+    .map_err(|e| format!("PDF save task failed: {e}"))??;
+
+    let file_size_bytes = fingerprint.as_ref().map(|f| f.size_bytes);
+    if let Some(fingerprint) = fingerprint.filter(|_| in_place) {
+        state
+            .update_entry_after_save(&doc_id, fingerprint.size_bytes, fingerprint, None)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(SavePdfResult {
+        status,
+        file_size_bytes,
+    })
+}
+
+/// Stop editing: show the document's own file again and drop the private copies.
+#[tauri::command]
+pub async fn close_pdf_edits(
+    doc_id: String,
+    state: State<'_, AppState>,
+) -> Result<DocumentMeta, String> {
+    let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
+    let dir = state.pdf_edit_dir(&doc_id);
+    if !entry
+        .render_pdf_path
+        .is_some_and(|path| path.starts_with(&dir))
+    {
+        return Ok(entry.meta);
+    }
+    let pdf_actor = state.pdf_actor.clone();
+    let id = doc_id.clone();
+    let original = entry.original_path;
+    let (opened, original) = tauri::async_runtime::spawn_blocking(move || {
+        let opened = pdf_actor
+            .open_document(id, original.clone())
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(dir);
+        Ok::<_, String>((opened, original))
+    })
+    .await
+    .map_err(|e| format!("PDF close task failed: {e}"))??;
+    state
+        .show_pdf_file(&doc_id, &opened, original)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_original_is_only_replaced_when_nobody_else_changed_it() -> TestResult {
+        let root = std::env::temp_dir().join(format!("pinpane-pdf-edit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let original = root.join("paper.pdf");
+        fs::write(&original, "first")?;
+        let baseline = FileFingerprint::capture(&original)?;
+
+        let base = base_copy(&root.join("doc"), &original)?;
+        fs::write(&original, "changed by another program")?;
+        assert_eq!(base_copy(&root.join("doc"), &original)?, base);
+        assert_eq!(fs::read(&base)?, b"first", "the copy keeps what was opened");
+
+        let shown = root.join("shown.pdf");
+        fs::write(&shown, "edited")?;
+        let save = |force| {
+            write_result(
+                &shown,
+                &original,
+                Some(&baseline),
+                BackupPolicy::Disabled,
+                force,
+            )
+        };
+        assert_eq!(save(false)?.0, SavePdfStatus::ExternalConflict);
+        assert_eq!(fs::read(&original)?, b"changed by another program");
+        assert_eq!(save(true)?.0, SavePdfStatus::Saved);
+        assert_eq!(fs::read(&original)?, b"edited");
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+}

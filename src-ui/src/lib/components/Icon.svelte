@@ -82,7 +82,14 @@
     | 'swap'
     | 'stickyNote'
     | 'unlock'
-    | 'diff';
+    | 'diff'
+    | 'cursor'
+    | 'highlighter'
+    | 'underline'
+    | 'strikethrough'
+    | 'pen'
+    | 'textBox'
+    | 'eraser';
 
   interface Props {
     name: IconName;
@@ -365,5 +372,21 @@
     <path d="M12 3v18" />
     <path d="M5 7h4M5 12h4M5 17h4" />
     <path d="M15 7h4M17 5v4M15 17h4" />
+  {:else if name === 'cursor'}
+    <path d="M5 3l14 8-6 2-3 6z" />
+  {:else if name === 'highlighter'}
+    <path d="M9 14l8-9 4 4-9 8z" />
+    <path d="M9 14l-3 4h4l2-1M3 21h18" />
+  {:else if name === 'underline'}
+    <path d="M7 4v7a5 5 0 0 0 10 0V4M5 21h14" />
+  {:else if name === 'strikethrough'}
+    <path d="M17 7a4 3 0 0 0-4-3h-2a4 3.5 0 0 0-3 6M4 12h16M7 17a4 3 0 0 0 4 3h2a4 3.5 0 0 0 4-4" />
+  {:else if name === 'pen'}
+    <path d="M3 17c3-6 5 3 8-2s4-9 7-8 2 7-1 10-5 4-7 3" />
+  {:else if name === 'textBox'}
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M8 9h8M12 9v7" />
+  {:else if name === 'eraser'}
+    <path d="M8 19l-4-4a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-7 7zM8.5 7.5l8 8M8 19h13" />
   {/if}
 </svg>

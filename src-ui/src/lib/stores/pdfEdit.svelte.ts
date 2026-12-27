@@ -1,0 +1,275 @@
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import type { UiStrings } from '../i18n';
+import {
+  applyPdfEdits,
+  closePdfEdits,
+  enterEditMode,
+  exitEditMode,
+  savePdfEdits,
+  setEditDirty,
+} from '../ipc';
+import type { DocumentMeta, PdfEditOp, PdfRgb } from '../types';
+import { patchTabEdit, registerTabEditorController, setTabEditFromSession } from './editState.svelte';
+
+export type PdfTool =
+  | 'select'
+  | 'highlight'
+  | 'underline'
+  | 'strikeOut'
+  | 'draw'
+  | 'textBox'
+  | 'note'
+  | 'erase';
+
+export class PdfEditSession {
+  /** Every change since the file was opened for editing; the add-on applies the whole list each time. */
+  ops = $state.raw<PdfEditOp[]>([]);
+  undone = $state.raw<PdfEditOp[]>([]);
+  /** Changes on their way: drawn over the page until its new picture is there. */
+  pending = $state.raw<PdfEditOp[]>([]);
+  tool = $state<PdfTool>('select');
+  highlightColor = $state.raw<PdfRgb>([1, 0.85, 0.1]);
+  inkColor = $state.raw<PdfRgb>([0.86, 0.15, 0.15]);
+  busy = $state(false);
+  saving = $state(false);
+  /** Open "where to save" question, and whether to leave editing after it. */
+  saveQuestion = $state.raw<{ exitAfter: boolean } | null>(null);
+  readOnly = $state(false);
+
+  constructor(readOnly: boolean) {
+    this.readOnly = readOnly;
+  }
+}
+
+/** What the app does for an edited tab, also while another tab is shown. */
+export interface PdfEditHost {
+  strings: () => UiStrings;
+  asksWhereToSave: () => boolean;
+  onShown: (meta: DocumentMeta) => void;
+  onExit: (docId: string) => Promise<void>;
+  /** The changes went to another file: show that one. */
+  onCopySaved: (path: string) => Promise<void>;
+  toast: (message: string, tone: 'info' | 'error') => void;
+}
+
+const sessions = $state<Record<string, PdfEditSession>>({});
+/** Goes up when a page's picture changes. Kept after editing ends so an address is never reused. */
+const revisions = $state<Record<string, Record<number, number>>>({});
+/** Changes the shown file already has. */
+const applied = new WeakSet<PdfEditOp>();
+const savedOps = new Map<string, PdfEditOp[]>();
+const queues = new Map<string, Promise<unknown>>();
+
+export function getPdfEdit(docId: string): PdfEditSession | undefined {
+  return sessions[docId];
+}
+
+export function pdfPageRevision(docId: string, page: number): number {
+  return revisions[docId]?.[page] ?? 0;
+}
+
+/** Steps of one document run one after the other. */
+function inTurn<T>(docId: string, step: () => Promise<T>): Promise<T> {
+  const turn = (queues.get(docId) ?? Promise.resolve()).then(step, step);
+  queues.set(docId, turn);
+  return turn;
+}
+
+export function pdfEditErrorText(err: unknown, strings: UiStrings): string {
+  const text = String(err);
+  if (text.includes('PDF_PROTECTED')) return strings.pdfEdit.protectedFile;
+  if (text.includes('PDF_SIGNED')) return strings.pdfEdit.signedFile;
+  if (text.includes('PACK_STOPPED')) return strings.packStoppedNotice;
+  return text;
+}
+
+function sameOps(a: PdfEditOp[], b: PdfEditOp[]): boolean {
+  return a.length === b.length && a.every((op, i) => op === b[i]);
+}
+
+function touchPages(docId: string, changed: PdfEditOp[], pageCount: number) {
+  const next = { ...revisions[docId] };
+  const pages = new Set<number>();
+  for (const op of changed) {
+    if ('page' in op) pages.add(op.page);
+    else for (let i = 0; i < pageCount; i++) pages.add(i);
+  }
+  for (const page of pages) next[page] = (next[page] ?? 0) + 1;
+  revisions[docId] = next;
+}
+
+function reportState(docId: string) {
+  const s = sessions[docId];
+  if (!s) return;
+  const isDirty = !sameOps(s.ops, savedOps.get(docId) ?? []);
+  const canUndo = s.ops.length > 0;
+  const canRedo = s.undone.length > 0;
+  patchTabEdit(docId, { isDirty, canUndo, canRedo, saving: s.saving });
+  void setEditDirty(docId, isDirty, canUndo, canRedo).catch(() => undefined);
+}
+
+/** Show the document with another list of changes. `next` returns null when there is nothing to do. */
+function change(
+  docId: string,
+  host: PdfEditHost,
+  next: (s: PdfEditSession) => { ops: PdfEditOp[]; undone: PdfEditOp[]; changed: PdfEditOp[] } | null,
+  pending?: PdfEditOp,
+): Promise<boolean> {
+  const session = sessions[docId];
+  if (session && pending) session.pending = [...session.pending, pending];
+  return inTurn(docId, async () => {
+    const s = sessions[docId];
+    const step = s && next(s);
+    if (!s || !step) return false;
+    s.busy = true;
+    try {
+      const meta = await applyPdfEdits(docId, step.ops);
+      s.ops = step.ops;
+      s.undone = step.undone;
+      for (const op of s.ops) applied.add(op);
+      touchPages(docId, step.changed, meta.pageCount);
+      host.onShown(meta);
+      reportState(docId);
+      return true;
+    } catch (err) {
+      if (pending) s.pending = s.pending.filter((op) => op !== pending);
+      host.toast(pdfEditErrorText(err, host.strings()), 'error');
+      return false;
+    } finally {
+      s.busy = false;
+    }
+  });
+}
+
+export function addPdfEdit(docId: string, host: PdfEditHost, op: PdfEditOp): Promise<boolean> {
+  return change(
+    docId,
+    host,
+    (s) => ({ ops: [...s.ops, op], undone: [], changed: [op] }),
+    'page' in op ? op : undefined,
+  );
+}
+
+/** A page's new picture is on screen: its changes no longer need drawing over it. */
+export function settlePending(docId: string, page: number) {
+  const s = sessions[docId];
+  if (!s || s.pending.length === 0) return;
+  const left = s.pending.filter((op) => !('page' in op) || op.page !== page || !applied.has(op));
+  if (left.length !== s.pending.length) s.pending = left;
+}
+
+function undo(docId: string, host: PdfEditHost) {
+  void change(docId, host, (s) => {
+    const last = s.ops.at(-1);
+    return last ? { ops: s.ops.slice(0, -1), undone: [...s.undone, last], changed: [last] } : null;
+  });
+}
+
+function redo(docId: string, host: PdfEditHost) {
+  void change(docId, host, (s) => {
+    const last = s.undone.at(-1);
+    return last ? { ops: [...s.ops, last], undone: s.undone.slice(0, -1), changed: [last] } : null;
+  });
+}
+
+/** Write what is shown to the file, or to a copy the user names. True when nothing is left unsaved. */
+export function writePdf(
+  docId: string,
+  host: PdfEditHost,
+  options: { copy?: string; force?: boolean; exitAfter?: boolean } = {},
+): Promise<boolean> {
+  let target: string | null = null;
+  return inTurn(docId, async () => {
+    const s = sessions[docId];
+    if (!s) return false;
+    const strings = host.strings();
+    s.saving = true;
+    reportState(docId);
+    try {
+      if (options.copy) {
+        target = await saveFileDialog({
+          defaultPath: options.copy,
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        });
+        if (!target) return false;
+      }
+      const result = await savePdfEdits(docId, target, Boolean(options.force));
+      if (result.status === 'saved') {
+        savedOps.set(docId, s.ops);
+        s.saveQuestion = null;
+        patchTabEdit(docId, { externalConflict: false });
+        host.toast(target ? strings.exportedToast : strings.savedToast, 'info');
+      } else if (result.status === 'readOnly') {
+        s.readOnly = true;
+        s.saveQuestion ??= { exitAfter: Boolean(options.exitAfter) };
+      } else if (result.status === 'externalConflict') {
+        s.saveQuestion = null;
+        patchTabEdit(docId, { externalConflict: true });
+      } else {
+        host.toast(strings.fileLockedNotice, 'error');
+      }
+      return result.status === 'saved';
+    } catch (err) {
+      host.toast(String(err), 'error');
+      return false;
+    } finally {
+      s.saving = false;
+      reportState(docId);
+    }
+  }).then(async (saved) => {
+    const copy = target !== options.copy ? target : null;
+    if (saved && (options.exitAfter || copy)) await host.onExit(docId);
+    if (saved && copy) await host.onCopySaved(copy);
+    return saved;
+  });
+}
+
+export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promise<void> {
+  const docId = meta.id;
+  const session = await enterEditMode(docId);
+  try {
+    // An empty list: the add-on says here whether this file can be edited at all.
+    host.onShown(await applyPdfEdits(docId, []));
+  } catch (err) {
+    await closePdfEdits(docId).catch(() => undefined);
+    await exitEditMode(docId, true).catch(() => undefined);
+    throw err;
+  }
+  savedOps.delete(docId);
+  sessions[docId] = new PdfEditSession(!session.capabilities.canSaveInPlace);
+  setTabEditFromSession(session);
+  registerTabEditorController(docId, {
+    undo: () => undo(docId, host),
+    redo: () => redo(docId, host),
+    save: async (options) => {
+      const s = sessions[docId];
+      if (!s) return false;
+      const exitAfter = Boolean(options?.exitAfter);
+      const ask = options?.forcePrompt || host.asksWhereToSave() || s.readOnly;
+      if (ask && !options?.directReplace) {
+        s.saveQuestion = { exitAfter };
+        return false;
+      }
+      return writePdf(docId, host, { exitAfter });
+    },
+    saveAs: () => writePdf(docId, host, { copy: meta.path }),
+  });
+}
+
+/** Leave editing and show the file itself again. */
+export async function closePdfEdit(docId: string, host: PdfEditHost): Promise<void> {
+  const s = sessions[docId];
+  if (!s) return;
+  await inTurn(docId, async () => {
+    const shown = await closePdfEdits(docId);
+    touchPages(docId, [{ op: 'deletePages', pages: [] }], shown.pageCount);
+    host.onShown(shown);
+  }).catch((err) => host.toast(String(err), 'error'));
+  forgetPdfEdit(docId);
+}
+
+export function forgetPdfEdit(docId: string) {
+  delete sessions[docId];
+  savedOps.delete(docId);
+  queues.delete(docId);
+}
