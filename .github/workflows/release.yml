@@ -526,6 +526,17 @@ jobs:
           };
 
           const packEntries = {};
+          const addPack = (sidecar) => {
+            packEntries[sidecar.packId] ??= {
+              id: sidecar.packId,
+              version: sidecar.version,
+              protocolVersion: sidecar.protocolVersion,
+              supportedExtensions: sidecar.supportedExtensions || [],
+              capabilities: sidecar.capabilities || [],
+              platforms: {},
+            };
+            packEntries[sidecar.packId].platforms[sidecar.arch] = sidecar.artifact;
+          };
 
           for (const folder of fs.readdirSync(root)) {
             const dir = path.join(root, folder);
@@ -540,18 +551,7 @@ jobs:
                     if (pEntry.endsWith('.zip')) {
                       uploadFiles.push(pFull);
                     } else if (pEntry.endsWith('.pack.json')) {
-                      const sidecar = JSON.parse(fs.readFileSync(pFull, 'utf8'));
-                      if (!packEntries[sidecar.packId]) {
-                        packEntries[sidecar.packId] = {
-                          id: sidecar.packId,
-                          version: sidecar.version,
-                          protocolVersion: sidecar.protocolVersion,
-                          supportedExtensions: sidecar.supportedExtensions || [],
-                          capabilities: sidecar.capabilities || [],
-                          platforms: {},
-                        };
-                      }
-                      packEntries[sidecar.packId].platforms[sidecar.arch] = sidecar.artifact;
+                      addPack(JSON.parse(fs.readFileSync(pFull, 'utf8')));
                     }
                   }
                 }
@@ -590,13 +590,29 @@ jobs:
             throw new Error('No optional pack manifests (*.pack.json) found across any platform.');
           }
 
-          // addons/<pack id>/ holds the pictures (<locale>-<step>.webp) and the sample file.
+          // addons/<pack id>/ holds the pictures (<locale>-<step>.webp), the sample file, and
+          // <platform>.pack.json for an add-on that is built elsewhere and already uploaded.
           const crypto = require('node:crypto');
+          const { execFileSync } = require('node:child_process');
+          for (const packId of fs.readdirSync('addons')) {
+            for (const name of fs.readdirSync(path.join('addons', packId))) {
+              if (!name.endsWith('.pack.json')) continue;
+              const sidecar = JSON.parse(fs.readFileSync(path.join('addons', packId, name), 'utf8'));
+              const { url, sha256, downloadBytes } = sidecar.artifact;
+              const zip = execFileSync('curl', ['-fsSL', '--retry', '3', url], { maxBuffer: 1 << 29 });
+              const found = crypto.createHash('sha256').update(zip).digest('hex');
+              if (found !== sha256 || zip.length !== downloadBytes) {
+                throw new Error(`${url} is not the file described in addons/${packId}/${name}`);
+              }
+              addPack(sidecar);
+            }
+          }
           const guideFor = (packId) => {
             const dir = path.join('addons', packId);
             const guide = { images: {}, sample: null };
             if (!fs.existsSync(dir)) return guide;
             for (const name of fs.readdirSync(dir).sort()) {
+              if (name.endsWith('.pack.json')) continue;
               const assetName = `${packId}-${name}`;
               const bytes = fs.readFileSync(path.join(dir, name));
               const file = {

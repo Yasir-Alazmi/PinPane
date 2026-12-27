@@ -54,11 +54,18 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
   *(Optional **Direct Save** mode is available in Settings.)*
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
 
+### PDF Comments, Drawing & Pages (Windows, optional add-on)
+Install the **PDF editor** add-on (about 2 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
+- **Mark up:** highlight, underline, strike out, draw, sticky notes and text boxes, in Arabic and English.
+- **Pages:** drag the thumbnails to reorder, turn a page, or delete it, with full undo and redo.
+- **Safe saving:** the original stays untouched until you save, and PinPane asks first when another program changed the file.
+- The add-on is a separate, closed-source program and works offline. Changing the PDF's own text is not supported yet.
+
 ### Split-Screen Dual-Document View (`Ctrl+\`)
 - **Side-by-Side Workspace:** Open any two documents together in the same PinPane window (e.g., PDF + PDF, PDF + Markdown, CSV + JSON, or Image + PDF) from the Titlebar toggle, `Ctrl+\`, or tab right-click (**Open in Split View**).
 - **Smooth RTL-Aware Resizing:** Drag the splitter (`25%–75%`), double-click to reset `50/50`, swap panes in one click, or drag & drop files straight into the active pane — with `0 B` extra overhead in single-document mode.
 
-### Quick Wheel (Windows, coming in the next release)
+### Quick Wheel (Windows)
 Hold `Alt` (or any key or side mouse button you choose) while dragging files in Explorer:
 - **Preview** the file in the middle of the wheel, and drop it on a format to convert it, offline and next to the original. Nothing is ever replaced.
 - **PDF** to Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint need the Office pack.
@@ -111,13 +118,14 @@ PinPane keeps the Core binary lean by separating heavy format engines into optio
 
 ## Roadmap
 
-*The items below are **planned / upcoming** and are not part of `v0.3.0`:*
+*Ticked items are available; the rest are planned:*
 
 - [x] **Modular On-Demand Pack System (`v0.3.0`):** Lean Core viewer decoupled from optional on-demand packs (`office-engine` sidecar + in-app Packs Manager).
-- [ ] **PDF Edit & Annotate Pack:** Text edits, annotations, merge/split, and page management.
+- [x] **PDF comments, drawing and page changes** (add-on, Windows).
+- [ ] **More PDF editing:** Changing text and images, forms and signatures, merge/split, macOS and Linux.
 - [ ] **Image Studio Pack:** Cropping, annotation, resizing, and batch adjustments.
 - [ ] **Spreadsheet & Office Edit Packs:** Lightweight in-place editing for tabular and Office documents.
-- [x] **Format Converter** (next release, in the Quick Wheel on Windows): Fast local conversions between supported document and image formats.
+- [x] **Format Converter** (in the Quick Wheel on Windows): Fast local conversions between supported document and image formats.
 - [ ] **Desktop Thumbnails & Preview:** Native OS explorer thumbnail and quick-preview integration.
 - [ ] **Optional Cloud / Team AI Workspace:** Future separate hosted service — the PinPane desktop application stays pure open source.
 

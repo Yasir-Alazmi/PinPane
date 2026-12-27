@@ -1071,7 +1071,7 @@ const AR: UiStrings = {
   packPromptManageBtn: 'إدارة الحزم',
 
   pdfToolNote: 'ملاحظة',
-  pdfEditUnavailable: 'تحرير PDF إضافة قادمة، ولم تصدر بعد. القراءة والبحث والنسخ تعمل.',
+  pdfEditUnavailable: 'تحرير PDF إضافة قادمة، ولم تصدر لجهازك بعد. القراءة والبحث والنسخ تعمل.',
   pdfEdit: {
     toolbar: 'أدوات تعديل PDF',
     page: 'الصفحة الحالية',
@@ -1717,7 +1717,7 @@ const EN: UiStrings = {
   packPromptManageBtn: 'Manage Packs',
 
   pdfToolNote: 'Sticky Note',
-  pdfEditUnavailable: 'PDF editing is an add-on that is not out yet. Reading, search and copying work.',
+  pdfEditUnavailable: 'PDF editing is an add-on that is not out yet for this computer. Reading, search and copying work.',
   pdfEdit: {
     toolbar: 'PDF editing tools',
     page: 'Current page',

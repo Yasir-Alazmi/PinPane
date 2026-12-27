@@ -447,8 +447,9 @@ impl PackManager {
                 )
             };
 
-        // Its first build is not published yet: no install button until the catalog lists it.
-        if pack == SidecarPack::Pdf && !installed && remote_entry.is_none() {
+        // Built for Windows only so far. The catalog decides once it has been read.
+        let has_build = catalog.map_or(cfg!(windows), |_| remote_artifact.is_some());
+        if pack == SidecarPack::Pdf && !installed && !has_build {
             return coming_soon_pack(pack.pack_id(), &["pdf"]);
         }
 
@@ -1787,7 +1788,37 @@ mod tests {
         assert_eq!(initial[1].id, OFFICE_PACK_ID);
         assert_eq!(initial[1].state, PackRuntimeState::NotInstalled);
         assert_eq!(initial[2].id, PDF_EDITOR_PACK_ID);
-        assert_eq!(initial[2].kind, PackKind::ComingSoon);
+        // Before the catalog is read, Edit must be able to offer the install where a build exists.
+        assert_eq!(initial[2].kind == PackKind::ComingSoon, !cfg!(windows));
+        let mut catalog = PacksManifest {
+            schema_version: 1,
+            generated_at: String::new(),
+            packs: vec![pack_sdk::RemotePackEntry {
+                id: PDF_EDITOR_PACK_ID.to_owned(),
+                version: "0.1.0".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                supported_extensions: Vec::new(),
+                capabilities: Vec::new(),
+                platforms: std::collections::BTreeMap::new(),
+                guide: RemotePackGuide::default(),
+            }],
+        };
+        let kind = |catalog: &PacksManifest| {
+            mgr.build_sidecar_status(SidecarPack::Pdf, &PackRegistryFile::default(), Some(catalog))
+                .kind
+        };
+        assert_eq!(kind(&catalog), PackKind::ComingSoon, "no build for this system");
+        catalog.packs[0].platforms.insert(
+            current_platform_key().to_owned(),
+            pack_sdk::RemotePackArtifact {
+                url: String::new(),
+                sha256: String::new(),
+                download_bytes: 1,
+                installed_bytes: 1,
+                binary_name: String::new(),
+            },
+        );
+        assert_ne!(kind(&catalog), PackKind::ComingSoon);
         assert_eq!(
             mgr.check_pdf_editor(),
             Err("PACK_REQUIRED:pdf-editor".to_owned())
