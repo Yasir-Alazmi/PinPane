@@ -1008,16 +1008,16 @@ const AR: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'محرر PDF',
-          summary: 'عدّل نص الملف وصوره، وعلّق عليه',
-          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ومعه تظليل ورسم وملاحظات، وترتيب الصفحات وتدويرها وحذفها.',
+          summary: 'عدّل الملف واملأ نماذجه ووقّعه',
+          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ويملأ النماذج، ويضع توقيعك، ويظلّل ويرسم، ويرتّب الصفحات ويضيفها ويفصلها.',
           formats: [
             ['يعدّل', 'PDF'],
           ],
           steps: [
             'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
             'اختر «تعديل النص والصور» ثم اضغط سطرًا أو صورة، أو اختر التظليل أو الرسم أو الملاحظة.',
-            'في ملف فيه خانات فارغة، اكتب فيها مباشرة. وتستطيع إضافة صفحات ملف آخر أو حفظ صفحات في ملف جديد.',
-            'رتّب الصفحات بسحب صورها المصغّرة، ثم احفظ.',
+            'في النموذج، اكتب في الخانات مباشرة. ثم اضغط زر التوقيع لترسمه أو تختار صورته، واسحبه إلى مكانه.',
+            'رتّب الصفحات بسحب صورها المصغّرة، أو أضف صفحات ملف آخر، ثم احفظ.',
           ],
           shortcuts: [
             ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
@@ -1754,16 +1754,16 @@ const EN: UiStrings = {
       case 'pdf-editor':
         return {
           title: 'PDF editor',
-          summary: 'Change text and pictures, and comment on the file',
-          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also highlights, draws, adds notes, and moves, turns or deletes pages.',
+          summary: 'Edit the file, fill in its forms and sign it',
+          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also fills in forms, places your signature, highlights, draws, and reorders, adds or splits off pages.',
           formats: [
             ['Edits', 'PDF'],
           ],
           steps: [
             'Open a PDF, then press Edit at the top of the page.',
             'Choose “Edit text and pictures” and press a line or a picture, or choose a highlight, drawing or note.',
-            'In a form, type straight into its fields. You can also add the pages of another file, or save pages as a new one.',
-            'Drag the thumbnails to reorder pages, then save.',
+            'In a form, type straight into its fields. Then press the signature button to draw yours or choose a picture of it, and drag it into place.',
+            'Drag the thumbnails to reorder pages, or add the pages of another file, then save.',
           ],
           shortcuts: [
             ['Ctrl + E', 'Start editing, or return to reading'],
