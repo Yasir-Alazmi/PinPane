@@ -1099,12 +1099,15 @@ fn extract_pdf_page_text(
     let text = page.text().map_err(|err| DocError::EngineFailure {
         detail: format!("PDF text extraction failed: {err}"),
     })?;
-    let lines = glyph_lines(&text.chars());
-    let lines: Vec<String> = lines
+    Ok(page_lines_text(&text.chars()))
+}
+
+fn page_lines_text(chars: &PdfPageTextChars<'_>) -> String {
+    let lines: Vec<String> = glyph_lines(chars)
         .iter()
         .map(|line| line.iter().map(|g| g.c).filter(|c| *c != WORD_CUT).collect())
         .collect();
-    Ok(lines.join("\r\n"))
+    lines.join("\r\n")
 }
 
 /// One letter in the page's own space.
@@ -1128,8 +1131,8 @@ impl Glyph {
     }
 }
 
-fn glyph_lines(chars: &PdfPageTextChars<'_>) -> Vec<Vec<Glyph>> {
-    let glyphs = chars
+fn page_glyphs(chars: &PdfPageTextChars<'_>) -> Vec<Glyph> {
+    chars
         .iter()
         .map(|ch| {
             let area = ch.loose_bounds().ok();
@@ -1142,8 +1145,24 @@ fn glyph_lines(chars: &PdfPageTextChars<'_>) -> Vec<Vec<Glyph>> {
                 index: ch.index(),
             }
         })
-        .collect();
-    reading_lines(glyphs)
+        .collect()
+}
+
+fn glyph_lines(chars: &PdfPageTextChars<'_>) -> Vec<Vec<Glyph>> {
+    reading_lines(page_glyphs(chars))
+}
+
+/// The words PDFium hands over with a joined shape backwards, each with its right spelling.
+fn turned_words(chars: &PdfPageTextChars<'_>) -> HashMap<String, String> {
+    let mut glyphs = page_glyphs(chars);
+    let raw: Vec<char> = glyphs.iter().map(|g| g.c).collect();
+    turn_shapes(&mut glyphs);
+    let turned = glyphs.split(|g| g.c.is_whitespace());
+    raw.split(|c| c.is_whitespace())
+        .zip(turned)
+        .map(|(raw, turned)| (raw.iter().collect(), turned.iter().map(|g| g.c).collect()))
+        .filter(|(raw, turned): &(String, String)| raw != turned)
+        .collect()
 }
 
 /// The page's lines in reading order, with what PDFium gets wrong in Arabic put right.
@@ -1476,6 +1495,10 @@ fn mend_brackets(line: &str) -> String {
     line
 }
 
+fn without_lam_alef(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, 'ل' | 'ا' | 'أ' | 'إ' | 'آ')).collect()
+}
+
 fn search_all_pdf_pages(
     pdfium: &Pdfium,
     cached: &CachedPdfDoc,
@@ -1490,15 +1513,23 @@ fn search_all_pdf_pages(
         detail: format!("failed loading PDF for search: {err}"),
     })?;
 
+    let has_lam_alef = ["لا", "لأ", "لإ", "لآ"].iter().any(|pair| needle.contains(pair));
+    let bones = has_lam_alef.then(|| without_lam_alef(&needle));
     let pages = doc.pages();
     let count = pages.len();
     let mut matches = Vec::new();
     for idx in 0..count {
         if let Ok(page) = pages.get(idx) {
-            let page_text_hit = page
-                .text()
-                .ok()
-                .is_some_and(|tp| tp.all().to_lowercase().contains(&needle));
+            let page_text_hit = page.text().ok().is_some_and(|tp| {
+                let raw = tp.all().to_lowercase();
+                // PDFium hands a joined lam-alef over backwards. Reading a page letter by letter
+                // is slow, so only pages that fit without looking at lams and alefs are read so.
+                raw.contains(&needle)
+                    || bones.as_ref().is_some_and(|bones| {
+                        without_lam_alef(&raw).contains(bones)
+                            && page_lines_text(&tp.chars()).to_lowercase().contains(&needle)
+                    })
+            });
             let annot_hit = if page_text_hit {
                 true
             } else {
@@ -1794,6 +1825,15 @@ fn reconstruct_logical_line(chars: &[CharInfo]) -> String {
             if mark_cx >= base.left - tol && mark_cx <= base.right + tol {
                 sorted.swap(k, k + 1);
             }
+        }
+    }
+
+    // A joined lam-alef comes from PDFium backwards, both letters at one point (see `turn_shapes`).
+    for k in 1..sorted.len() {
+        let (first, second) = (&sorted[k - 1], &sorted[k]);
+        let at_one_point = (first.ox - second.ox).abs() < 0.01 && (first.oy - second.oy).abs() < 0.01;
+        if at_one_point && matches!((first.ch, second.ch), ('ا' | 'أ' | 'إ' | 'آ', 'ل')) {
+            sorted.swap(k - 1, k);
         }
     }
 
@@ -2142,8 +2182,11 @@ fn inspect_pdf_page_text_blocks(
 
     // Fallback for text nested inside Form XObjects when top-level objects yielded < 3 chars.
     if total_chars < 3 && page_text.all().trim().len() >= 3 {
+        let turned = turned_words(&page_text.chars());
         for (idx, seg) in page_text.segments().iter().enumerate() {
-            let text = seg.text().trim().to_owned();
+            let text = seg.text();
+            let words = text.trim().split(' ').map(|w| turned.get(w).map_or(w, String::as_str));
+            let text = words.collect::<Vec<_>>().join(" ");
             if text.is_empty() {
                 continue;
             }
@@ -3102,11 +3145,12 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         let pdf_path = dir.join("unicode_3tr.pdf");
 
-        let sample = "تقرير مالي PinPane 2026";
+        // As Word writes it: lam-alef is one shape (U+E001 here) that stands for two letters.
+        let sample = "تقرير الأمل PinPane 2026";
         // Store Arabic in visual order, as many PDF writers do, so PDFium BiDi extraction returns logical Arabic.
         let visual_sample = format!(
             "{} PinPane 2026",
-            "تقرير مالي".chars().rev().collect::<String>()
+            "تقرير ا\u{e001}مل".chars().rev().collect::<String>()
         );
         let mut units: Vec<u16> = sample.encode_utf16().collect();
         units.sort_unstable();
@@ -3118,7 +3162,7 @@ mod tests {
              /CMapName /PinPane-Identity-UCS def\n/CMapType 2 def\n\
              1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
         );
-        cmap.push_str(&format!("{} beginbfchar\n", units.len()));
+        cmap.push_str(&format!("{} beginbfchar\n<E001> <06440623>\n", units.len() + 1));
         for u in &units {
             cmap.push_str(&format!("<{u:04X}> <{u:04X}>\n"));
         }
@@ -3165,6 +3209,7 @@ mod tests {
             hex.push_str(&format!("{u:04X}"));
         }
         let stream_ops = format!("q BT /PinUniF0 14.00 Tf 3 Tr 72.00 700.00 Td <{hex}> Tj ET Q\n");
+        let shown_ops = stream_ops.replace("3 Tr", "0 Tr");
         let content_id = doc.add_object(Stream::new(Dictionary::new(), stream_ops.into_bytes()));
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
@@ -3184,6 +3229,9 @@ mod tests {
         let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog_id);
         doc.save(&pdf_path)?;
+        let shown_path = dir.join("unicode_shown.pdf");
+        doc.objects.insert(content_id, Stream::new(Dictionary::new(), shown_ops.into_bytes()).into());
+        doc.save(&shown_path)?;
 
         let _ = actor.open_document("uni-doc".to_owned(), pdf_path)?;
         let extracted = actor.extract_page_text("uni-doc".to_owned(), 0)?;
@@ -3197,6 +3245,18 @@ mod tests {
         );
         let hits = actor.search_document_pages("uni-doc".to_owned(), "تقرير".to_owned())?;
         assert_eq!(hits, vec![0]);
+        assert!(extracted.contains("الأمل"), "lam-alef must read forwards: {extracted}");
+        let _ = actor.open_document("shown-doc".to_owned(), shown_path)?;
+        for id in ["shown-doc", "uni-doc"] {
+            let layer = actor.inspect_page_text_blocks(id.to_owned(), 0)?;
+            let layer: String = layer.blocks.iter().map(|b| b.text.as_str()).collect();
+            assert!(layer.contains("الأمل"), "copying from {id} must read forwards: {layer}");
+        }
+        actor.close_document("shown-doc".to_owned());
+        for (query, found) in [("الأمل", vec![0]), ("لأ", vec![0]), ("لإمل", vec![])] {
+            let hits = actor.search_document_pages("uni-doc".to_owned(), query.to_owned())?;
+            assert_eq!(hits, found, "searching {query}");
+        }
 
         actor.close_document("uni-doc".to_owned());
         std::fs::remove_dir_all(&dir)?;
