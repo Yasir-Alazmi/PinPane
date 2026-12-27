@@ -1351,6 +1351,7 @@
             scale={displayW / Math.max(1, dims.widthPt)}
             busy={pdfEdit.busy}
             {strings}
+            lastEdit={pdfEdit.ops.at(-1)}
             onEdit={(op) => void onPdfEdit?.(op)}
             {onTypingFocusChange}
           />

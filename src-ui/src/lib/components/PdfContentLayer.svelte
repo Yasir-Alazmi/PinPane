@@ -13,11 +13,13 @@
     scale: number;
     busy: boolean;
     strings: UiStrings;
+    /** The last change made to the document, if any. */
+    lastEdit: PdfEditOp | undefined;
     onEdit: (op: PdfEditOp) => void;
     onTypingFocusChange?: (focused: boolean) => void;
   }
 
-  let { docId, page, revision, scale, busy, strings, onEdit, onTypingFocusChange }: Props = $props();
+  let { docId, page, revision, scale, busy, strings, lastEdit, onEdit, onTypingFocusChange }: Props = $props();
 
   /** An arrow key moves a picture this far, as a part of the page. */
   const NUDGE = 0.005;
@@ -40,6 +42,7 @@
       .then((found) => {
         if (!isCurrent) return;
         content = found;
+        picked = justPlaced(found.images);
         // An earlier change was shown while the user was already typing in another line.
         const open = typing;
         typing =
@@ -53,6 +56,15 @@
       isCurrent = false;
     };
   });
+
+  /** The picture that was added or moved last stays in hand. */
+  function justPlaced(images: PageRect[]): number | null {
+    if (lastEdit?.op !== 'addImage' && lastEdit?.op !== 'placeImage') return null;
+    const at = lastEdit.op === 'addImage' ? lastEdit.rect : lastEdit.to;
+    if (lastEdit.page !== page) return null;
+    const index = images.findLastIndex((r) => r.every((v, i) => Math.abs(v - at[i]) < SMALLEST));
+    return index < 0 ? null : index;
+  }
 
   const percent = (part: number) => `${(part * 100).toFixed(3)}%`;
   const box = ([x, y, w, h]: PageRect) =>
@@ -155,7 +167,8 @@
   <div class:opacity-0={busy}>
     {#each content.images as image, i (i)}
       {@const shown = drag && picked === i ? drag.to : image}
-      <div class="absolute" style={box(shown)}>
+      <!-- The one in hand is above the lines of text, which would catch the pointer. -->
+      <div class="absolute" class:z-[1]={picked === i} style={box(shown)}>
         <button
           type="button"
           aria-label={strings.pdfEdit.imageHere}
