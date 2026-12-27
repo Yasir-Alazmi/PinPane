@@ -1,0 +1,44 @@
+# See README.md: a copy of the published crate, moved to zbus 6.
+[package]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+description = "Ensure a single instance of your tauri app is running."
+authors = ["Tauri Programme within The Commons Conservancy"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/tauri-apps/plugins-workspace"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+semver = ["dep:semver"]
+
+[dependencies]
+semver = { version = "1", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.12", default-features = false }
+thiserror.workspace = true
+tokio = { version = "1", features = ["net"] }
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "service"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_System_Threading",
+    "Win32_System_DataExchange",
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+] }
+
+[dev-dependencies]
+tauri = { version = "2.12", default-features = false, features = ["test"] }
+
+[lints.rust]
+# The sources name this feature; its dependency is not brought in.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("deep-link"))'] }

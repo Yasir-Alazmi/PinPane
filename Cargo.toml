@@ -10,6 +10,7 @@ members = [
     "crates/pack-sdk",
     "crates/pack-office",
     "src-tauri",
+    "vendor/tauri-plugin-single-instance",
 ]
 
 [workspace.package]
@@ -57,6 +58,10 @@ tauri-plugin-process = "2"
 tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "system-proxy"] }
 url = "2"
+
+# The published plugin needs a zbus with RUSTSEC-2026-0724; see the README there.
+[patch.crates-io]
+tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance" }
 
 [profile.dev]
 debug = "line-tables-only"

@@ -55,6 +55,11 @@ jobs:
         shell: bash
         run: bash scripts/check.sh
 
+      # On Linux a second PinPane finds the first one over D-Bus.
+      - name: Check opening files from a second instance (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: dbus-run-session -- cargo test -p tauri-plugin-single-instance --locked -- --ignored
+
   security-audit:
     runs-on: ubuntu-latest
     # Non-applicable upstream-pinned advisories are explicitly documented in .cargo/audit.toml.
