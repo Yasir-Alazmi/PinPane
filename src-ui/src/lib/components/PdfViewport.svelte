@@ -714,6 +714,13 @@
     return tag === 'input' || tag === 'textarea' || tag === 'select';
   }
 
+  // Entering with Ctrl+E leaves the focus on the title bar or nowhere, and the tool keys need it here.
+  $effect(() => {
+    if (pdfEdit && !isEditableFocused() && !rootRef?.contains(document.activeElement)) {
+      scrollRef?.focus({ preventScroll: true });
+    }
+  });
+
   function handleWindowKeyDown(e: KeyboardEvent) {
     if (e.key === 'Escape' && zoomMenuOpen) {
       zoomMenuOpen = false;
@@ -748,9 +755,7 @@
       pdfEdit.tool = 'select';
     } else if (pdfEdit && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat) {
       const tool = PDF_TOOLS.find((t) => e.code === `Key${t.key}`);
-      const focused = document.activeElement;
-      // Nothing has the focus right after entering with Ctrl+E.
-      if (tool && (!focused || focused === document.body || rootRef?.contains(focused))) {
+      if (tool && rootRef?.contains(document.activeElement)) {
         e.preventDefault();
         chooseTool(tool.id);
       }
