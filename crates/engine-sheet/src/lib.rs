@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use calamine::{Data, ExcelDateTime, Reader, open_workbook_auto};
 use doc_core::{
-    AtomicFileWriter, DocError, DocResult, DocumentFormat, DocumentMeta, FileFingerprint,
+    ArchivePolicy, DocError, DocResult, DocumentFormat, DocumentMeta, FileFingerprint,
     SafeArchiveGuard, SheetWindow,
 };
 
@@ -17,6 +16,24 @@ const XLSX_MAX_COLS: usize = 16_384;
 
 const MAX_CACHED_SHEETS: usize = 6;
 const MAX_CACHED_SHEET_BYTES: usize = 48 * 1024 * 1024;
+
+// One ODS cell takes over 100 bytes of XML, and equal cells pack past any ratio, so only size is limited.
+const ODS_POLICY: ArchivePolicy = ArchivePolicy {
+    max_total_uncompressed_bytes: 512 * 1024 * 1024,
+    max_entry_uncompressed_bytes: 512 * 1024 * 1024,
+    max_entries: 20_000,
+    max_compression_ratio: f64::INFINITY,
+    ratio_check_min_uncompressed_bytes: 1024 * 1024,
+};
+
+fn check_archive(format: DocumentFormat, path: &Path) -> DocResult<()> {
+    let guard = match format {
+        DocumentFormat::Ods => SafeArchiveGuard::new(ODS_POLICY),
+        _ if format.is_ooxml_archive() => SafeArchiveGuard::default(),
+        _ => return Ok(()),
+    };
+    guard.validate_path(path).map(|_| ())
+}
 
 #[derive(Debug, Clone)]
 struct ParsedSheetEntry {
@@ -101,9 +118,7 @@ pub fn inspect_spreadsheet_cached(
             .to_owned(),
     })?;
 
-    if format.is_ooxml_archive() {
-        SafeArchiveGuard::default().validate_path(path)?;
-    }
+    check_archive(format, path)?;
 
     let file_size_bytes = fs::metadata(path)?.len();
     let title = path
@@ -173,9 +188,14 @@ pub fn read_sheet_window_cached(
         return Ok(slice_entry_window(&entry, start_row, limit));
     }
 
-    if format.is_ooxml_archive() {
-        SafeArchiveGuard::default().validate_path(path)?;
+    // Checking inflates the whole archive: too slow for every scroll, and cached rows no longer read it.
+    if let Some(name) = sheet_name
+        && let Some(cached) = cache.get_valid(doc_id, name, path)
+    {
+        return Ok(slice_entry_window(&cached, start_row, limit));
     }
+
+    check_archive(format, path)?;
 
     let target_name = match sheet_name {
         Some(name) if !name.is_empty() => name.to_owned(),
@@ -191,10 +211,6 @@ pub fn read_sheet_window_cached(
                 })?
         }
     };
-
-    if let Some(cached) = cache.get_valid(doc_id, &target_name, path) {
-        return Ok(slice_entry_window(&cached, start_row, limit));
-    }
 
     let wb = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed opening workbook: {err}"),
@@ -344,9 +360,7 @@ pub fn inspect_spreadsheet(doc_id: &str, path: &Path) -> DocResult<DocumentMeta>
             .to_owned(),
     })?;
 
-    if format.is_ooxml_archive() {
-        SafeArchiveGuard::default().validate_path(path)?;
-    }
+    check_archive(format, path)?;
 
     let file_size_bytes = fs::metadata(path)?.len();
     let title = path
@@ -412,9 +426,7 @@ pub fn read_sheet_window(
         return read_csv_window(path, start_row, limit);
     }
 
-    if format.is_ooxml_archive() {
-        SafeArchiveGuard::default().validate_path(path)?;
-    }
+    check_archive(format, path)?;
 
     let target_name = match sheet_name {
         Some(name) if !name.is_empty() => name.to_owned(),
@@ -683,59 +695,6 @@ pub fn rows_to_markdown(rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Surgical XLSX cell edit (`M5`) wrapped in `catch_unwind` and saved atomically.
-pub fn edit_xlsx_cell_atomic(
-    path: &Path,
-    sheet_name: &str,
-    cell_coord: &str,
-    new_value: &str,
-    create_backup: bool,
-) -> DocResult<()> {
-    SafeArchiveGuard::default().validate_path(path)?;
-
-    let path_owned = path.to_path_buf();
-    let sheet_owned = sheet_name.to_owned();
-    let coord_owned = cell_coord.to_owned();
-    let val_owned = new_value.to_owned();
-
-    let guarded = catch_unwind(AssertUnwindSafe(move || -> DocResult<Vec<u8>> {
-        let mut book =
-            umya_spreadsheet::reader::xlsx::read(&path_owned).map_err(|err| {
-                DocError::CorruptedDocument {
-                    detail: format!("umya-spreadsheet failed reading workbook: {err}"),
-                }
-            })?;
-
-        let sheet = book
-            .sheet_by_name_mut(&sheet_owned)
-            .map_err(|_| DocError::NotFound {
-                id: sheet_owned.clone(),
-            })?;
-
-        sheet.cell_mut(coord_owned.as_str()).set_value(val_owned);
-
-        let mut buf = Vec::new();
-        umya_spreadsheet::writer::xlsx::write_writer(&book, &mut buf).map_err(|err| {
-            DocError::EngineFailure {
-                detail: format!("umya-spreadsheet failed serializing workbook: {err}"),
-            }
-        })?;
-        Ok(buf)
-    }));
-
-    let serialized = match guarded {
-        Ok(res) => res?,
-        Err(_) => {
-            return Err(DocError::CorruptedDocument {
-                detail: "spreadsheet parser panicked cleanly inside catch_unwind boundary"
-                    .to_owned(),
-            });
-        }
-    };
-
-    AtomicFileWriter::write_atomic(path, &serialized, create_backup)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,29 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn edits_xlsx_cell_atomically_and_reads_back() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("pinpane_xlsx_{}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        let xlsx_path = dir.join("sample.xlsx");
-
-        let mut book = umya_spreadsheet::new_file();
-        book.sheet_by_name_mut("Sheet1")?
-            .cell_mut("A1")
-            .set_value("Initial");
-        umya_spreadsheet::writer::xlsx::write(&book, &xlsx_path)?;
-
-        edit_xlsx_cell_atomic(&xlsx_path, "Sheet1", "A1", "Updated", false)?;
-
-        let meta = inspect_spreadsheet("doc-xlsx", &xlsx_path)?;
-        assert_eq!(meta.sheet_names, vec!["Sheet1".to_owned()]);
-        let window = read_sheet_window(&xlsx_path, Some("Sheet1"), 0, 10)?;
-        assert_eq!(window.rows[0][0], "Updated");
-
-        fs::remove_dir_all(&dir)?;
-        Ok(())
-    }
-
-    #[test]
     fn cached_csv_reader_serves_slices_and_refreshes_on_disk_change()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("pinpane_cache_{}", std::process::id()));
@@ -911,6 +847,71 @@ mod tests {
         assert_eq!(refreshed.rows[0][0], "UPDATED_ROW");
 
         cache.evict_doc("doc-c");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn scrolling_does_not_check_the_archive_again() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_scroll_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("book.xlsx");
+        fs::write(&path, sheets_to_xlsx(&[("One".to_owned(), vec![vec!["kept".to_owned()]])])?)?;
+
+        let cache = SheetReadCache::new();
+        inspect_spreadsheet_cached(&cache, "doc-s", &path)?;
+
+        // Same size and time, so the cache is still good, but no longer an archive.
+        let (len, modified) = (fs::metadata(&path)?.len(), fs::metadata(&path)?.modified()?);
+        fs::write(&path, vec![0; usize::try_from(len)?])?;
+        fs::File::options().write(true).open(&path)?.set_modified(modified)?;
+        let window = read_sheet_window_cached(&cache, "doc-s", &path, Some("One"), 0, 10)?;
+        assert_eq!(window.rows[0][0], "kept");
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    fn write_ods(
+        path: &Path,
+        padding: usize,
+        extra: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+        let options = zip::write::SimpleFileOptions::default();
+        let mut zip = zip::ZipWriter::new(fs::File::create(path)?);
+        zip.start_file("mimetype", options)?;
+        zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet")?;
+        zip.start_file("META-INF/manifest.xml", options)?;
+        zip.write_all(b"<manifest:manifest/>")?;
+        zip.start_file("content.xml", options)?;
+        zip.write_all(br#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><!--"#)?;
+        zip.write_all(&vec![b'x'; padding])?;
+        zip.write_all(br#"--><office:body><office:spreadsheet><table:table table:name="One"><table:table-row><table:table-cell office:value-type="string"><text:p>kept</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#)?;
+        if let Some(name) = extra {
+            zip.start_file(name, options)?;
+        }
+        zip.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn ods_is_checked_but_a_big_one_still_opens() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_ods_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("book.ods");
+
+        // 600,000 cells already pass the 64 MiB allowed for one part of an XLSX.
+        write_ods(&path, 65 * 1024 * 1024, None)?;
+        assert_eq!(read_sheet_window(&path, Some("One"), 0, 10)?.rows[0][0], "kept");
+
+        write_ods(&path, 0, Some("../outside"))?;
+        let cache = SheetReadCache::new();
+        assert!(inspect_spreadsheet("doc-o", &path).is_err());
+        assert!(inspect_spreadsheet_cached(&cache, "doc-o", &path).is_err());
+        assert!(read_sheet_window(&path, Some("One"), 0, 10).is_err());
+        assert!(read_sheet_window_cached(&cache, "doc-o", &path, Some("One"), 0, 10).is_err());
+
         fs::remove_dir_all(&dir)?;
         Ok(())
     }
