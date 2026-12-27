@@ -92,7 +92,8 @@
     | 'eraser'
     | 'fileAdd'
     | 'fileOut'
-    | 'form';
+    | 'form'
+    | 'signature';
 
   interface Props {
     name: IconName;
@@ -397,5 +398,7 @@
     <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1M13 3v5h5V11M13 3l5 5M10 14.5h11M18 11.5l3 3-3 3" />
   {:else if name === 'form'}
     <path d="M4 4h16v6H4zM8 7h.01M4 14h5v5H4zM5.5 16.5l1 1 1.5-2M13 16.5h7" />
+  {:else if name === 'signature'}
+    <path d="M3 15c3-1 7-5 7-9 0-2-3-2-3 1 0 4 1 9 3 9s2-4 4-4 0 4 2 4 2-1 4-1M3 20h18" />
   {/if}
 </svg>

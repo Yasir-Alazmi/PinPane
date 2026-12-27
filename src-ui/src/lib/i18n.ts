@@ -488,6 +488,21 @@ export interface UiStrings {
     chooseFolder: string;
     made: (files: number) => string;
   };
+  /** Putting a drawn or photographed signature on a page. */
+  pdfSign: {
+    title: string;
+    ways: Record<'saved' | 'draw' | 'picture', string>;
+    drawHere: string;
+    preview: string;
+    inks: string[];
+    clear: string;
+    withoutPaper: string;
+    remember: string;
+    forget: string;
+    noPicture: string;
+    notCertified: string;
+    place: string;
+  };
   pdfCopySelectionBtn: string;
   pdfPasswordPromptTitle: string;
   pdfPasswordPromptDesc: (title: string) => string;
@@ -1024,7 +1039,8 @@ const AR: UiStrings = {
           notYet: [
             'يُعدَّل النص سطرًا سطرًا، ولا تنتقل الكلمات الزائدة إلى السطر التالي.',
             'لا يتغير سطر فيه أكثر من لون أو خط، ولا نص الصفحات الممسوحة ضوئيًا.',
-            'لا توقّع الملفات بعد، ولا تشغّل البرامج المكتوبة داخل النماذج.',
+            'التوقيع مرئي فقط، وليس شهادة رقمية.',
+            'لا تشغّل البرامج المكتوبة داخل النماذج.',
             'لا تعدّل الملفات المحمية بكلمة مرور ولا الموقّعة.',
           ],
         };
@@ -1161,6 +1177,7 @@ const AR: UiStrings = {
       pageUp: 'تقديم الصفحة',
       pageDown: 'تأخير الصفحة',
       deletePage: 'حذف الصفحة',
+      sign: 'توقيع بالرسم أو بصورة',
       insertFile: 'إضافة ملف PDF بعد هذه الصفحة',
       extractPages: 'حفظ صفحات في ملف جديد',
     },
@@ -1196,6 +1213,7 @@ const AR: UiStrings = {
       PDF_INSERT_SIGNED: 'الملف الذي اخترته موقّع إلكترونيًا، وإضافة صفحاته تُبطل توقيعه، فلم نضفها.',
       PDF_INSERT_BROKEN: 'الملف الذي اخترته ليس PDF سليمًا.',
       PDF_FIELD_VALUE: 'هذه الخانة لا تقبل هذه القيمة. قد تطلب رقمًا أو تاريخًا أو طولًا محددًا.',
+      PDF_PICTURE_BAD: 'تعذّرت قراءة هذه الصورة. جرّب صورة أخرى.',
       PDF_FIELD_LOCKED: 'صاحب النموذج أقفل هذه الخانة.',
       PDF_SAME_FILE: 'هذا هو الملف المفتوح نفسه. اختر اسمًا آخر حتى لا تضيع بقية صفحاته.',
     },
@@ -1216,6 +1234,20 @@ const AR: UiStrings = {
     save: 'حفظ...',
     chooseFolder: 'اختيار المجلد...',
     made: (files) => (files === 1 ? 'حُفظت الصفحات في ملف جديد.' : `حُفظت الصفحات. عدد الملفات: ${files}`),
+  },
+  pdfSign: {
+    title: 'توقيع الصفحة',
+    ways: { saved: 'توقيعي المحفوظ', draw: 'أرسمه الآن', picture: 'صورة من جهازي' },
+    drawHere: 'وقّع هنا بالفأرة أو القلم',
+    preview: 'معاينة التوقيع',
+    inks: ['حبر أسود', 'حبر أزرق'],
+    clear: 'مسح',
+    withoutPaper: 'أزل لون الورقة',
+    remember: 'احفظه على هذا الجهاز لأستعمله مرة أخرى',
+    forget: 'احذفه من الجهاز',
+    noPicture: 'لم نجد توقيعًا في هذه الصورة. جرّب صورة أوضح، أو ألغِ إزالة لون الورقة.',
+    notCertified: 'هذا توقيع مرئي، وليس شهادة رقمية تثبت هوية الموقّع.',
+    place: 'ضعه في الصفحة',
   },
   pdfCopySelectionBtn: 'نسخ المحدد',
 
@@ -1753,7 +1785,8 @@ const EN: UiStrings = {
           notYet: [
             'Text changes one line at a time; extra words do not move to the next line.',
             'A line with more than one colour or font, and the text of scanned pages, cannot be changed.',
-            'It does not sign files yet, and does not run programs written inside forms.',
+            'A signature is only a picture on the page, not a digital certificate.',
+            'It does not run programs written inside forms.',
             'It does not edit password-protected or signed files.',
           ],
         };
@@ -1890,6 +1923,7 @@ const EN: UiStrings = {
       pageUp: 'Move page up',
       pageDown: 'Move page down',
       deletePage: 'Delete the page',
+      sign: 'Sign by drawing or with a picture',
       insertFile: 'Add a PDF after this page',
       extractPages: 'Save pages as a new file',
     },
@@ -1926,6 +1960,7 @@ const EN: UiStrings = {
       PDF_INSERT_SIGNED: 'The file you chose is signed, and adding its pages would break the signature, so we left it out.',
       PDF_INSERT_BROKEN: 'The file you chose is not a working PDF.',
       PDF_FIELD_VALUE: 'This field does not take that value. It may want a number, a date or a set length.',
+      PDF_PICTURE_BAD: 'This picture could not be read. Try another one.',
       PDF_FIELD_LOCKED: 'The author of the form locked this field.',
       PDF_SAME_FILE: 'That is the open file itself. Choose another name so its other pages are not lost.',
     },
@@ -1947,6 +1982,20 @@ const EN: UiStrings = {
     chooseFolder: 'Choose a folder...',
     made: (files) =>
       files === 1 ? 'The pages were saved as a new file.' : `The pages were saved in ${files} files.`,
+  },
+  pdfSign: {
+    title: 'Sign the page',
+    ways: { saved: 'My saved signature', draw: 'Draw it now', picture: 'A picture on my computer' },
+    drawHere: 'Sign here with the mouse or a pen',
+    preview: 'Preview of the signature',
+    inks: ['Black ink', 'Blue ink'],
+    clear: 'Clear',
+    withoutPaper: 'Remove the paper colour',
+    remember: 'Keep it on this computer to use again',
+    forget: 'Delete it from this computer',
+    noPicture: 'We found no signature in this picture. Try a clearer one, or keep the paper colour.',
+    notCertified: 'This is a signature people can see, not a digital certificate that proves who signed.',
+    place: 'Put it on the page',
   },
   pdfCopySelectionBtn: 'Copy Selection',
 

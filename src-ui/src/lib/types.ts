@@ -471,6 +471,8 @@ export type PdfEditOp =
     }
   | { op: 'replaceText'; page: number; rect: PageRect; old: string; text: string }
   | { op: 'placeImage'; page: number; from: PageRect; to: PageRect }
+  /** `png` is base64. */
+  | { op: 'addImage'; page: number; rect: PageRect; png: string }
   | { op: 'deleteImage'; page: number; rect: PageRect }
   | { op: 'deleteComment'; page: number; index: number }
   | { op: 'movePages'; pages: number[]; to: number }

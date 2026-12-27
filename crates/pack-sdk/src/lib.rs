@@ -255,6 +255,12 @@ pub enum PdfEditOp {
         from: [f64; 4],
         to: [f64; 4],
     },
+    /// A picture on top of the page's own content, as a PNG in base64.
+    AddImage {
+        page: usize,
+        rect: [f64; 4],
+        png: String,
+    },
     DeleteImage {
         page: usize,
         rect: [f64; 4],

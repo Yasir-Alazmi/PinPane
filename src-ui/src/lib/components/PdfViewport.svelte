@@ -36,6 +36,8 @@
   import PdfEditLayer from './PdfEditLayer.svelte';
   import PdfFormLayer from './PdfFormLayer.svelte';
   import PdfPagesDialog from './PdfPagesDialog.svelte';
+  import PdfSignDialog from './PdfSignDialog.svelte';
+  import type { Picture } from '../signaturePicture';
 
   interface Props {
     tab: OpenTab;
@@ -276,8 +278,26 @@
 
   async function handleFileAction(action: PdfFileAction) {
     const next = tab.currentPage + 1;
-    if (action === 'extractPages') pagesDialog = 'open';
+    if (action === 'sign') signing = true;
+    else if (action === 'extractPages') pagesDialog = 'open';
     else if (await onPdfInsert?.(next)) void jumpToPage(next);
+  }
+
+  let signing = $state(false);
+
+  /** Put it in the middle of what is seen of the page, ready to be moved and resized. */
+  async function placeSignature({ url, ratio }: Picture) {
+    signing = false;
+    const page = tab.currentPage;
+    const sheet = rootRef?.querySelector(`[data-page-index="${page}"]`)?.getBoundingClientRect();
+    const seen = scrollRef?.getBoundingClientRect();
+    if (!sheet || !seen) return;
+    const w = Math.min(0.3, (0.12 * ratio * sheet.height) / sheet.width);
+    const h = (w * sheet.width) / ratio / sheet.height;
+    const middle = (Math.max(sheet.top, seen.top) + Math.min(sheet.bottom, seen.bottom)) / 2;
+    const y = Math.max(0, Math.min(1 - h, (middle - sheet.top) / sheet.height - h / 2));
+    const png = url.slice(url.indexOf(',') + 1);
+    if (await onPdfEdit?.({ op: 'addImage', page, rect: [(1 - w) / 2, y, w, h], png })) chooseTool('content');
   }
 
   async function makeParts(parts: number[][]) {
@@ -1168,6 +1188,14 @@
         {isRtl}
         onCancel={() => (pagesDialog = 'closed')}
         onMake={(parts) => void makeParts(parts)}
+      />
+    {/if}
+    {#if signing}
+      <PdfSignDialog
+        {strings}
+        {isRtl}
+        onCancel={() => (signing = false)}
+        onPlace={(picture) => void placeSignature(picture)}
       />
     {/if}
     {#if editState?.externalConflict}

@@ -2,7 +2,7 @@ import type { IconName } from './components/Icon.svelte';
 import type { PdfTool } from './stores/pdfEdit.svelte';
 
 export type PdfPageAction = 'rotatePage' | 'pageUp' | 'pageDown' | 'deletePage';
-export type PdfFileAction = 'insertFile' | 'extractPages';
+export type PdfFileAction = 'sign' | 'insertFile' | 'extractPages';
 export type PdfCommandId = PdfTool | PdfPageAction | PdfFileAction;
 
 interface PdfCommand<Id extends PdfCommandId> {
@@ -29,6 +29,7 @@ export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
 ];
 
 export const PDF_FILE_ACTIONS: PdfCommand<PdfFileAction>[] = [
+  { id: 'sign', icon: 'signature', needs: 'sign' },
   { id: 'insertFile', icon: 'fileAdd', needs: 'files' },
   { id: 'extractPages', icon: 'fileOut', needs: 'files' },
 ];
