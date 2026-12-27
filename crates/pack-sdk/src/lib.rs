@@ -283,6 +283,75 @@ pub enum PdfEditOp {
         title: String,
         at: usize,
     },
+    /// Fills the form field called `name`.
+    SetField {
+        name: String,
+        value: PdfFieldValue,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfFieldValue {
+    Text(String),
+    /// Options by their place in the field's list.
+    Choice(Vec<usize>),
+    /// Turns on a check box or a radio button: `at` and `state` as its [`PdfFieldBox`] has them.
+    Press {
+        state: String,
+        at: usize,
+    },
+    /// Turns a check box or a radio group off.
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfFieldKind {
+    Text,
+    Check,
+    Radio,
+    Combo,
+    List,
+}
+
+/// A form field that can be filled, and what it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
+pub struct PdfField {
+    pub name: String,
+    pub kind: PdfFieldKind,
+    /// What the form's author calls it.
+    pub label: Option<String>,
+    /// What a text field or a drop-down list shows.
+    pub text: String,
+    pub options: Vec<String>,
+    /// Places in `options`.
+    pub selected: Vec<usize>,
+    pub max_len: Option<usize>,
+    pub is_required: bool,
+    pub is_multiline: bool,
+    pub is_password: bool,
+    /// More than one option can be chosen.
+    pub takes_many: bool,
+    /// Words that are not in `options` can be written too.
+    pub takes_other: bool,
+    pub boxes: Vec<PdfFieldBox>,
+}
+
+/// A place on a page where a field is shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfFieldBox {
+    pub page: usize,
+    /// `[x, y, width, height]`, as in [`PdfEditOp`].
+    pub rect: [f64; 4],
+    /// Its number among the field's boxes, also those left out here.
+    pub at: usize,
+    /// What a check box or radio button stands for.
+    pub state: Option<String>,
+    pub is_on: bool,
 }
 
 /// A new file made of some pages of another.
@@ -345,13 +414,19 @@ pub struct OfficeExtractTextResult {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfEditResult {
     pub page_count: usize,
     /// Fonts of edited text that another font had to stand in for.
     #[serde(default)]
     pub stand_in_fonts: Vec<String>,
+    /// The form fields that can be filled, as they are now.
+    #[serde(default)]
+    pub fields: Vec<PdfField>,
+    /// The form works out some fields with a program that is not run here.
+    #[serde(default)]
+    pub has_form_programs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

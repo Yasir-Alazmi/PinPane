@@ -18,6 +18,7 @@ interface PdfCommand<Id extends PdfCommandId> {
 export const PDF_TOOLS: PdfCommand<PdfTool>[] = [
   { id: 'select', icon: 'cursor', key: 'V' },
   { id: 'content', icon: 'edit', key: 'X', needs: 'editContent' },
+  { id: 'form', icon: 'form', key: 'F', needs: 'forms' },
   { id: 'highlight', icon: 'highlighter', key: 'H' },
   { id: 'underline', icon: 'underline', key: 'U' },
   { id: 'strikeOut', icon: 'strikethrough', key: 'K' },

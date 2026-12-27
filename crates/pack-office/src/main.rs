@@ -89,7 +89,7 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
                 ),
             }
         }
-        PackMethod::PdfEdit { .. } => (
+        PackMethod::PdfEdit { .. } | PackMethod::PdfExtract { .. } => (
             PackResponse::err(req.id, "unsupported", "This add-on does not edit PDF files"),
             false,
         ),

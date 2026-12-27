@@ -11,12 +11,13 @@ import {
   stagePdfInsert,
 } from '../ipc';
 import { PDF_TOOLS } from '../pdfCommands';
-import type { DocumentMeta, PdfEditOp, PdfRgb } from '../types';
+import type { DocumentMeta, PdfEditOp, PdfField, PdfRgb, ShownPdf } from '../types';
 import { patchTabEdit, registerTabEditorController, setTabEditFromSession } from './editState.svelte';
 
 export type PdfTool =
   | 'select'
   | 'content'
+  | 'form'
   | 'highlight'
   | 'underline'
   | 'strikeOut'
@@ -41,12 +42,21 @@ export class PdfEditSession {
   readOnly = $state(false);
   /** What the installed add-on can do. */
   readonly capabilities: string[];
+  /** The form fields of the shown file. */
+  fields = $state.raw<PdfField[]>([]);
+  /** The form works out some fields in a way that is not done here. */
+  hasFormPrograms = $state(false);
   /** Fonts the user was already told about. */
   standInFonts: string[] = [];
 
   constructor(readOnly: boolean, capabilities: string[]) {
     this.readOnly = readOnly;
     this.capabilities = capabilities;
+  }
+
+  takeForm(shown: ShownPdf) {
+    this.fields = shown.fields;
+    this.hasFormPrograms = shown.hasFormPrograms;
   }
 }
 
@@ -56,7 +66,7 @@ export function offered<T extends { needs?: string }>(session: PdfEditSession, c
 }
 
 export function pdfEditTools(session: PdfEditSession) {
-  return offered(session, PDF_TOOLS);
+  return offered(session, PDF_TOOLS).filter(({ id }) => id !== 'form' || session.fields.length > 0);
 }
 
 /** What the app does for an edited tab, also while another tab is shown. */
@@ -113,7 +123,11 @@ function touchPages(docId: string, changed: PdfEditOp[], pageCount: number) {
   const next = { ...revisions[docId] };
   const pages = new Set<number>();
   for (const op of changed) {
-    if ('page' in op) pages.add(op.page);
+    if (op.op === 'setField') {
+      // Other fields may be worked out from this one.
+      for (const { boxes } of sessions[docId]?.fields ?? []) for (const box of boxes) pages.add(box.page);
+      pages.add(op.page);
+    } else if ('page' in op) pages.add(op.page);
     else for (let i = 0; i < pageCount; i++) pages.add(i);
   }
   for (const page of pages) next[page] = (next[page] ?? 0) + 1;
@@ -150,6 +164,7 @@ function change(
       s.undone = step.undone;
       for (const op of s.ops) applied.add(op);
       touchPages(docId, step.changed, meta.pageCount);
+      s.takeForm(meta);
       host.onShown(meta);
       reportState(docId);
       const fonts = meta.standInFonts.filter((font) => !s.standInFonts.includes(font));
@@ -299,19 +314,21 @@ export function writePdf(
 export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promise<void> {
   const docId = meta.id;
   const session = await enterEditMode(docId);
+  let shown: ShownPdf;
   try {
     // An empty list: the add-on says here whether this file can be edited at all.
-    host.onShown(await applyPdfEdits(docId, []));
+    shown = await applyPdfEdits(docId, []);
+    host.onShown(shown);
   } catch (err) {
     await closePdfEdits(docId).catch(() => undefined);
     await exitEditMode(docId, true).catch(() => undefined);
     throw err;
   }
   savedOps.delete(docId);
-  sessions[docId] = new PdfEditSession(
-    !session.capabilities.canSaveInPlace,
-    host.capabilities(),
-  );
+  const s = new PdfEditSession(!session.capabilities.canSaveInPlace, host.capabilities());
+  s.takeForm(shown);
+  if (pdfEditTools(s).some(({ id }) => id === 'form')) s.tool = 'form';
+  sessions[docId] = s;
   setTabEditFromSession(session);
   registerTabEditorController(docId, {
     undo: () => undo(docId, host),

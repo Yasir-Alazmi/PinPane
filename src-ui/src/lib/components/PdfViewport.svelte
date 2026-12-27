@@ -34,6 +34,7 @@
   import PdfEditBar from './PdfEditBar.svelte';
   import PdfContentLayer from './PdfContentLayer.svelte';
   import PdfEditLayer from './PdfEditLayer.svelte';
+  import PdfFormLayer from './PdfFormLayer.svelte';
   import PdfPagesDialog from './PdfPagesDialog.svelte';
 
   interface Props {
@@ -1322,6 +1323,14 @@
             scale={displayW / Math.max(1, dims.widthPt)}
             busy={pdfEdit.busy}
             {strings}
+            onEdit={(op) => void onPdfEdit?.(op)}
+            {onTypingFocusChange}
+          />
+        {:else if pdfEdit.tool === 'form'}
+          <PdfFormLayer
+            session={pdfEdit}
+            page={origPageIndex}
+            height={displayW * (dims.heightPt / Math.max(1, dims.widthPt))}
             onEdit={(op) => void onPdfEdit?.(op)}
             {onTypingFocusChange}
           />

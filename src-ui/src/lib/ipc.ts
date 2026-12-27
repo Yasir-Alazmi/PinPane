@@ -15,6 +15,7 @@ import type {
   PdfPageDiffResult,
   PdfPageTextInspection,
   SavePdfResult,
+  ShownPdf,
   PinPaneSettings,
   SaveAsTextResult,
   SavedSessionState,
@@ -339,7 +340,7 @@ export async function checkEditFileStatus(docId: string): Promise<EditFileStatus
 export async function applyPdfEdits(
   docId: string,
   ops: PdfEditOp[],
-): Promise<DocumentMeta & { standInFonts: string[] }> {
+): Promise<ShownPdf> {
   return invoke('apply_pdf_edits', { docId, ops });
 }
 

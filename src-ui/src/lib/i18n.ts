@@ -461,6 +461,7 @@ export interface UiStrings {
     commands: Record<PdfCommandId, string>;
     hints: Record<PdfTool, string>;
     noText: string;
+    formPrograms: string;
     placeholder: string;
     add: string;
     eraseThis: string;
@@ -1000,11 +1001,13 @@ const AR: UiStrings = {
           steps: [
             'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
             'اختر «تعديل النص والصور» ثم اضغط سطرًا أو صورة، أو اختر التظليل أو الرسم أو الملاحظة.',
+            'في ملف فيه خانات فارغة، اكتب فيها مباشرة. وتستطيع إضافة صفحات ملف آخر أو حفظ صفحات في ملف جديد.',
             'رتّب الصفحات بسحب صورها المصغّرة، ثم احفظ.',
           ],
           shortcuts: [
             ['Ctrl + E', 'بدء التحرير أو العودة للقراءة'],
             ['X', 'تعديل النص والصور'],
+            ['F', 'تعبئة النموذج'],
             ['H', 'تظليل'],
             ['U', 'تسطير'],
             ['K', 'شطب'],
@@ -1021,7 +1024,7 @@ const AR: UiStrings = {
           notYet: [
             'يُعدَّل النص سطرًا سطرًا، ولا تنتقل الكلمات الزائدة إلى السطر التالي.',
             'لا يتغير سطر فيه أكثر من لون أو خط، ولا نص الصفحات الممسوحة ضوئيًا.',
-            'لا تملأ النماذج ولا توقّع.',
+            'لا توقّع الملفات بعد، ولا تشغّل البرامج المكتوبة داخل النماذج.',
             'لا تعدّل الملفات المحمية بكلمة مرور ولا الموقّعة.',
           ],
         };
@@ -1146,6 +1149,7 @@ const AR: UiStrings = {
     commands: {
       select: 'تحديد',
       content: 'تعديل النص والصور',
+      form: 'تعبئة النموذج',
       highlight: 'تظليل النص',
       underline: 'خط تحت النص',
       strikeOut: 'شطب النص',
@@ -1163,6 +1167,7 @@ const AR: UiStrings = {
     hints: {
       select: 'اختر أداة، أو اسحب الصور المصغّرة لترتيب الصفحات.',
       content: 'اضغط سطرًا لتغيير كلماته، أو صورة لنقلها أو تكبيرها أو حذفها.',
+      form: 'اكتب في الخانات واضغط المربعات. مفتاح Tab ينقلك إلى الخانة التالية.',
       highlight: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
       underline: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
       strikeOut: 'حدّد النص بالفأرة فيُعلَّم مباشرة.',
@@ -1172,6 +1177,7 @@ const AR: UiStrings = {
       erase: 'اضغط التعليق الذي تريد مسحه.',
     },
     noText: 'هذه الصفحة بلا نص يمكن تحديده. استخدم الرسم الحر.',
+    formPrograms: 'في هذا النموذج خانات تُحسب ببرنامج مكتوب داخله، ولا نشغّله. راجع المجاميع بنفسك.',
     placeholder: 'اكتب هنا...',
     add: 'إضافة',
     eraseThis: 'امسح هذا التعليق',
@@ -1189,6 +1195,8 @@ const AR: UiStrings = {
       PDF_INSERT_PROTECTED: 'الملف الذي اخترته محمي، فلا يمكن إضافة صفحاته.',
       PDF_INSERT_SIGNED: 'الملف الذي اخترته موقّع إلكترونيًا، وإضافة صفحاته تُبطل توقيعه، فلم نضفها.',
       PDF_INSERT_BROKEN: 'الملف الذي اخترته ليس PDF سليمًا.',
+      PDF_FIELD_VALUE: 'هذه الخانة لا تقبل هذه القيمة. قد تطلب رقمًا أو تاريخًا أو طولًا محددًا.',
+      PDF_FIELD_LOCKED: 'صاحب النموذج أقفل هذه الخانة.',
       PDF_SAME_FILE: 'هذا هو الملف المفتوح نفسه. اختر اسمًا آخر حتى لا تضيع بقية صفحاته.',
     },
     standInFont: (fonts) =>
@@ -1722,11 +1730,13 @@ const EN: UiStrings = {
           steps: [
             'Open a PDF, then press Edit at the top of the page.',
             'Choose “Edit text and pictures” and press a line or a picture, or choose a highlight, drawing or note.',
+            'In a form, type straight into its fields. You can also add the pages of another file, or save pages as a new one.',
             'Drag the thumbnails to reorder pages, then save.',
           ],
           shortcuts: [
             ['Ctrl + E', 'Start editing, or return to reading'],
             ['X', 'Edit text and pictures'],
+            ['F', 'Fill in the form'],
             ['H', 'Highlight'],
             ['U', 'Underline'],
             ['K', 'Strike out'],
@@ -1743,7 +1753,7 @@ const EN: UiStrings = {
           notYet: [
             'Text changes one line at a time; extra words do not move to the next line.',
             'A line with more than one colour or font, and the text of scanned pages, cannot be changed.',
-            'It does not fill in forms or sign.',
+            'It does not sign files yet, and does not run programs written inside forms.',
             'It does not edit password-protected or signed files.',
           ],
         };
@@ -1868,6 +1878,7 @@ const EN: UiStrings = {
     commands: {
       select: 'Select',
       content: 'Edit text and pictures',
+      form: 'Fill in the form',
       highlight: 'Highlight text',
       underline: 'Underline text',
       strikeOut: 'Strike out text',
@@ -1885,6 +1896,7 @@ const EN: UiStrings = {
     hints: {
       select: 'Choose a tool, or drag the thumbnails to reorder pages.',
       content: 'Click a line to change its words, or a picture to move, resize or delete it.',
+      form: 'Type in the fields and click the boxes. Tab goes to the next field.',
       highlight: 'Select text with the mouse to mark it.',
       underline: 'Select text with the mouse to mark it.',
       strikeOut: 'Select text with the mouse to mark it.',
@@ -1894,6 +1906,7 @@ const EN: UiStrings = {
       erase: 'Click the comment you want to erase.',
     },
     noText: 'This page has no text to select. Use the drawing tool.',
+    formPrograms: 'This form works out some fields with a program inside it, which we do not run. Check the totals yourself.',
     placeholder: 'Type here...',
     add: 'Add',
     eraseThis: 'Erase this comment',
@@ -1912,6 +1925,8 @@ const EN: UiStrings = {
       PDF_INSERT_PROTECTED: 'The file you chose is protected, so its pages cannot be added.',
       PDF_INSERT_SIGNED: 'The file you chose is signed, and adding its pages would break the signature, so we left it out.',
       PDF_INSERT_BROKEN: 'The file you chose is not a working PDF.',
+      PDF_FIELD_VALUE: 'This field does not take that value. It may want a number, a date or a set length.',
+      PDF_FIELD_LOCKED: 'The author of the form locked this field.',
       PDF_SAME_FILE: 'That is the open file itself. Choose another name so its other pages are not lost.',
     },
     standInFont: (fonts) =>

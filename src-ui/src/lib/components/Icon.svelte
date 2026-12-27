@@ -91,7 +91,8 @@
     | 'textBox'
     | 'eraser'
     | 'fileAdd'
-    | 'fileOut';
+    | 'fileOut'
+    | 'form';
 
   interface Props {
     name: IconName;
@@ -394,5 +395,7 @@
     <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M12 11.5v6M9 14.5h6" />
   {:else if name === 'fileOut'}
     <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1M13 3v5h5V11M13 3l5 5M10 14.5h11M18 11.5l3 3-3 3" />
+  {:else if name === 'form'}
+    <path d="M4 4h16v6H4zM8 7h.01M4 14h5v5H4zM5.5 16.5l1 1 1.5-2M13 16.5h7" />
   {/if}
 </svg>

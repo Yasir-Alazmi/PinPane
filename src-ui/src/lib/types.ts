@@ -476,7 +476,40 @@ export type PdfEditOp =
   | { op: 'movePages'; pages: number[]; to: number }
   | { op: 'rotatePages'; pages: number[]; degrees: number }
   | { op: 'deletePages'; pages: number[] }
-  | { op: 'insertFile'; source: string; title: string; at: number };
+  | { op: 'insertFile'; source: string; title: string; at: number }
+  /** `page` is only for the app: where the field was filled. */
+  | { op: 'setField'; page: number; name: string; value: PdfFieldValue };
+
+export type PdfFieldValue =
+  | { text: string }
+  | { choice: number[] }
+  | { press: { state: string; at: number } }
+  | 'clear';
+
+/** A form field that can be filled. */
+export interface PdfField {
+  name: string;
+  kind: 'text' | 'check' | 'radio' | 'combo' | 'list';
+  label: string | null;
+  text: string;
+  options: string[];
+  selected: number[];
+  maxLen: number | null;
+  isRequired: boolean;
+  isMultiline: boolean;
+  isPassword: boolean;
+  takesMany: boolean;
+  takesOther: boolean;
+  boxes: { page: number; rect: PageRect; at: number; state: string | null; isOn: boolean }[];
+}
+
+/** An edited PDF as it is shown now. */
+export interface ShownPdf extends DocumentMeta {
+  /** Fonts of edited text that another font stands in for. */
+  standInFonts: string[];
+  fields: PdfField[];
+  hasFormPrograms: boolean;
+}
 
 export interface SavePdfResult {
   status: 'saved' | 'externalConflict' | 'readOnly' | 'fileLocked';

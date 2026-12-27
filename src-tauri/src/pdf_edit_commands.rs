@@ -12,7 +12,7 @@ use doc_core::{
     FileFingerprint,
 };
 use engine_pdf::PdfPageContent;
-use pack_sdk::{PdfEditOp, PdfPart};
+use pack_sdk::{PdfEditOp, PdfField, PdfPart};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -89,6 +89,8 @@ pub struct ShownPdf {
     pub meta: DocumentMeta,
     /// Fonts of edited text that another font stands in for.
     pub stand_in_fonts: Vec<String>,
+    pub fields: Vec<PdfField>,
+    pub has_form_programs: bool,
 }
 
 /// The text and the pictures of a page, as shown now, that can be edited.
@@ -127,7 +129,7 @@ pub async fn apply_pdf_edits(
     let pdf_actor = state.pdf_actor.clone();
     let id = doc_id.clone();
     let original = entry.original_path.clone();
-    let (opened, shown, stand_in_fonts) = tauri::async_runtime::spawn_blocking(move || {
+    let (opened, shown, edited) = tauri::async_runtime::spawn_blocking(move || {
         let base = base_copy(&dir, &original)?;
         // A new name each time: a large file stays open in the viewer until the next one is.
         let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -137,7 +139,7 @@ pub async fn apply_pdf_edits(
         let opened = pdf_actor
             .open_document(id, shown.clone())
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((opened, shown, edited.stand_in_fonts))
+        Ok::<_, String>((opened, shown, edited))
     })
     .await
     .map_err(|e| format!("PDF edit task failed: {e}"))??;
@@ -153,7 +155,9 @@ pub async fn apply_pdf_edits(
         .map_err(|e| e.to_string())?;
     Ok(ShownPdf {
         meta,
-        stand_in_fonts,
+        stand_in_fonts: edited.stand_in_fonts,
+        fields: edited.fields,
+        has_form_programs: edited.has_form_programs,
     })
 }
 
