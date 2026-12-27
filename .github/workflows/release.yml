@@ -474,7 +474,7 @@ jobs:
 
   publish-release:
     needs: [prepare-release, build-platform]
-    if: ${{ !cancelled() && (success() || failure()) && needs.prepare-release.outputs.should_release == 'true' }}
+    if: needs.prepare-release.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -583,11 +583,18 @@ jobs:
             }
           }
 
-          if (Object.keys(platforms).length === 0) {
-            throw new Error('No signed updater bundles found across any platform.');
-          }
-          if (Object.keys(packEntries).length === 0) {
-            throw new Error('No optional pack manifests (*.pack.json) found across any platform.');
+          // The build steps skip a bundle or signature that is not there, so a partial release has to be caught here.
+          const systems = ['windows-x86_64', 'darwin-aarch64', 'darwin-x86_64', 'linux-x86_64'];
+          const missing = [
+            ...[...systems, 'windows-x86_64-nsis', 'windows-x86_64-msi', 'linux-x86_64-appimage', 'linux-x86_64-deb']
+              .filter((key) => !platforms[key])
+              .map((key) => `signed bundle ${key}`),
+            ...systems
+              .filter((key) => !packEntries['office-engine']?.platforms[key])
+              .map((key) => `office-engine add-on ${key}`),
+          ];
+          if (missing.length > 0) {
+            throw new Error(`Refusing a partial release. Missing: ${missing.join(', ')}`);
           }
 
           // addons/<pack id>/ holds pictures (<locale>-<step>.webp), files to try (sample-<locale>.*), and
