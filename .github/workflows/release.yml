@@ -195,7 +195,8 @@ jobs:
             local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
             local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-${ARCH_KEY}.pack.json"
 
-            cargo build --release -p "$CRATE" --target "$TARGET_TRIPLE"
+            # The add-on is downloaded on its own, so it is built for speed.
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p "$CRATE" --target "$TARGET_TRIPLE"
             if [ ! -f "$BIN_PATH" ]; then
               echo "Missing built pack binary: $BIN_PATH" >&2
               exit 1
@@ -281,7 +282,8 @@ jobs:
             local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
             local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-darwin-x86_64.pack.json"
 
-            cargo build --release -p "$CRATE" --target x86_64-apple-darwin
+            # The add-on is downloaded on its own, so it is built for speed.
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release -p "$CRATE" --target x86_64-apple-darwin
             if [ ! -f "$PACK_BIN" ]; then
               echo "Missing built macOS x64 pack binary: $PACK_BIN" >&2
               exit 1

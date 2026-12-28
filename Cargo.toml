@@ -69,7 +69,38 @@ debug = "line-tables-only"
 [profile.release]
 # Required so std::panic::catch_unwind remains functional for untrusted third-party parsers (e.g., umya-spreadsheet).
 panic = "unwind"
-lto = false
-codegen-units = 16
+lto = "thin"
+codegen-units = 1
 strip = true
+# Small everywhere except where the time goes: drawing pages, reading sheets and converting pictures.
+opt-level = "s"
+
+[profile.release.package.engine-pdf]
+opt-level = 3
+
+[profile.release.package.engine-sheet]
+opt-level = 3
+
+[profile.release.package.convert]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.calamine]
+opt-level = 3
+
+[profile.release.package.quick-xml]
 opt-level = 3
