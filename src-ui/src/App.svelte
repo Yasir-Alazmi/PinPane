@@ -1507,6 +1507,12 @@
     }
   }
 
+  async function openPendingPaths() {
+    for (const p of await takePendingOpenPaths().catch(() => [])) {
+      await handleOpenPath(p);
+    }
+  }
+
   async function handleToggleLanguage() {
     const nextLang = locale === 'ar' ? 'en' : 'ar';
     const next = await updateSettings({ ...settings, language: nextLang });
@@ -1548,10 +1554,9 @@
         }, 2500);
       }
       // Serialize cold-launch CLI arguments BEFORE session restore so opened files stay active.
-      const pendingPaths = await takePendingOpenPaths().catch(() => []);
-      for (const p of pendingPaths) {
-        await handleOpenPath(p);
-      }
+      // Listening first: a file that arrives from here on is announced.
+      await unlistenOpen.catch(() => undefined);
+      await openPendingPaths();
       {
         // Empty when the user turned restoring off, unless the app only waited in the background.
         const saved = await getSavedSession().catch(() => ({ activePath: null, tabs: [] }));
@@ -1629,9 +1634,7 @@
     const unlistenOpenSettings = listen<SettingsTab>('app://open-settings', (ev) => {
       void openSettingsModal(ev.payload);
     });
-    const unlistenOpen = listen<string>('app://open-path', (ev) => {
-      void handleOpenPath(ev.payload);
-    });
+    const unlistenOpen = listen('app://open-path', () => void openPendingPaths());
     const unlistenUpdateProgress = listen<UpdateProgressEvent>('app://update-progress', (ev) => {
       updateProgress = ev.payload;
     });

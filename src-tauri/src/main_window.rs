@@ -47,13 +47,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn open_files(app: &AppHandle, paths: Vec<String>) {
-    if app.get_webview_window(LABEL).is_some() {
-        for path in paths {
-            let _ = app.emit("app://open-path", path);
-        }
-    } else if let Ok(mut pending) = app.state::<AppState>().pending_open_paths.lock() {
+    // The window may exist but not listen yet, so the paths wait here and the event only says to look.
+    if let Ok(mut pending) = app.state::<AppState>().pending_open_paths.lock() {
         pending.extend(paths);
     }
+    let _ = app.emit("app://open-path", ());
     show(app);
 }
 
