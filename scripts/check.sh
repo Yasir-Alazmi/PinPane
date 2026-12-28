@@ -11,6 +11,13 @@ done
 
 pnpm --dir src-ui check
 pnpm --dir src-ui build
+# The Explorer library stands outside the workspace. The one that ships is the one tested.
+if [ "${OS:-}" = "Windows_NT" ]; then
+  thumbs=(--locked --manifest-path crates/thumbs/Cargo.toml --target-dir target/thumbs)
+  bash scripts/build-thumbs.sh
+  cargo clippy "${thumbs[@]}" --all-targets -- -D warnings
+  PINPANE_THUMBS_DLL="$PWD/src-tauri/resources/pinpane_thumbs.dll" cargo test "${thumbs[@]}"
+fi
 cargo clippy --workspace --all-targets --locked -- -D warnings
 # The ${a[@]+...} form keeps an empty array working on the bash 3.2 that macOS ships.
 cargo test --workspace --locked ${exclude[@]+"${exclude[@]}"}

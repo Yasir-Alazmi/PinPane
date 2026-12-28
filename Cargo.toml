@@ -12,6 +12,8 @@ members = [
     "src-tauri",
     "vendor/tauri-plugin-single-instance",
 ]
+# Has its own profile; see the note in it.
+exclude = ["crates/thumbs"]
 
 [workspace.package]
 version = "0.7.6"

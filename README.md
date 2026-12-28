@@ -76,6 +76,11 @@ Part of the app, with its own page in **Settings → Quick wheel**. Press `Alt` 
 - **Drop on X** to cancel, or on the **Recycle Bin** to delete the file.
 - Off until you turn it on. While waiting in the background it uses about 6 MB of memory.
 
+### File Pictures in Explorer (Windows)
+- Markdown, text, JSON, YAML, TOML and CSV files show a picture of their first lines instead of a plain icon, with a small PinPane badge. Arabic files are drawn right to left.
+- Another program that already draws a type keeps it. Windows draws the pictures in a process of its own and keeps them on your PC, as it does for photos.
+- On in the installed app, off in the portable and `.msi` ones. The switch is in **Settings → Appearance**, and uninstalling removes it all.
+
 ### Modular Pack System (`Core vs On-Demand Engine Packs`)
 PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
 - **Lean Core by Default:** PDF, Spreadsheets, Markdown, Structured Text, and Images work immediately with zero heavy Office weight in the Core binary.
@@ -130,7 +135,7 @@ PinPane keeps the Core binary lean by separating heavy format engines into optio
 - [ ] **Image Studio Pack:** Cropping, annotation, resizing, and batch adjustments.
 - [ ] **Spreadsheet & Office Edit Packs:** Lightweight in-place editing for tabular and Office documents.
 - [x] **Format Converter** (in the Quick Wheel on Windows): Fast local conversions between supported document and image formats.
-- [ ] **Desktop Thumbnails & Preview:** Native OS explorer thumbnail and quick-preview integration.
+- [x] **File pictures in Explorer** (Windows): Markdown, text, JSON, YAML, TOML and CSV files show their content. PDF and Office files are planned.
 - [ ] **Optional Cloud / Team AI Workspace:** Future separate hosted service — the PinPane desktop application stays pure open source.
 
 ## Download

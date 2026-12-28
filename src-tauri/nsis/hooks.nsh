@@ -3,6 +3,35 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${EXT}\shell\${BUNDLEID}"
 !macroend
 
+; The rest undoes src/thumbnails.rs. Another program may have taken the file type since.
+!macro PINPANE_REMOVE_PROVIDER EXT CLASS
+  ReadRegStr $0 HKCU "Software\Classes\.${EXT}\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}" ""
+  StrCmp $0 "${CLASS}" 0 +3
+  DeleteRegKey HKCU "Software\Classes\.${EXT}\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}"
+  DeleteRegKey /ifempty HKCU "Software\Classes\.${EXT}\ShellEx"
+!macroend
+
+!macro PINPANE_REMOVE_CLASS CLASS
+  DeleteRegKey HKCU "Software\Classes\CLSID\${CLASS}"
+!macroend
+
+; Explorer may still have the library open. It cannot be deleted then, but it can be moved.
+!macro PINPANE_REMOVE_LIBRARY
+  Push $0
+  Push $1
+  FindFirst $0 $1 "$LOCALAPPDATA\${BUNDLEID}\thumbnails\*.dll"
+  StrCmp $1 "" +6
+  Delete "$LOCALAPPDATA\${BUNDLEID}\thumbnails\$1"
+  Delete "$TEMP\pinpane-$1"
+  Rename "$LOCALAPPDATA\${BUNDLEID}\thumbnails\$1" "$TEMP\pinpane-$1"
+  FindNext $0 $1
+  Goto -5
+  FindClose $0
+  Pop $1
+  Pop $0
+  RMDir /r "$LOCALAPPDATA\${BUNDLEID}\thumbnails"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro PINPANE_REMOVE_MENU "pdf"
   !insertmacro PINPANE_REMOVE_MENU "docx"
@@ -78,5 +107,24 @@
   !insertmacro PINPANE_REMOVE_MENU "log"
   !insertmacro PINPANE_REMOVE_MENU "ini"
   !insertmacro PINPANE_REMOVE_MENU "conf"
+  Push $0
+  !insertmacro PINPANE_REMOVE_PROVIDER "md" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F60}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "markdown" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F60}"
+  !insertmacro PINPANE_REMOVE_CLASS "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F60}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "txt" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "log" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "ini" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "conf" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}"
+  !insertmacro PINPANE_REMOVE_CLASS "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "json" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "yaml" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "yml" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "toml" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}"
+  !insertmacro PINPANE_REMOVE_CLASS "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "csv" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F63}"
+  !insertmacro PINPANE_REMOVE_PROVIDER "tsv" "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F63}"
+  !insertmacro PINPANE_REMOVE_CLASS "{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F63}"
+  Pop $0
+  !insertmacro PINPANE_REMOVE_LIBRARY
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${BUNDLEID}"
 !macroend

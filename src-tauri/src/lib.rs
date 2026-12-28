@@ -16,6 +16,8 @@ mod quick;
 mod settings;
 mod state;
 mod text_edit_commands;
+#[cfg(windows)]
+mod thumbnails;
 mod tray;
 mod updater;
 

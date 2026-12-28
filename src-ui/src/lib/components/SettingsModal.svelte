@@ -337,6 +337,27 @@
                 {/each}
               </div>
             </div>
+
+            {#if isWindowsWebView()}
+              <div class="p-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div class="font-semibold">{strings.explorerThumbnailsLabel}</div>
+                  <div class="text-[11px]" style="color: var(--pin-text-subtle);">
+                    {strings.explorerThumbnailsDesc}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.explorerThumbnails}
+                  aria-label={strings.explorerThumbnailsLabel}
+                  onclick={() => void patchSettings({ explorerThumbnails: !settings.explorerThumbnails })}
+                  class="pin-switch"
+                >
+                  <span class="pin-switch-thumb"></span>
+                </button>
+              </div>
+            {/if}
           </div>
         {:else if activeTab === 'window'}
           <div class="pin-card-group">

@@ -214,6 +214,7 @@ export interface PinPaneSettings {
   wheelExtraFormats: boolean;
   runInBackground: boolean;
   explorerMenu: boolean;
+  explorerThumbnails: boolean;
   startWithSystem: boolean;
   githubUpdateToken: string;
   lastOpenDirectory: string;
@@ -251,6 +252,7 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   wheelExtraFormats: false,
   runInBackground: true,
   explorerMenu: false,
+  explorerThumbnails: false,
   startWithSystem: false,
   githubUpdateToken: '',
   lastOpenDirectory: '',

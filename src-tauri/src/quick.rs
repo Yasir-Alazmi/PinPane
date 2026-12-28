@@ -21,7 +21,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::settings::PinPaneSettings;
 use crate::state::AppState;
-use crate::{explorer, main_window, print};
+use crate::{explorer, main_window, print, thumbnails};
 
 pub const LABEL: &str = "quick";
 
@@ -235,6 +235,7 @@ pub fn apply_settings(app: &AppHandle, settings: &PinPaneSettings) {
     let active = settings.wheel_enabled && !quick.is_paused();
     quick.watcher.set_trigger(active.then_some(settings.wheel_trigger));
     explorer::sync(app, settings);
+    thumbnails::sync(app, settings);
 }
 
 pub fn toggle_pause(app: &AppHandle) {

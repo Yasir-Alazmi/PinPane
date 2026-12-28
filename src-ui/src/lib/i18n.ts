@@ -287,6 +287,8 @@ export interface UiStrings {
   runInBackgroundDesc: string;
   explorerMenuLabel: string;
   explorerMenuDesc: string;
+  explorerThumbnailsLabel: string;
+  explorerThumbnailsDesc: string;
   startWithSystemLabel: string;
   startWithSystemDesc: string;
   wheelOfferText: string;
@@ -835,6 +837,8 @@ const AR: UiStrings = {
   runInBackgroundDesc: 'تبقى العجلة جاهزة، وتجد PinPane بجانب الساعة. وللخروج نهائيًا اختر «خروج» من هناك',
   explorerMenuLabel: 'إضافة PinPane إلى قائمة الزر الأيمن',
   explorerMenuDesc: 'في ويندوز 11 تجده تحت «إظهار خيارات إضافية»',
+  explorerThumbnailsLabel: 'صورة المحتوى على أيقونة الملف',
+  explorerThumbnailsDesc: 'لملفات Markdown والنصوص وJSON وYAML وTOML وCSV في مستكشف ويندوز. يحفظ ويندوز هذه الصور على جهازك',
   startWithSystemLabel: 'التشغيل مع بدء ويندوز',
   startWithSystemDesc: 'يبدأ بجانب الساعة دون فتح نافذة',
   wheelOfferText: 'جديد: اسحب أي ملف واضغط Alt لتعاينه أو تحوّل صيغته. يبقى PinPane بجانب الساعة بعد إغلاق النافذة.',
@@ -1622,6 +1626,8 @@ const EN: UiStrings = {
   runInBackgroundDesc: 'The wheel stays ready and PinPane sits next to the clock. Choose Quit there to exit',
   explorerMenuLabel: 'Add PinPane to the right-click menu',
   explorerMenuDesc: 'On Windows 11 it is under “Show more options”',
+  explorerThumbnailsLabel: 'Show file content as its icon',
+  explorerThumbnailsDesc: 'For Markdown, text, JSON, YAML, TOML and CSV files in File Explorer. Windows keeps these pictures on your PC',
   startWithSystemLabel: 'Start with Windows',
   startWithSystemDesc: 'Starts next to the clock without opening a window',
   wheelOfferText: 'New: drag any file and press Alt to preview or convert it. PinPane then stays next to the clock when you close the window.',

@@ -47,10 +47,18 @@ pub struct PinPaneSettings {
     pub wheel_extra_formats: bool,
     pub run_in_background: bool,
     pub explorer_menu: bool,
+    /// Pictures of the content on files in Explorer.
+    pub explorer_thumbnails: bool,
     pub start_with_system: bool,
     pub github_update_token: String,
     pub last_open_directory: String,
     pub last_open_filter: String,
+}
+
+/// Whether an installer put this copy here. A portable copy changes nothing in Windows unasked.
+fn is_installed() -> bool {
+    cfg!(windows)
+        && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").is_file())
 }
 
 impl Default for PinPaneSettings {
@@ -86,6 +94,7 @@ impl Default for PinPaneSettings {
             wheel_extra_formats: false,
             run_in_background: true,
             explorer_menu: false,
+            explorer_thumbnails: is_installed(),
             start_with_system: false,
             github_update_token: String::new(),
             last_open_directory: String::new(),
@@ -362,6 +371,8 @@ mod tests {
     fn wheel_is_off_until_asked_for_and_keeps_only_working_triggers() {
         let fresh = PinPaneSettings::default();
         assert!(!fresh.wheel_enabled && !fresh.explorer_menu && !fresh.start_with_system);
+        // The test program was not put in place by an installer.
+        assert!(!fresh.explorer_thumbnails);
         assert!(!fresh.stays_in_background());
         assert_eq!(fresh.wheel_trigger, 0x12);
         assert!(!fresh.wheel_extra_formats);

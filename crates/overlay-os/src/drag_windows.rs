@@ -22,15 +22,15 @@ use windows::Win32::System::Ole::{
     RegisterDragDrop, RevokeDragDrop,
 };
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW,
-    RegSetKeyValueW,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation,
-    IFileOperation, IShellItem, IShellItemArray, SHCreateItemFromParsingName,
-    SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
+    IFileOperation, IShellItem, IShellItemArray, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GUITHREADINFO, GetAncestor,
@@ -497,6 +497,36 @@ pub fn delete_user_registry_value(key: &str, name: &str) {
     let _ = unsafe {
         RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()))
     };
+}
+
+/// Read a text value from the current user's hive and from the machine's, in that order.
+#[must_use]
+pub fn read_registry(key: &str, name: &str) -> [Option<String>; 2] {
+    let (key, name) = (wide(key), wide(name));
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].map(|hive| {
+        let mut text = [0u16; 1024];
+        let mut size = u32::try_from(size_of_val(&text)).unwrap_or(0);
+        // SAFETY: the names are NUL-terminated, and `size` is the size of `text` in bytes.
+        let read = unsafe {
+            RegGetValueW(
+                hive,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                Some(&raw mut size),
+            )
+        };
+        let end = text.iter().position(|&unit| unit == 0)?;
+        read.is_ok().then(|| String::from_utf16_lossy(text.get(..end).unwrap_or_default()))
+    })
+}
+
+/// Tell Explorer that file types changed, so it asks again for icons and pictures.
+pub fn file_types_changed() {
+    // SAFETY: this event takes no items.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 #[cfg(test)]

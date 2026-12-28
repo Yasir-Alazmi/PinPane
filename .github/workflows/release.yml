@@ -146,6 +146,11 @@ jobs:
           node scripts/licenses.mjs pinpane src-tauri/resources/LICENSES.txt
           node scripts/licenses.mjs pack-office target/LICENSES.txt
 
+      - name: Build the library that draws file pictures in Explorer
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: bash scripts/build-thumbs.sh
+
       - name: Build & sign Tauri bundles
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -363,6 +368,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/resources" | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/pinpane.exe" "$stage/PinPane.exe"
           Copy-Item "src-tauri/resources/pdfium.dll" "$stage/resources/pdfium.dll"
+          Copy-Item "src-tauri/resources/pinpane_thumbs.dll" "$stage/resources/pinpane_thumbs.dll"
           Copy-Item "src-tauri/resources/LICENSES.txt" "$stage/resources/LICENSES.txt"
           Compress-Archive -Path "$stage/*" -DestinationPath "release-stage/windows-x86_64/PinPane-${{ needs.prepare-release.outputs.tag_name }}-windows-x64-portable.zip" -Force
 
