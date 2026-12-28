@@ -1203,6 +1203,7 @@ impl PackManager {
     }
 
     /// Whether the installed PDF add-on is new enough to write Word files.
+    #[cfg(windows)]
     #[must_use]
     pub fn pdf_to_word_ready(&self) -> bool {
         self.ready_binary(SidecarPack::Pdf).is_ok()
