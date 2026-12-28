@@ -1295,6 +1295,12 @@
     if (wheelEnabled) await openSettingsModal('wheel');
   }
 
+  /** `asked` is a settings page, or one add-on's own page as `packs/<add-on>`. */
+  function openAskedSettings(asked: string) {
+    const [tab, packId] = asked.split('/');
+    return openSettingsModal(tab as SettingsTab, packId ?? null);
+  }
+
   async function openSettingsModal(tab: SettingsTab = 'appearance', packId: string | null = null) {
     settingsInitialTab = tab;
     settingsInitialPackId = packId;
@@ -1616,8 +1622,8 @@
       sessionReady = true;
       // Files opened while starting were not recorded yet.
       scheduleSessionPersist();
-      const tab = await takePendingSettingsTab().catch(() => null);
-      if (tab) await openSettingsModal(tab as SettingsTab);
+      const asked = await takePendingSettingsTab().catch(() => null);
+      if (asked) await openAskedSettings(asked);
     });
     void getOverlayState().then((s) => {
       overlay = s;
@@ -1635,8 +1641,8 @@
     const unlistenWindowState = listen<WindowStateInfo>('app://window-state-changed', (ev) => {
       windowState = ev.payload;
     });
-    const unlistenOpenSettings = listen<SettingsTab>('app://open-settings', (ev) => {
-      void openSettingsModal(ev.payload);
+    const unlistenOpenSettings = listen<string>('app://open-settings', (ev) => {
+      void openAskedSettings(ev.payload);
     });
     const unlistenOpen = listen('app://open-path', () => void openPendingPaths());
     const unlistenUpdateProgress = listen<UpdateProgressEvent>('app://update-progress', (ev) => {

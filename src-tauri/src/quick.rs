@@ -610,9 +610,9 @@ pub fn on_blur(app: &AppHandle) {
 }
 
 fn start(app: &AppHandle, segment: &Segment) {
-    if segment.needs_pack.is_some() {
+    if let Some(pack) = segment.needs_pack {
         close(app);
-        main_window::open_settings(app, "packs");
+        main_window::open_settings(app, &format!("packs/{pack}"));
         return;
     }
     let target = segment.target;

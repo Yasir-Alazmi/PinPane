@@ -1271,7 +1271,7 @@ const AR: UiStrings = {
       PDF_FIELD_VALUE: 'هذه الخانة لا تقبل هذه القيمة. قد تطلب رقمًا أو تاريخًا أو طولًا محددًا.',
       PDF_PICTURE_BAD: 'تعذّرت قراءة هذه الصورة. جرّب صورة أخرى.',
       PDF_FIELD_LOCKED: 'صاحب النموذج أقفل هذه الخانة.',
-      PDF_SAME_FILE: 'هذا هو الملف المفتوح نفسه. اختر اسمًا آخر حتى لا تضيع بقية صفحاته.',
+      PDF_SAME_FILE: 'هذا هو الملف المفتوح نفسه. اختر اسمًا آخر حتى لا يُكتب فوقه.',
     },
     standInFont: (fonts) =>
       `الخط ${fonts.join('، ')} غير موجود على جهازك أو لا يسمح بالتضمين، فاستخدمنا خطًا قريبًا منه.`,
@@ -2060,7 +2060,7 @@ const EN: UiStrings = {
       PDF_FIELD_VALUE: 'This field does not take that value. It may want a number, a date or a set length.',
       PDF_PICTURE_BAD: 'This picture could not be read. Try another one.',
       PDF_FIELD_LOCKED: 'The author of the form locked this field.',
-      PDF_SAME_FILE: 'That is the open file itself. Choose another name so its other pages are not lost.',
+      PDF_SAME_FILE: 'That is the open file itself. Choose another name so it is not overwritten.',
     },
     standInFont: (fonts) =>
       `${fonts.join(', ')} is not on your computer or may not be embedded, so we used a similar font.`,

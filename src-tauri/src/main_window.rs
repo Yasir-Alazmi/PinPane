@@ -55,11 +55,12 @@ pub fn open_files(app: &AppHandle, paths: Vec<String>) {
     show(app);
 }
 
-pub fn open_settings(app: &AppHandle, tab: &str) {
+/// `page` is a settings page, or one add-on's own page as `packs/<add-on>`.
+pub fn open_settings(app: &AppHandle, page: &str) {
     if app.get_webview_window(LABEL).is_some() {
-        let _ = app.emit("app://open-settings", tab);
+        let _ = app.emit("app://open-settings", page);
     } else if let Ok(mut pending) = app.state::<AppState>().pending_settings_tab.lock() {
-        *pending = Some(tab.to_owned());
+        *pending = Some(page.to_owned());
     }
     show(app);
 }
