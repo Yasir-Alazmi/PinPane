@@ -44,11 +44,17 @@ impl Fixture {
         target: Target,
         mut keep_going: impl FnMut(usize, usize) -> bool,
     ) -> DocResult<PathBuf> {
-        // Stands in for the Office pack: "converts" by returning the PDF lying next to the source.
+        // Stand in for the add-ons: Office "converts" by returning the PDF lying next to the source.
         let engines = Engines {
             pdf: &self.pdf,
             office_pdf: &|path| Ok(path.with_extension("pdf")),
             office_text: &|_| Ok("نص مستند".to_owned()),
+            pdf_word: &|path, out| {
+                if path.ends_with("scan.pdf") {
+                    return Err(engine_error(NO_TEXT));
+                }
+                Ok(fs::write(out, "a Word file")?)
+            },
             // Stands in for the browser: the "PDF" is the page itself, so tests can read it.
             html_pdf: &|html, (w, h)| Ok(format!("{html}<!--paper {w}x{h}-->").into_bytes()),
         };
@@ -111,7 +117,7 @@ fn text_pdf(path: &Path, pages: &[&str]) -> TestResult {
 fn offers_only_formats_that_make_sense() {
     use Target::*;
     let of = |name: &str| targets_for(Path::new(name));
-    assert_eq!(of("a.pdf"), [Png, Jpg, Webp, Tiff, Markdown, Txt]);
+    assert_eq!(of("a.pdf"), [Png, Jpg, Webp, Tiff, Docx, Markdown, Txt]);
     assert_eq!(of("a.DOCX"), [Pdf, Png, Jpg, Txt]);
     assert_eq!(of("a.pptx"), [Pdf, Png, Jpg, Txt]);
     assert_eq!(of("a.doc"), [Txt]);
@@ -160,11 +166,34 @@ fn several_files_offer_only_shared_formats() {
 
 #[test]
 fn only_word_powerpoint_and_excel_layout_need_the_office_pack() {
-    let needs = |name: &str, target| needs_office(Path::new(name), target);
+    let needs = |name: &str, target| needs_addon(Path::new(name), target) == Some(Addon::Office);
     assert!(needs("a.docx", Target::Txt) && needs("a.ppt", Target::Txt));
     assert!(needs("a.xlsx", Target::Pdf) && !needs("a.xlsx", Target::Json));
     // Old workbooks are laid out by our own page, because the pack cannot read them.
     assert!(!needs("a.xls", Target::Pdf) && !needs("a.csv", Target::Pdf));
+}
+
+#[test]
+fn a_pdf_needs_the_pdf_addon_only_to_become_a_word_file() {
+    let needs = |target| needs_addon(Path::new("a.pdf"), target);
+    assert_eq!(needs(Target::Docx), Some(Addon::Pdf));
+    assert_eq!(needs(Target::Txt), None);
+}
+
+#[test]
+fn a_pdf_becomes_a_word_file_and_a_failure_leaves_no_empty_one() -> TestResult {
+    let fx = Fixture::new("word")?;
+    let src = fx.dir.join("report.pdf");
+    text_pdf(&src, &["Hello"])?;
+    let out = fx.convert(&src, Target::Docx)?;
+    assert_eq!(out, fx.dir.join("report.docx"));
+    assert_eq!(fs::read_to_string(&out)?, "a Word file");
+
+    let scan = fx.dir.join("scan.pdf");
+    text_pdf(&scan, &[""])?;
+    assert!(fx.convert(&scan, Target::Docx).is_err_and(|e| e.to_string().contains(NO_TEXT)));
+    assert!(!fx.dir.join("scan.docx").exists());
+    Ok(())
 }
 
 #[test]

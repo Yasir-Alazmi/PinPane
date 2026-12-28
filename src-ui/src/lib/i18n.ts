@@ -244,7 +244,7 @@ export interface UiStrings {
   updatesTitle: string;
   currentVersionLabel: string;
   quickWheelTitle: string;
-  quickOfficePack: string;
+  quickPacks: Record<'office-engine' | 'pdf-editor', string>;
   quickLeave: string;
   quickTrash: string;
   quickTrashAsk: string;
@@ -294,9 +294,11 @@ export interface UiStrings {
   wheelOfferDismiss: string;
   quickConvertTo: (format: string) => string;
   quickConverting: (format: string) => string;
-  quickNeedsPack: (format: string) => string;
+  quickNeedsPack: (format: string, pack: 'office-engine' | 'pdf-editor') => string;
   quickMoreFiles: (count: number) => string;
   quickFilesDone: (count: string) => string;
+  quickLettersMissing: string;
+  lettersMissing: (count: number) => string;
   wheelMouseButton: (button: number) => string;
   autoCheckUpdatesLabel: string;
   autoCheckUpdatesDesc: string;
@@ -489,6 +491,7 @@ export interface UiStrings {
     signedFile: string;
     redactedElsewhere: string;
     redactedSave: string;
+    wordMade: string;
   };
   /** Saving pages of the edited PDF as new files. */
   pdfPages: {
@@ -776,7 +779,7 @@ const AR: UiStrings = {
   updatesTitle: 'التحديثات',
   currentVersionLabel: 'الإصدار المثبّت',
   quickWheelTitle: 'عجلة المعاينة والتحويل',
-  quickOfficePack: 'عارض Office',
+  quickPacks: { 'office-engine': 'عارض Office', 'pdf-editor': 'محرر PDF' },
   quickLeave: 'إلغاء بلا تغيير',
   quickTrash: 'إلى سلة المحذوفات',
   quickTrashAsk: 'النقل إلى سلة المحذوفات؟',
@@ -810,14 +813,15 @@ const AR: UiStrings = {
   ],
   wheelFormatsTitle: 'ما الذي تحوّله',
   wheelFormats: [
-    ['PDF', 'PNG, JPG, WEBP, Markdown, TXT'],
+    ['PDF', 'PNG, JPG, WEBP, DOCX, Markdown, TXT'],
     ['PNG, JPG, WEBP, GIF, BMP, TIFF', 'PDF, PNG, JPG, WEBP'],
     ['XLSX', 'CSV, JSON, HTML, Markdown, PDF'],
     ['XLS, ODS, CSV', 'XLSX, PDF, JSON, HTML, Markdown'],
     ['Markdown, TXT', 'PDF, HTML'],
     ['DOCX, PPTX', 'PDF, PNG, JPG, TXT'],
   ],
-  wheelOfficeNote: 'تحويل DOCX وPPTX، وتحويل XLSX إلى PDF، يحتاج إلى إضافة «عارض ملفات Office».',
+  wheelOfficeNote:
+    'تحويل DOCX وPPTX، وتحويل XLSX إلى PDF، يحتاج إلى إضافة «عارض ملفات Office». وتحويل PDF إلى Word يحتاج إلى إضافة «محرر PDF».',
   wheelOfficeOpen: 'افتح صفحة الإضافة',
   wheelEnabledLabel: 'تفعيل العجلة السريعة',
   wheelEnabledDesc: 'اسحب ملفًا واضغط الزر المحدد، فتظهر معاينته وصيغ التحويل حول المؤشر',
@@ -838,9 +842,13 @@ const AR: UiStrings = {
   wheelOfferDismiss: 'ليس الآن',
   quickConvertTo: (format) => `تحويل إلى ${format}`,
   quickConverting: (format) => `جارٍ التحويل إلى ${format}`,
-  quickNeedsPack: (format) => `${format}: يحتاج إلى عارض ملفات Office`,
+  quickNeedsPack: (format, pack) =>
+    `${format}: يحتاج إلى أحدث إصدار من ${pack === 'pdf-editor' ? 'محرر PDF' : 'عارض ملفات Office'}`,
   quickMoreFiles: (count) => `و${count} غيره`,
   quickFilesDone: (count) => `عدد الملفات: ${count}`,
+  quickLettersMissing: 'فيه حروف لا يذكر PDF نصها. تجد مكانها العلامة �',
+  lettersMissing: (count) =>
+    `حُفظ ملف Word، لكن فيه حروفًا مرسومة لا يذكر PDF نصها، وعددها: ${count}. ابحث عن العلامة � وأكمل مكانها من الأصل.`,
   wheelMouseButton: (button) => `زر الفأرة ${button}`,
   autoCheckUpdatesLabel: 'فحص التحديثات تلقائياً عند التشغيل',
   autoCheckUpdatesDesc: 'التحقق من إصدارات Yasir-Alazmi/PinPane الموقّعة',
@@ -1048,9 +1056,10 @@ const AR: UiStrings = {
         return {
           title: 'محرر PDF',
           summary: 'عدّل الملف واملأ نماذجه ووقّعه',
-          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ويملأ النماذج، ويضع توقيعك، ويظلّل ويرسم، ويرتّب الصفحات ويضيفها ويفصلها. ويحذف ما تريد إخفاءه من الملف نهائيًا.',
+          desc: 'يعدّل ملف PDF نفسه: نصه وصوره، بالعربية والإنجليزية. ويملأ النماذج، ويضع توقيعك، ويظلّل ويرسم، ويرتّب الصفحات ويضيفها ويفصلها. ويحذف ما تريد إخفاءه من الملف نهائيًا، ويحفظ الملف بصيغة Word.',
           formats: [
             ['يعدّل', 'PDF'],
+            ['يحوّل PDF إلى', 'DOCX'],
           ],
           steps: [
             'افتح ملف PDF، ثم اضغط «تحرير» في أعلى الصفحة.',
@@ -1222,6 +1231,7 @@ const AR: UiStrings = {
       sign: 'توقيع بالرسم أو بصورة',
       insertFile: 'إضافة ملف PDF بعد هذه الصفحة',
       extractPages: 'حفظ صفحات في ملف جديد',
+      toWord: 'حفظ بصيغة Word',
     },
     hints: {
       select: 'اختر أداة، أو اسحب الصور المصغّرة لترتيب الصفحات.',
@@ -1245,6 +1255,7 @@ const AR: UiStrings = {
     imageHere: 'صورة',
     deleteImage: 'احذف الصورة',
     refused: {
+      NO_TEXT_IN_DOCUMENT: 'لا يوجد نص في الملف، فقد يكون صورًا ممسوحة.',
       PDF_TEXT_TOO_LONG: 'النص الجديد أطول من مكانه في السطر. اختصره قليلًا.',
       PDF_TEXT_MIXED: 'في هذا السطر أكثر من لون أو حجم أو خط، فلا يمكن تعديله بلا تغيير شكله.',
       PDF_TEXT_SCANNED: 'هذه الصفحة صورة ممسوحة، والنص فيها مخفي خلف الصورة، فلا يمكن تعديله.',
@@ -1267,6 +1278,7 @@ const AR: UiStrings = {
     protectedFile: 'هذا الملف محمي، فلا يمكن تعديله هنا. القراءة تعمل كالمعتاد.',
     signedFile: 'هذا الملف موقّع إلكترونيًا، وأي تعديل يُبطل التوقيع. لذلك لا يُعدَّل هنا.',
     redactedElsewhere: 'حُجب من الصفحة. وفي الملف فهرس أو تعليقات أو روابط أو مرفقات قد تحمل الكلام نفسه، فراجعها.',
+    wordMade: 'حُفظ ملف Word. راجع شكله، فقد يختلف قليلًا عن الأصل.',
     redactedSave:
       'ما حجبته يُحذف من الملف المحفوظ ولا يعود، ولا نحتفظ بنسخة احتياطية منه. لكن أي نسخة أخرى عندك، ومنها ملفات ‎.bak القديمة، ما زالت تحمله.',
   },
@@ -1554,7 +1566,7 @@ const EN: UiStrings = {
   updatesTitle: 'Updates',
   currentVersionLabel: 'Installed',
   quickWheelTitle: 'Preview and conversion wheel',
-  quickOfficePack: 'Office viewer',
+  quickPacks: { 'office-engine': 'Office viewer', 'pdf-editor': 'PDF editor' },
   quickLeave: 'Cancel, change nothing',
   quickTrash: 'To the Recycle Bin',
   quickTrashAsk: 'Move to the Recycle Bin?',
@@ -1588,14 +1600,15 @@ const EN: UiStrings = {
   ],
   wheelFormatsTitle: 'What it converts',
   wheelFormats: [
-    ['PDF', 'PNG, JPG, WEBP, Markdown, TXT'],
+    ['PDF', 'PNG, JPG, WEBP, DOCX, Markdown, TXT'],
     ['PNG, JPG, WEBP, GIF, BMP, TIFF', 'PDF, PNG, JPG, WEBP'],
     ['XLSX', 'CSV, JSON, HTML, Markdown, PDF'],
     ['XLS, ODS, CSV', 'XLSX, PDF, JSON, HTML, Markdown'],
     ['Markdown, TXT', 'PDF, HTML'],
     ['DOCX, PPTX', 'PDF, PNG, JPG, TXT'],
   ],
-  wheelOfficeNote: 'Converting DOCX and PPTX, and XLSX to PDF, needs the Office file viewer add-on.',
+  wheelOfficeNote:
+    'Converting DOCX and PPTX, and XLSX to PDF, needs the Office file viewer add-on. PDF to Word needs the PDF editor add-on.',
   wheelOfficeOpen: 'Open the add-on page',
   wheelEnabledLabel: 'Turn on the quick wheel',
   wheelEnabledDesc: 'Drag a file and press the chosen key to preview it and pick a format',
@@ -1616,9 +1629,13 @@ const EN: UiStrings = {
   wheelOfferDismiss: 'Not now',
   quickConvertTo: (format) => `Convert to ${format}`,
   quickConverting: (format) => `Converting to ${format}`,
-  quickNeedsPack: (format) => `${format}: needs the Office file viewer`,
+  quickNeedsPack: (format, pack) =>
+    `${format}: needs the latest ${pack === 'pdf-editor' ? 'PDF editor' : 'Office file viewer'}`,
   quickMoreFiles: (count) => `and ${count} more`,
   quickFilesDone: (count) => `${count} files`,
+  quickLettersMissing: 'The PDF does not say what some letters are. Look for the sign � in their place.',
+  lettersMissing: (count) =>
+    `The Word file was saved, but the PDF does not say what some of its letters are (${count} in all). Look for the sign � and fill them in from the original.`,
   wheelMouseButton: (button) => `Mouse ${button}`,
   autoCheckUpdatesLabel: 'Auto-Check on Launch',
   autoCheckUpdatesDesc: 'Checks signed releases on Yasir-Alazmi/PinPane quietly at startup',
@@ -1826,9 +1843,10 @@ const EN: UiStrings = {
         return {
           title: 'PDF editor',
           summary: 'Edit the file, fill in its forms and sign it',
-          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also fills in forms, places your signature, highlights, draws, and reorders, adds or splits off pages, and takes out for good what you want hidden.',
+          desc: 'Edits the PDF itself: its text and pictures, in Arabic and English. It also fills in forms, places your signature, highlights, draws, and reorders, adds or splits off pages, takes out for good what you want hidden, and saves the file as a Word document.',
           formats: [
             ['Edits', 'PDF'],
+            ['Turns a PDF into', 'DOCX'],
           ],
           steps: [
             'Open a PDF, then press Edit at the top of the page.',
@@ -2000,6 +2018,7 @@ const EN: UiStrings = {
       sign: 'Sign by drawing or with a picture',
       insertFile: 'Add a PDF after this page',
       extractPages: 'Save pages as a new file',
+      toWord: 'Save as a Word document',
     },
     hints: {
       select: 'Choose a tool, or drag the thumbnails to reorder pages.',
@@ -2023,6 +2042,7 @@ const EN: UiStrings = {
     imageHere: 'Picture',
     deleteImage: 'Delete the picture',
     refused: {
+      NO_TEXT_IN_DOCUMENT: 'No text found. The file may be a scan.',
       PDF_TEXT_TOO_LONG: 'The new text is longer than its place in the line. Shorten it a little.',
       PDF_TEXT_MIXED:
         'This line has more than one colour, size or font, so changing it would change its look.',
@@ -2048,6 +2068,7 @@ const EN: UiStrings = {
     signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
     redactedElsewhere:
       'Taken off the page. The file also has bookmarks, comments, links or attachments that may hold the same words, so check them.',
+    wordMade: 'The Word file was saved. Check its layout: it may differ a little from the original.',
     redactedSave:
       'What you redacted leaves the saved file for good, and we keep no backup of it. Any other copy you have, old .bak files included, still holds it.',
   },

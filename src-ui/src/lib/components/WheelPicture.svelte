@@ -5,10 +5,11 @@
     ['PNG', 45],
     ['JPG', 90],
     ['WebP', 135],
-    ['MD', 236],
-    ['TXT', 304],
+    ['Word', 225],
+    ['MD', 270],
+    ['TXT', 315],
   ];
-  const BORDERS = [22.5, 67.5, 112.5, 157.5, 202.5, 270, 337.5];
+  const BORDERS = [22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5];
 
   function at(radius: number, degrees: number): string {
     const angle = (degrees * Math.PI) / 180;

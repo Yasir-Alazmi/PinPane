@@ -89,13 +89,14 @@ fn handle_request(req: PackRequest) -> (PackResponse, bool) {
                 ),
             }
         }
-        PackMethod::PdfEdit { .. } | PackMethod::PdfExtract { .. } => (
-            PackResponse::err(req.id, "unsupported", "This add-on does not edit PDF files"),
-            false,
-        ),
         PackMethod::Shutdown => (
             PackResponse::success(req.id, serde_json::json!({ "shuttingDown": true })),
             true,
+        ),
+        // Open-ended, so that a new message for another add-on does not change this one.
+        _ => (
+            PackResponse::err(req.id, "unsupported", "This add-on does not do that"),
+            false,
         ),
     }
 }

@@ -71,6 +71,7 @@
     onPdfEdit?: (op: PdfEditOp) => Promise<boolean>;
     onPdfInsert?: (at: number) => Promise<boolean>;
     onPdfParts?: (parts: number[][], suggested: string) => Promise<boolean>;
+    onPdfToWord?: (suggested: string) => void;
     onPdfWrite?: (options: { copy?: string; force?: boolean; exitAfter?: boolean }) => void;
   }
 
@@ -99,6 +100,7 @@
     onPdfEdit,
     onPdfInsert,
     onPdfParts,
+    onPdfToWord,
     onPdfWrite,
   }: Props = $props();
 
@@ -280,6 +282,7 @@
     const next = tab.currentPage + 1;
     if (action === 'sign') signing = true;
     else if (action === 'extractPages') pagesDialog = 'open';
+    else if (action === 'toWord') onPdfToWord?.(tab.meta.path.replace(/\.pdf$/i, '.docx'));
     else if (await onPdfInsert?.(next)) void jumpToPage(next);
   }
 

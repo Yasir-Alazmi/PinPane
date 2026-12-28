@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use convert::{Engines, Kind, Target, is_extra, kind_of, needs_office};
+use convert::{Addon, Engines, Kind, Target, is_extra, kind_of, needs_addon};
 use doc_core::{DocError, DocResult, DocumentFormat};
 use overlay_os::MonitorBounds;
 use overlay_os::drag::{DragEvent, DropEvent};
 use overlay_os::drag_windows::{
     DragWatcher, DropSurface, cursor_position, hide_window, show_round_topmost,
 };
-use pack_sdk::OFFICE_PACK_ID;
+use pack_sdk::{OFFICE_PACK_ID, PDF_EDITOR_PACK_ID};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
@@ -52,7 +52,8 @@ enum Phase {
     /// The files were dropped on the bin; waits for a yes.
     Confirm,
     Busy { percent: usize },
-    Done { name: String },
+    /// `nameless`: letters a PDF draws without saying which they are.
+    Done { name: String, nameless: usize },
     Failed { reason: String },
 }
 
@@ -74,7 +75,8 @@ enum Preview {
 #[serde(rename_all = "camelCase")]
 struct Segment {
     target: Target,
-    needs_pack: bool,
+    /// The add-on this format still waits for.
+    needs_pack: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -382,12 +384,19 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
     let Some(first) = paths.first().cloned() else {
         return false;
     };
-    let office_ready = state.packs.office_ready();
+    let missing = |addon: Addon| match addon {
+        Addon::Office => !state.packs.office_ready(),
+        Addon::Pdf => !state.packs.pdf_to_word_ready(),
+    };
     let segments = convert::common_targets(&paths, extra)
         .into_iter()
         .map(|target| Segment {
             target,
-            needs_pack: !office_ready && paths.iter().any(|p| needs_office(p, target)),
+            needs_pack: paths
+                .iter()
+                .find_map(|p| needs_addon(p, target))
+                .filter(|addon| missing(*addon))
+                .map(pack_id),
         })
         .collect();
     let id = quick.seq.fetch_add(1, Ordering::SeqCst);
@@ -422,6 +431,13 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
         set_preview(&handle, id, preview, png);
     });
     true
+}
+
+const fn pack_id(addon: Addon) -> &'static str {
+    match addon {
+        Addon::Office => OFFICE_PACK_ID,
+        Addon::Pdf => PDF_EDITOR_PACK_ID,
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -594,7 +610,7 @@ pub fn on_blur(app: &AppHandle) {
 }
 
 fn start(app: &AppHandle, segment: &Segment) {
-    if segment.needs_pack {
+    if segment.needs_pack.is_some() {
         close(app);
         main_window::open_settings(app, "packs");
         return;
@@ -622,13 +638,13 @@ fn start(app: &AppHandle, segment: &Segment) {
             return;
         }
         update(&app, id, |s| match result {
-            Ok(outputs) => {
+            Ok((outputs, nameless)) => {
                 let name = match outputs.as_slice() {
                     [only] => file_name(only),
                     many => many.len().to_string(),
                 };
                 s.outputs = outputs;
-                s.view.phase = Phase::Done { name };
+                s.view.phase = Phase::Done { name, nameless };
             }
             Err(err) => {
                 tracing::warn!(error = %err, "quick conversion failed");
@@ -656,14 +672,20 @@ fn run(
     paths: &[PathBuf],
     target: Target,
     cancel: &AtomicBool,
-) -> DocResult<Vec<PathBuf>> {
+) -> DocResult<(Vec<PathBuf>, usize)> {
     let state = app.state::<AppState>();
     let cfg = state.office_convert_config();
     let failed = |detail: String| DocError::EngineFailure { detail };
+    let nameless = std::cell::Cell::new(0_usize);
     let engines = Engines {
         pdf: &state.pdf_actor,
         office_pdf: &|path| state.packs.office_pdf(path, &cfg, app).map_err(failed),
         office_text: &|path| state.packs.extract_office_text(path, Some(app)).map_err(failed),
+        pdf_word: &|path, out| {
+            let missing = state.packs.pdf_to_word(path, out, Some(app)).map_err(failed)?;
+            nameless.set(nameless.get().saturating_add(missing));
+            Ok(())
+        },
         html_pdf: &|html, paper| print::html_to_pdf(app, html, paper),
     };
     let mut chosen_dir: Option<PathBuf> = None;
@@ -690,7 +712,7 @@ fn run(
             !cancel.load(Ordering::SeqCst)
         })?);
     }
-    Ok(outputs)
+    Ok((outputs, nameless.get()))
 }
 
 /// Asked before the work starts, not after minutes of converting.
@@ -800,13 +822,14 @@ pub fn quick_convert(app: AppHandle, target: Target) {
 /// Also cancels: closing a busy wheel stops its work.
 #[tauri::command]
 pub async fn quick_close(app: AppHandle) {
-    let office_running = app.state::<QuickState>().lock().as_ref().is_some_and(|s| {
-        matches!(s.view.phase, Phase::Busy { .. }) && s.paths.iter().any(|p| needs_office(p, Target::Pdf))
+    let running = app.state::<QuickState>().lock().as_ref().and_then(|s| {
+        let target = s.view.chosen.filter(|_| matches!(s.view.phase, Phase::Busy { .. }))?;
+        s.paths.iter().find_map(|p| needs_addon(p, target))
     });
     close(&app);
-    if office_running {
+    if let Some(addon) = running {
         // The pack cannot be interrupted politely in the middle of a file.
-        let _ = app.state::<AppState>().packs.stop_pack_runtime(OFFICE_PACK_ID, Some(&app));
+        let _ = app.state::<AppState>().packs.stop_pack_runtime(pack_id(addon), Some(&app));
     }
 }
 

@@ -375,6 +375,14 @@ export async function extractPdfPages(
   return invoke<string[]>('extract_pdf_pages', { docId, parts, target });
 }
 
+/**
+ * Write the PDF, as shown now, to `target` as a Word document. Gives how many letters the PDF
+ * draws without saying which they are: U+FFFD stands in their place.
+ */
+export async function pdfToWord(docId: string, target: string): Promise<number> {
+  return invoke<number>('pdf_to_word', { docId, target });
+}
+
 export async function closePdfEdits(docId: string): Promise<DocumentMeta> {
   return invoke<DocumentMeta>('close_pdf_edits', { docId });
 }

@@ -165,6 +165,7 @@ pub fn run() {
             pdf_edit_commands::save_pdf_edits,
             pdf_edit_commands::stage_pdf_insert,
             pdf_edit_commands::extract_pdf_pages,
+            pdf_edit_commands::pdf_to_word,
             pdf_edit_commands::close_pdf_edits,
             pdf_view_commands::inspect_pdf_page_text,
             pdf_view_commands::inspect_pdf_page_annotations,

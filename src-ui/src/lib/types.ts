@@ -260,7 +260,7 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
 /** Same names as `Target` in crates/convert. */
 export type QuickTarget =
   | 'pdf' | 'png' | 'jpg' | 'webp' | 'tiff' | 'bmp' | 'gif' | 'ico'
-  | 'txt' | 'csv' | 'tsv' | 'xlsx' | 'markdown' | 'html' | 'json' | 'yaml' | 'toml'
+  | 'txt' | 'docx' | 'csv' | 'tsv' | 'xlsx' | 'markdown' | 'html' | 'json' | 'yaml' | 'toml'
   | 'mp3' | 'm4a' | 'wav' | 'flac' | 'wma' | 'mp4' | 'wmv';
 
 /** Everything the quick wheel draws; mirrors `View` in src-tauri/src/quick.rs. */
@@ -269,13 +269,13 @@ export interface QuickView {
   name: string;
   badge: string;
   count: number;
-  segments: Array<{ target: QuickTarget; needsPack: boolean }>;
+  segments: Array<{ target: QuickTarget; needsPack: 'office-engine' | 'pdf-editor' | null }>;
   hover: 'cancel' | 'trash' | { segment: number } | null;
   phase:
     | { kind: 'choose' }
     | { kind: 'confirm' }
     | { kind: 'busy'; percent: number }
-    | { kind: 'done'; name: string }
+    | { kind: 'done'; name: string; nameless: number }
     | { kind: 'failed'; reason: string };
   preview: { kind: 'none' | 'image' | 'office' | 'locked' | 'cloud' } | { kind: 'text'; text: string };
   chosen: QuickTarget | null;

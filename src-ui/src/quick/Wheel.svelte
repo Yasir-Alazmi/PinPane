@@ -32,6 +32,7 @@
     gif: 'GIF',
     ico: 'ICO',
     txt: 'TXT',
+    docx: 'Word',
     csv: 'CSV',
     tsv: 'TSV',
     xlsx: 'Excel',
@@ -64,6 +65,8 @@
     label: string;
     /** Spoken name, also shown in the middle while a format is being chosen. */
     name: string;
+    /** The add-on a locked format waits for. */
+    hint?: string;
     look?: 'locked' | 'cancel' | 'trash' | 'danger';
     run: () => void;
   }
@@ -107,8 +110,9 @@
         ({ target, needsPack }): Action => ({
           key: target,
           label: LABELS[target],
-          name: needsPack ? t.quickNeedsPack(LABELS[target]) : t.quickConvertTo(LABELS[target]),
+          name: needsPack ? t.quickNeedsPack(LABELS[target], needsPack) : t.quickConvertTo(LABELS[target]),
           look: needsPack ? 'locked' : undefined,
+          hint: needsPack ? t.quickPacks[needsPack] : undefined,
           run: () => convert(target),
         }),
       );
@@ -334,7 +338,7 @@
             />
           {:else}
             {@const [first, second] = lines(slot.label)}
-            {@const hint = slot.look === 'locked' ? t.quickOfficePack : undefined}
+            {@const hint = slot.hint}
             <text class:small={second !== undefined} {x} y={y + (second ? -3 : hint ? 1 : 6)}>{first}</text>
             {#if second}<text class="small" {x} y={y + 15}>{second}</text>{/if}
             {#if hint}<text class="hint" {x} y={y + 16}>{hint}</text>{/if}
@@ -383,12 +387,20 @@
         <span class="muted">{t.quickConverting(view.chosen ? LABELS[view.chosen] : '')}</span>
       {:else if view.phase.kind === 'done'}
         <svg class="sign" viewBox="0 0 46 40" aria-hidden="true">
-          <path class="tick" d="M9 21 19 31 37 10" />
+          {#if view.phase.nameless}
+            <path class="warning" d="M23 6 39 34H7ZM23 16v8M23 28.5v.5" />
+          {:else}
+            <path class="tick" d="M9 21 19 31 37 10" />
+          {/if}
         </svg>
         <strong>{t.quickDone}</strong>
-        <span class="name" title={view.phase.name}>
-          <bdi>{view.count > 1 ? t.quickFilesDone(view.phase.name) : view.phase.name}</bdi>
-        </span>
+        {#if view.phase.nameless}
+          <span class="reason">{t.quickLettersMissing}</span>
+        {:else}
+          <span class="name" title={view.phase.name}>
+            <bdi>{view.count > 1 ? t.quickFilesDone(view.phase.name) : view.phase.name}</bdi>
+          </span>
+        {/if}
       {:else if view.phase.kind === 'failed'}
         <svg class="sign" viewBox="0 0 46 40" aria-hidden="true">
           <path class="warning" d="M23 6 39 34H7ZM23 16v8M23 28.5v.5" />

@@ -93,7 +93,7 @@ impl SidecarPack {
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
-            Self::Pdf => ["edit", "editContent", "files", "forms", "sign", "redact"].map(str::to_owned).to_vec(),
+            Self::Pdf => ["edit", "editContent", "files", "forms", "sign", "redact", "toWord"].map(str::to_owned).to_vec(),
         }
     }
 }
@@ -1202,6 +1202,29 @@ impl PackManager {
             .map(|_| ())
     }
 
+    /// Whether the installed PDF add-on is new enough to write Word files.
+    #[must_use]
+    pub fn pdf_to_word_ready(&self) -> bool {
+        self.ready_binary(SidecarPack::Pdf).is_ok()
+            && self.list_packs().iter().any(|pack| {
+                pack.id == PDF_EDITOR_PACK_ID && pack.capabilities.iter().any(|c| c == "toWord")
+            })
+    }
+
+    /// Gives how many drawn letters the PDF has no text for: U+FFFD stands in their place.
+    pub fn pdf_to_word(
+        &self,
+        source: &Path,
+        target: &Path,
+        app: Option<&AppHandle>,
+    ) -> Result<usize, String> {
+        let method = PackMethod::PdfToWord {
+            source: source.to_path_buf(),
+            target: target.to_path_buf(),
+        };
+        self.call_sidecar_rpc::<PdfToWordResult>(SidecarPack::Pdf, method, app).map(|r| r.nameless)
+    }
+
     fn call_office_rpc<T: serde::de::DeserializeOwned>(
         &self,
         method: PackMethod,
@@ -1489,6 +1512,11 @@ fn refuse_older(remote: &str, installed: &str) -> Result<(), String> {
 }
 
 /// Log-safe name: `PackMethod` itself carries file paths.
+#[derive(serde::Deserialize)]
+struct PdfToWordResult {
+    nameless: usize,
+}
+
 const fn method_name(method: &PackMethod) -> &'static str {
     match method {
         PackMethod::Handshake => "handshake",
@@ -1497,6 +1525,7 @@ const fn method_name(method: &PackMethod) -> &'static str {
         PackMethod::OfficeExtractText { .. } => "officeExtractText",
         PackMethod::PdfEdit { .. } => "pdfEdit",
         PackMethod::PdfExtract { .. } => "pdfExtract",
+        PackMethod::PdfToWord { .. } => "pdfToWord",
         PackMethod::Shutdown => "shutdown",
     }
 }

@@ -55,7 +55,7 @@ Read mode is always the fast default. Press `Ctrl+E` on Markdown, JSON, or text 
 - **Resilience & Encoding Protection:** Crash recovery drafts, external disk conflict detection (reload / overwrite / save copy), strict encoding handling (`UTF-8`, `BOM`, `UTF-16`, and `Windows-1256` Arabic recovery), `32 MB` full-buffer edit limit, binary NUL guard, and Windows file-lock detection.
 
 ### PDF Editing: Text, Forms, Signature, Redaction & Pages (Windows, optional add-on)
-Install the **PDF editor** add-on (about 6 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
+Install the **PDF editor** add-on (about 8 MB) from the **Add-ons** page, then press `Ctrl+E` on a PDF:
 - **Text and pictures:** press a line to change its words, in Arabic or English, with the letters joined and vowel signs in place; drag a picture to move or resize it, or delete it. A line that cannot be rewritten exactly is left as it is, and PinPane says why.
 - **Mark up:** highlight, underline, strike out, draw, sticky notes and text boxes, in Arabic and English.
 - **Forms:** type into fields, tick boxes and pick from lists on the page itself, in Arabic and English. Scripts inside forms are not run.
@@ -72,7 +72,7 @@ Install the **PDF editor** add-on (about 6 MB) from the **Add-ons** page, then p
 ### Quick Wheel (Windows)
 Part of the app, with its own page in **Settings → Quick wheel**. Press `Alt` (or any key or side mouse button you choose) while dragging files in Explorer:
 - **Preview** the file in the middle of the wheel, and drop it on a format to convert it, offline and next to the original. Nothing is ever replaced.
-- **PDF** to Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint files, and `XLSX` to PDF, need the **Office file viewer** add-on.
+- **PDF** to Word (with the **PDF editor** add-on), Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint files, and `XLSX` to PDF, need the **Office file viewer** add-on.
 - **Drop on X** to cancel, or on the **Recycle Bin** to delete the file.
 - Off until you turn it on. While waiting in the background it uses about 6 MB of memory.
 

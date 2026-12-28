@@ -6,6 +6,7 @@ import {
   enterEditMode,
   exitEditMode,
   extractPdfPages,
+  pdfToWord,
   savePdfEdits,
   setEditDirty,
   stagePdfInsert,
@@ -242,6 +243,29 @@ export async function writePdfParts(
     } catch (err) {
       host.toast(pdfEditErrorText(err, host.strings()), 'error');
       return false;
+    }
+  });
+}
+
+/** Ask where, and write what is shown as a Word document. */
+export async function writePdfAsWord(docId: string, host: PdfEditHost, suggested: string) {
+  const target = await saveFileDialog({
+    defaultPath: suggested,
+    filters: [{ name: 'Word', extensions: ['docx'] }],
+  });
+  const s = sessions[docId];
+  if (!target || !s) return;
+  await inTurn(docId, async () => {
+    s.busy = true;
+    try {
+      const nameless = await pdfToWord(docId, target);
+      const t = host.strings();
+      if (nameless) host.toast(t.lettersMissing(nameless), 'error');
+      else host.toast(t.pdfEdit.wordMade, 'info');
+    } catch (err) {
+      host.toast(pdfEditErrorText(err, host.strings()), 'error');
+    } finally {
+      s.busy = false;
     }
   });
 }

@@ -173,6 +173,7 @@ pub enum Target {
     Gif,
     Ico,
     Txt,
+    Docx,
     Csv,
     Tsv,
     Xlsx,
@@ -192,9 +193,9 @@ pub enum Target {
 
 impl Target {
     /// For the checks that keep the page's labels and this list in step.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Pdf, Self::Png, Self::Jpg, Self::Webp, Self::Tiff, Self::Bmp, Self::Gif, Self::Ico,
-        Self::Txt, Self::Csv, Self::Tsv, Self::Xlsx, Self::Markdown, Self::Html, Self::Json,
+        Self::Txt, Self::Docx, Self::Csv, Self::Tsv, Self::Xlsx, Self::Markdown, Self::Html, Self::Json,
         Self::Yaml, Self::Toml, Self::Mp3, Self::M4a, Self::Wav, Self::Flac, Self::Wma, Self::Mp4,
         Self::Wmv,
     ];
@@ -204,7 +205,7 @@ impl Target {
     pub const fn is_extra(self) -> bool {
         !matches!(
             self,
-            Self::Pdf | Self::Png | Self::Jpg | Self::Webp | Self::Txt | Self::Csv | Self::Tsv
+            Self::Pdf | Self::Png | Self::Jpg | Self::Webp | Self::Txt | Self::Docx | Self::Csv | Self::Tsv
                 | Self::Xlsx | Self::Markdown | Self::Html | Self::Json
         )
     }
@@ -220,6 +221,7 @@ impl Target {
             Self::Gif => "gif",
             Self::Ico => "ico",
             Self::Txt => "txt",
+            Self::Docx => "docx",
             Self::Csv => "csv",
             Self::Tsv => "tsv",
             Self::Xlsx => "xlsx",
@@ -259,6 +261,8 @@ pub struct Engines<'a> {
     pub pdf: &'a PdfActorHandle,
     pub office_pdf: &'a dyn Fn(&Path) -> DocResult<PathBuf>,
     pub office_text: &'a dyn Fn(&Path) -> DocResult<String>,
+    /// Writes the PDF to the second path as a Word document.
+    pub pdf_word: &'a dyn Fn(&Path, &Path) -> DocResult<()>,
     /// Prints a page to PDF on this paper.
     pub html_pdf: &'a dyn Fn(&str, Paper) -> DocResult<Vec<u8>>,
 }
@@ -272,11 +276,11 @@ type SheetRows = (String, Vec<Vec<String>>);
 #[must_use]
 pub fn targets_for(path: &Path) -> Vec<Target> {
     use Target::{
-        Bmp, Csv, Flac, Gif, Html, Ico, Jpg, Json, M4a, Markdown, Mp3, Mp4, Pdf, Png, Tiff, Toml,
+        Bmp, Csv, Docx, Flac, Gif, Html, Ico, Jpg, Json, M4a, Markdown, Mp3, Mp4, Pdf, Png, Tiff, Toml,
         Tsv, Txt, Wav, Webp, Wma, Wmv, Xlsx, Yaml,
     };
     let offered: &[Target] = match kind_of(path) {
-        Some(Kind::Pdf) => &[Png, Jpg, Webp, Tiff, Markdown, Txt],
+        Some(Kind::Pdf) => &[Png, Jpg, Webp, Tiff, Docx, Markdown, Txt],
         Some(Kind::Document) => &[Pdf, Png, Jpg, Txt],
         Some(Kind::OldDocument) => &[Txt],
         Some(Kind::Workbook) => &[Pdf, Csv, Tsv, Json, Html, Markdown],
@@ -309,13 +313,21 @@ pub fn common_targets(paths: &[PathBuf], extra: bool) -> Vec<Target> {
     shared
 }
 
-/// Whether this conversion runs in the optional Office pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Addon {
+    Office,
+    Pdf,
+}
+
+/// The optional add-on that does this conversion, if any.
 #[must_use]
-pub fn needs_office(path: &Path, target: Target) -> bool {
-    match kind_of(path) {
-        Some(Kind::Document | Kind::OldDocument) => true,
-        Some(Kind::Workbook) => target == Target::Pdf,
-        _ => false,
+pub fn needs_addon(path: &Path, target: Target) -> Option<Addon> {
+    match (kind_of(path), target) {
+        (Some(Kind::Document | Kind::OldDocument), _) | (Some(Kind::Workbook), Target::Pdf) => {
+            Some(Addon::Office)
+        }
+        (Some(Kind::Pdf), Target::Docx) => Some(Addon::Pdf),
+        _ => None,
     }
 }
 
@@ -350,6 +362,15 @@ pub fn convert(
             }
             save(pdf_markdown::write(&pages).as_bytes())
         }
+        (Kind::Pdf, Target::Docx) => {
+            step(progress, 0, 1)?;
+            // Our own reader says it when the file is damaged or needs a password.
+            drop(OpenPdf::open(engines.pdf, src)?);
+            write_through(write_new(out_dir, stem, target.extension(), &[])?, |path| {
+                (engines.pdf_word)(src, path)?;
+                step(progress, 1, 1)
+            })
+        }
         (Kind::Pdf, _) => pdf_images(engines.pdf, src, target, out_dir, stem, progress),
         (Kind::Document | Kind::Workbook, Target::Pdf) => {
             save(&fs::read(office_pdf(engines, src, progress)?)?)
@@ -360,14 +381,9 @@ pub fn convert(
         }
         (Kind::Audio | Kind::Video, _) => {
             // Windows writes into a file it is given, so the name is claimed first.
-            let path = write_new(out_dir, stem, target.extension(), &[])?;
-            match windows_media::transcode(src, target, &path, progress) {
-                Ok(()) => Ok(path),
-                Err(err) => {
-                    let _ = fs::remove_file(&path);
-                    Err(err)
-                }
-            }
+            write_through(write_new(out_dir, stem, target.extension(), &[])?, |path| {
+                windows_media::transcode(src, target, path, progress)
+            })
         }
         _ => {
             step(progress, 0, 1)?;
@@ -422,6 +438,17 @@ pub fn convert(
             };
             step(progress, 1, 1)?;
             save(&bytes)
+        }
+    }
+}
+
+/// Let `write` fill the new file at `path`, and take the file away when that fails.
+fn write_through(path: PathBuf, write: impl FnOnce(&Path) -> DocResult<()>) -> DocResult<PathBuf> {
+    match write(&path) {
+        Ok(()) => Ok(path),
+        Err(err) => {
+            let _ = fs::remove_file(&path);
+            Err(err)
         }
     }
 }

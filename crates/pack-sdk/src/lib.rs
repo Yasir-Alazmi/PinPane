@@ -403,6 +403,11 @@ pub enum PackMethod {
         source: PathBuf,
         parts: Vec<PdfPart>,
     },
+    /// Write `source` to `target` as a Word document.
+    PdfToWord {
+        source: PathBuf,
+        target: PathBuf,
+    },
     Shutdown,
 }
 

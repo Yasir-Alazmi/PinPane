@@ -67,6 +67,7 @@
     pdfEditErrorText,
     writePdf,
     writePdfParts,
+    writePdfAsWord,
     type PdfEditHost,
   } from './lib/stores/pdfEdit.svelte';
   import {
@@ -2299,6 +2300,8 @@
             onPdfInsert={(at: number) => insertPdfFiles(paneTab.meta.id, pdfEditHost, at)}
             onPdfParts={(parts: number[][], suggested: string) =>
               writePdfParts(paneTab.meta.id, pdfEditHost, parts, suggested)}
+            onPdfToWord={(suggested: string) =>
+              void writePdfAsWord(paneTab.meta.id, pdfEditHost, suggested)}
             onPdfWrite={(options: { copy?: string; force?: boolean; exitAfter?: boolean }) =>
               void writePdf(paneTab.meta.id, pdfEditHost, options)}
           />
