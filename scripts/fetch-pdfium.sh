@@ -41,4 +41,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST_DIR="${SCRIPT_DIR}/../src-tauri/resources"
 mkdir -p "$DEST_DIR"
 cp "${TMP_DIR}/${SRC}" "${DEST_DIR}/${DST}"
+# For scripts/licenses.mjs.
+mkdir -p "${SCRIPT_DIR}/../target/pdfium-licenses"
+cp "${TMP_DIR}/LICENSE" "${TMP_DIR}"/licenses/* "${SCRIPT_DIR}/../target/pdfium-licenses/"
 echo "Staged ${DEST_DIR}/${DST}"

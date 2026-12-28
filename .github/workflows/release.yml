@@ -124,6 +124,14 @@ jobs:
           curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8125/${{ matrix.pdfium_asset }}" -o /tmp/pdfium.tgz
           tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
           cp "/tmp/pdfium/${{ matrix.pdfium_src }}" "${{ matrix.pdfium_dst }}"
+          mkdir -p target/pdfium-licenses
+          cp /tmp/pdfium/LICENSE /tmp/pdfium/licenses/* target/pdfium-licenses/
+
+      - name: Collect the licences of everything we ship
+        shell: bash
+        run: |
+          node scripts/licenses.mjs pinpane src-tauri/resources/LICENSES.txt
+          node scripts/licenses.mjs pack-office target/LICENSES.txt
 
       - name: Build & sign Tauri bundles
         env:
@@ -205,9 +213,9 @@ jobs:
 
             rm -f "$ZIP_PATH"
             if [[ "$ARCH_KEY" == windows-* ]]; then
-              powershell.exe -NoProfile -Command "Compress-Archive -Path '$BIN_PATH' -DestinationPath '$ZIP_PATH' -Force"
+              powershell.exe -NoProfile -Command "Compress-Archive -Path '$BIN_PATH','target/LICENSES.txt' -DestinationPath '$ZIP_PATH' -Force"
             else
-              zip -j -9 "$ZIP_PATH" "$BIN_PATH"
+              zip -j -9 "$ZIP_PATH" "$BIN_PATH" target/LICENSES.txt
             fi
 
             node -e '
@@ -289,7 +297,7 @@ jobs:
               exit 1
             fi
             rm -f "$ZIP_PATH"
-            zip -j -9 "$ZIP_PATH" "$PACK_BIN"
+            zip -j -9 "$ZIP_PATH" "$PACK_BIN" target/LICENSES.txt
             node -e '
               const fs = require("fs");
               const crypto = require("crypto");
@@ -334,6 +342,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/resources" | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/pinpane.exe" "$stage/PinPane.exe"
           Copy-Item "src-tauri/resources/pdfium.dll" "$stage/resources/pdfium.dll"
+          Copy-Item "src-tauri/resources/LICENSES.txt" "$stage/resources/LICENSES.txt"
           Compress-Archive -Path "$stage/*" -DestinationPath "release-stage/windows-x86_64/PinPane-${{ needs.prepare-release.outputs.tag_name }}-windows-x64-portable.zip" -Force
 
       - name: Report build size telemetry

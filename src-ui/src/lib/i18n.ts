@@ -226,6 +226,11 @@ export interface UiStrings {
   globalShortcutItems: Array<{ keys: string; desc: string }>;
   workspaceShortcutItems: Array<{ keys: string; desc: string }>;
 
+  aboutTitle: string;
+  aboutDesc: string;
+  sourceCodeLabel: string;
+  openLicenses: string;
+  licensesMissing: string;
   storageTitle: string;
   officeCacheDesc: string;
   clearOfficeCache: string;
@@ -744,6 +749,12 @@ const AR: UiStrings = {
     { keys: 'Esc', desc: 'إغلاق البحث أو الإعدادات أو الخروج من ملء الشاشة' },
   ],
 
+  aboutTitle: 'حول PinPane والتراخيص',
+  aboutDesc:
+    'برنامج حر ومفتوح المصدر برخصة AGPL-3.0، ويأتي بلا أي ضمان. بُني بمكتبات مفتوحة المصدر، وتراخيصها كلها في ملف واحد.',
+  sourceCodeLabel: 'الكود المصدري',
+  openLicenses: 'افتح ملف التراخيص',
+  licensesMissing: 'ملف التراخيص غير موجود في هذه النسخة. تجده مع الكود المصدري.',
   storageTitle: 'التخزين المؤقت وضبط الإعدادات',
   officeCacheDesc: 'تُحفظ ملفات PDF المحوّلة من DOCX وPPTX محلياً لسرعة الفتح دون إنترنت.',
   clearOfficeCache: 'مسح ذاكرة Office المؤقتة',
@@ -1499,6 +1510,12 @@ const EN: UiStrings = {
     { keys: 'Esc', desc: 'Dismiss Find, Settings, or exit Fullscreen' },
   ],
 
+  aboutTitle: 'About PinPane & Licences',
+  aboutDesc:
+    'Free and open-source software under the AGPL-3.0 licence, with no warranty. It is built with open-source libraries; all their licences are in one file.',
+  sourceCodeLabel: 'Source code',
+  openLicenses: 'Open the licences file',
+  licensesMissing: 'This copy has no licences file. Find it with the source code.',
   storageTitle: 'Cache & Reset',
   officeCacheDesc: 'Converted DOCX/PPTX PDFs are cached locally for instant offline reopening.',
   clearOfficeCache: 'Clear Office Cache',

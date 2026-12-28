@@ -18,5 +18,10 @@ New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 $destDll = Join-Path $destDir "pdfium.dll"
 Copy-Item (Join-Path $tmpDir "bin\pdfium.dll") $destDll -Force
 
+# For scripts/licenses.mjs.
+$licenses = Join-Path $PSScriptRoot "..\target\pdfium-licenses"
+New-Item -ItemType Directory -Force -Path $licenses | Out-Null
+Copy-Item (Join-Path $tmpDir "LICENSE"), (Join-Path $tmpDir "licenses\*") $licenses -Force
+
 $hash = (Get-FileHash $destDll -Algorithm SHA256).Hash
 Write-Output "Staged $destDll (SHA-256: $hash)"

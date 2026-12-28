@@ -137,6 +137,7 @@ pub fn run() {
             commands::force_window_close,
             commands::check_for_update,
             commands::install_update,
+            commands::licenses_path,
             commands::benchmark_binary_frame,
             edit_commands::probe_edit_capabilities,
             edit_commands::enter_edit_mode,

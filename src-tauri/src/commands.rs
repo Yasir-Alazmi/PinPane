@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use doc_core::{DocumentFormat, DocumentMeta, SheetWindow};
 use overlay_os::{OverlayState, WindowPreset};
 use tauri::ipc::Response as IpcResponse;
+use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::main_window;
@@ -586,6 +587,19 @@ pub async fn install_update(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     updater::install_pending_update(&app, &state).await
+}
+
+/// The text file with the licences of `PinPane` and everything built into it.
+#[tauri::command]
+pub fn licenses_path(app: AppHandle) -> Result<String, String> {
+    let file = app
+        .path()
+        .resolve("resources/LICENSES.txt", BaseDirectory::Resource)
+        .map_err(|e| e.to_string())?;
+    if !file.is_file() {
+        return Err(format!("Missing file: {}", file.display()));
+    }
+    Ok(file.to_string_lossy().into_owned())
 }
 
 /// Zero-Base64 2 MiB binary IPC benchmark command used to validate `T03` (< 15 ms).

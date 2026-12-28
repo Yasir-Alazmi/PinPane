@@ -51,6 +51,13 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: bash ./scripts/fetch-pdfium.sh
 
+      # Fails here, not in the middle of a release.
+      - name: Collect licences
+        shell: bash
+        run: |
+          node scripts/licenses.mjs pinpane src-tauri/resources/LICENSES.txt
+          node scripts/licenses.mjs pack-office target/LICENSES.txt
+
       - name: Run all checks
         shell: bash
         run: bash scripts/check.sh

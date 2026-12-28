@@ -15,7 +15,7 @@
     WindowPreset,
     XlsxUiScript,
   } from '../types';
-  import { isWindowsWebView } from '../ipc';
+  import { isWindowsWebView, licensesPath } from '../ipc';
   import AddonsPage from './AddonsPage.svelte';
   import QuickWheelSettings from './QuickWheelSettings.svelte';
   import Icon, { type IconName } from './Icon.svelte';
@@ -98,6 +98,7 @@
   let cacheNotice = $state<string | null>(null);
   let sessionNotice = $state<string | null>(null);
   let tokenDraft = $state('');
+  let licensesFailed = $state(false);
   let resetArmed = $state(false);
   let resetTimer: ReturnType<typeof setTimeout> | null = null;
   let pressedOutside = false;
@@ -143,6 +144,7 @@
     if (open && !dlg.open) {
       cacheNotice = null;
       sessionNotice = null;
+      licensesFailed = false;
       clearResetArm();
       activeTab = initialTab;
       tokenDraft = settings.githubUpdateToken;
@@ -166,6 +168,14 @@
       cacheNotice = strings.cacheClearedMsg(mb);
     } finally {
       clearingCache = false;
+    }
+  }
+
+  async function openLicenses() {
+    try {
+      await onOpenPackSample?.(await licensesPath());
+    } catch {
+      licensesFailed = true;
     }
   }
 
@@ -1006,6 +1016,34 @@
                   </div>
                 </div>
               </details>
+            </div>
+          </section>
+
+          <section class="space-y-2">
+            <h2 class="text-[11px] font-semibold uppercase tracking-wider px-1" style="color: var(--pin-text-subtle);">
+              {strings.aboutTitle}
+            </h2>
+            <div class="pin-card-group">
+              <div class="p-3.5 space-y-2.5">
+                <p class="text-[11px]" style="color: var(--pin-text-subtle);">{strings.aboutDesc}</p>
+                <p class="text-[11px]" style="color: var(--pin-text-muted);">
+                  {strings.sourceCodeLabel}:
+                  <bdi class="select-text mono-data">github.com/Yasir-Alazmi/PinPane</bdi>
+                </p>
+                <button
+                  type="button"
+                  onclick={() => void openLicenses()}
+                  class="h-8 px-3 gap-1.5 font-medium pin-btn-surface"
+                >
+                  <Icon name="file" size={13} />
+                  <span>{strings.openLicenses}</span>
+                </button>
+                {#if licensesFailed}
+                  <p role="alert" class="text-[11px] font-medium" style="color: var(--pin-danger);">
+                    {strings.licensesMissing}
+                  </p>
+                {/if}
+              </div>
             </div>
           </section>
 

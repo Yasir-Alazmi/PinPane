@@ -14,6 +14,7 @@ src-tauri/target/
 src-tauri/resources/pdfium.dll
 src-tauri/resources/libpdfium.dylib
 src-tauri/resources/libpdfium.so
+src-tauri/resources/LICENSES.txt
 
 # Temp / atomic backup / logs
 *.pinpane.tmp

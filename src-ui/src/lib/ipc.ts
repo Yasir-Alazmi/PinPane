@@ -58,6 +58,11 @@ export function quickPreviewUrl(sessionId: number): string {
   return `http://pinpane.localhost/quick/${sessionId}`;
 }
 
+/** The file with the licences of PinPane and everything built into it. */
+export async function licensesPath(): Promise<string> {
+  return invoke<string>('licenses_path');
+}
+
 export async function takePendingSettingsTab(): Promise<string | null> {
   return invoke<string | null>('take_pending_settings_tab');
 }
