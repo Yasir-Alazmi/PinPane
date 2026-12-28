@@ -267,6 +267,14 @@ export interface UiStrings {
   quickErrorCodec: string;
   quickErrorGeneric: string;
   wheelSectionTitle: string;
+  wheelIntro: string;
+  wheelStepsTitle: string;
+  wheelSteps: (key: string) => string[];
+  wheelFormatsTitle: string;
+  /** From, then to. */
+  wheelFormats: Array<[string, string]>;
+  wheelOfficeNote: string;
+  wheelOfficeOpen: string;
   wheelEnabledLabel: string;
   wheelEnabledDesc: string;
   wheelTriggerLabel: string;
@@ -415,6 +423,7 @@ export interface UiStrings {
 
   // Modular Pack System (v0.3.0)
   packsMenuTitle: string;
+  packsUpdatesReady: (count: number) => string;
   packsCoreBannerDesc: string;
   packsUpcomingTitle: string;
   packsRefreshBtn: string;
@@ -767,7 +776,7 @@ const AR: UiStrings = {
   updatesTitle: 'التحديثات',
   currentVersionLabel: 'الإصدار المثبّت',
   quickWheelTitle: 'عجلة المعاينة والتحويل',
-  quickOfficePack: 'حزمة Office',
+  quickOfficePack: 'عارض Office',
   quickLeave: 'إلغاء بلا تغيير',
   quickTrash: 'إلى سلة المحذوفات',
   quickTrashAsk: 'النقل إلى سلة المحذوفات؟',
@@ -790,6 +799,26 @@ const AR: UiStrings = {
   quickErrorCodec: 'لا يملك ويندوز مفكّك هذه الصيغة. قد تجده في Microsoft Store.',
   quickErrorGeneric: 'قد يكون الملف تالفًا أو مفتوحًا في برنامج آخر.',
   wheelSectionTitle: 'العجلة السريعة',
+  wheelIntro:
+    'عاين أي ملف أو حوّل صيغته وأنت تسحبه، دون أن تفتح PinPane. تعمل على جهازك بلا إنترنت، وهي جزء من البرنامج فلا تحتاج إلى تثبيت.',
+  wheelStepsTitle: 'كيف تستخدمها',
+  wheelSteps: (key) => [
+    `ابدأ بسحب ملف أو عدة ملفات من أي مجلد، ثم اضغط ${key} وأنت تسحب.`,
+    'تظهر العجلة حول المؤشر، ومعاينة الملف في وسطها.',
+    'أفلت الملف على الصيغة التي تريدها. يُحفظ ملف جديد بجانب الأصل، ولا يتغير الأصل.',
+    'للإلغاء أفلته على ✕ في الأعلى. وللحذف أفلته على السلة في الأسفل، وسيسألك PinPane أولًا.',
+  ],
+  wheelFormatsTitle: 'ما الذي تحوّله',
+  wheelFormats: [
+    ['PDF', 'PNG, JPG, WEBP, Markdown, TXT'],
+    ['PNG, JPG, WEBP, GIF, BMP, TIFF', 'PDF, PNG, JPG, WEBP'],
+    ['XLSX', 'CSV, JSON, HTML, Markdown, PDF'],
+    ['XLS, ODS, CSV', 'XLSX, PDF, JSON, HTML, Markdown'],
+    ['Markdown, TXT', 'PDF, HTML'],
+    ['DOCX, PPTX', 'PDF, PNG, JPG, TXT'],
+  ],
+  wheelOfficeNote: 'تحويل DOCX وPPTX، وتحويل XLSX إلى PDF، يحتاج إلى إضافة «عارض ملفات Office».',
+  wheelOfficeOpen: 'افتح صفحة الإضافة',
   wheelEnabledLabel: 'تفعيل العجلة السريعة',
   wheelEnabledDesc: 'اسحب ملفًا واضغط الزر المحدد، فتظهر معاينته وصيغ التحويل حول المؤشر',
   wheelTriggerLabel: 'زر إظهار العجلة أثناء السحب',
@@ -809,7 +838,7 @@ const AR: UiStrings = {
   wheelOfferDismiss: 'ليس الآن',
   quickConvertTo: (format) => `تحويل إلى ${format}`,
   quickConverting: (format) => `جارٍ التحويل إلى ${format}`,
-  quickNeedsPack: (format) => `${format}: يحتاج إلى حزمة Office`,
+  quickNeedsPack: (format) => `${format}: يحتاج إلى عارض ملفات Office`,
   quickMoreFiles: (count) => `و${count} غيره`,
   quickFilesDone: (count) => `عدد الملفات: ${count}`,
   wheelMouseButton: (button) => `زر الفأرة ${button}`,
@@ -964,6 +993,7 @@ const AR: UiStrings = {
   fileLockedNotice: 'الملف قيد الاستخدام من تطبيق آخر على النظام — استخدم «حفظ باسم» أو حاول مجدداً.',
 
   packsMenuTitle: 'الإضافات',
+  packsUpdatesReady: (count) => (count === 1 ? 'تحديث جاهز لإضافة' : `إضافات لها تحديث: ${count}`),
   packsCoreBannerDesc:
     'البرنامج وحده يفتح ملفات PDF والصور والجداول وMarkdown. الإضافات للتحرير والمحركات الكبيرة، وتعمل عند الحاجة فقط.',
   packsUpcomingTitle: 'قادمة',
@@ -989,19 +1019,16 @@ const AR: UiStrings = {
         };
       case 'office-engine':
         return {
-          title: 'عارض ومحوّل الملفات',
-          summary: 'يعرض ملفات Word وPowerPoint، ويحوّلها إلى PDF أو صور أو نص',
-          desc: 'يعرض الملف داخل البرنامج بلا حاجة إلى Office، ويحوّله من العجلة. أما ملفات PDF والصور والجداول فيعرضها البرنامج ويحوّلها دون هذه الإضافة.',
+          title: 'عارض ملفات Office',
+          summary: 'يعرض ملفات Word وPowerPoint',
+          desc: 'يعرض ملفات Word وPowerPoint داخل البرنامج، ولو لم يكن Office مثبّتًا على جهازك. ملفات Excel وPDF والصور يعرضها البرنامج دون هذه الإضافة.',
           formats: [
             ['يعرض', 'DOCX, PPTX'],
             ['يعرض النص فقط من', 'DOC, PPT'],
-            ['يحوّل DOCX وPPTX إلى', 'PDF, PNG, JPG, TXT'],
-            ['يحوّل DOC وPPT إلى', 'TXT'],
           ],
           steps: [
             'ثبّت الإضافة، ثم افتح ملف Word أو PowerPoint كأي ملف آخر.',
             'تصفّح الصفحات وابحث داخلها.',
-            'لتحويل الملف، اسحبه وافتح العجلة، ثم أفلته على PDF أو PNG أو JPG أو TXT.',
           ],
           shortcuts: [
             ['Ctrl + F', 'بحث داخل المستند'],
@@ -1009,12 +1036,11 @@ const AR: UiStrings = {
             ['Home / End', 'أول صفحة أو آخر صفحة'],
             ['Ctrl + \\', 'عرض ملفين جنبًا إلى جنب'],
           ],
-          memoryOpen: '30 إلى 280 م.ب أثناء التحويل، ثم تُغلق',
+          memoryOpen: '30 إلى 280 م.ب أثناء تجهيز الملف، ثم تُغلق',
           internet: 'لا، إلا عند تنزيلها',
-          access: 'الملف الذي تفتحه أو تحوّله',
+          access: 'الملف الذي تفتحه',
           notYet: [
-            'لا تعدّل الملف، بل تعرضه وتحوّله فقط.',
-            'التحويل يعمل على Windows فقط، لأنه من العجلة.',
+            'لا تعدّل الملف، بل تعرضه فقط.',
             'قد يختلف شكل المستندات المعقدة قليلًا عن Word.',
           ],
         };
@@ -1528,7 +1554,7 @@ const EN: UiStrings = {
   updatesTitle: 'Updates',
   currentVersionLabel: 'Installed',
   quickWheelTitle: 'Preview and conversion wheel',
-  quickOfficePack: 'Office pack',
+  quickOfficePack: 'Office viewer',
   quickLeave: 'Cancel, change nothing',
   quickTrash: 'To the Recycle Bin',
   quickTrashAsk: 'Move to the Recycle Bin?',
@@ -1551,6 +1577,26 @@ const EN: UiStrings = {
   quickErrorCodec: 'Windows has no decoder for this type. Microsoft Store may have one.',
   quickErrorGeneric: 'The file may be damaged or open in another app.',
   wheelSectionTitle: 'Quick wheel',
+  wheelIntro:
+    'Preview any file or change its format while you drag it, without opening PinPane. It works on your computer without internet, and it is part of the app, so there is nothing to install.',
+  wheelStepsTitle: 'How to use it',
+  wheelSteps: (key) => [
+    `Start dragging one or more files from any folder, then press ${key} while you drag.`,
+    'The wheel opens around the pointer, with a preview of the file in the middle.',
+    'Drop the file on the format you want. A new file is saved next to the original, which does not change.',
+    'To cancel, drop it on ✕ at the top. To delete it, drop it on the bin at the bottom; PinPane asks first.',
+  ],
+  wheelFormatsTitle: 'What it converts',
+  wheelFormats: [
+    ['PDF', 'PNG, JPG, WEBP, Markdown, TXT'],
+    ['PNG, JPG, WEBP, GIF, BMP, TIFF', 'PDF, PNG, JPG, WEBP'],
+    ['XLSX', 'CSV, JSON, HTML, Markdown, PDF'],
+    ['XLS, ODS, CSV', 'XLSX, PDF, JSON, HTML, Markdown'],
+    ['Markdown, TXT', 'PDF, HTML'],
+    ['DOCX, PPTX', 'PDF, PNG, JPG, TXT'],
+  ],
+  wheelOfficeNote: 'Converting DOCX and PPTX, and XLSX to PDF, needs the Office file viewer add-on.',
+  wheelOfficeOpen: 'Open the add-on page',
   wheelEnabledLabel: 'Turn on the quick wheel',
   wheelEnabledDesc: 'Drag a file and press the chosen key to preview it and pick a format',
   wheelTriggerLabel: 'Key that opens the wheel while dragging',
@@ -1570,7 +1616,7 @@ const EN: UiStrings = {
   wheelOfferDismiss: 'Not now',
   quickConvertTo: (format) => `Convert to ${format}`,
   quickConverting: (format) => `Converting to ${format}`,
-  quickNeedsPack: (format) => `${format}: needs the Office pack`,
+  quickNeedsPack: (format) => `${format}: needs the Office file viewer`,
   quickMoreFiles: (count) => `and ${count} more`,
   quickFilesDone: (count) => `${count} files`,
   wheelMouseButton: (button) => `Mouse ${button}`,
@@ -1725,6 +1771,7 @@ const EN: UiStrings = {
   fileLockedNotice: 'File is locked by another application — use Save As or retry.',
 
   packsMenuTitle: 'Add-ons',
+  packsUpdatesReady: (count) => (count === 1 ? 'An add-on has an update' : `${count} add-ons have updates`),
   packsCoreBannerDesc:
     'The app opens PDF, pictures, sheets and Markdown by itself. Add-ons are for editing and large engines, and run only when needed.',
   packsUpcomingTitle: 'Coming later',
@@ -1750,19 +1797,16 @@ const EN: UiStrings = {
         };
       case 'office-engine':
         return {
-          title: 'File viewer and converter',
-          summary: 'Shows Word and PowerPoint files, and turns them into PDF, pictures or text',
-          desc: 'Shows the file inside the app without needing Office, and converts it from the wheel. PDFs, pictures and sheets are shown and converted without this add-on.',
+          title: 'Office file viewer',
+          summary: 'Shows Word and PowerPoint files',
+          desc: 'Shows Word and PowerPoint files inside the app, even when Office is not installed on your computer. Excel sheets, PDFs and pictures are shown without this add-on.',
           formats: [
             ['Shows', 'DOCX, PPTX'],
             ['Shows only the text of', 'DOC, PPT'],
-            ['Converts DOCX and PPTX to', 'PDF, PNG, JPG, TXT'],
-            ['Converts DOC and PPT to', 'TXT'],
           ],
           steps: [
             'Install the add-on, then open a Word or PowerPoint file like any other file.',
             'Browse the pages and search inside them.',
-            'To convert the file, drag it, open the wheel, then drop it on PDF, PNG, JPG or TXT.',
           ],
           shortcuts: [
             ['Ctrl + F', 'Find in the document'],
@@ -1770,12 +1814,11 @@ const EN: UiStrings = {
             ['Home / End', 'First or last page'],
             ['Ctrl + \\', 'Show two files side by side'],
           ],
-          memoryOpen: '30 to 280 MB while converting, then it closes',
+          memoryOpen: '30 to 280 MB while preparing the file, then it closes',
           internet: 'No, only to download it',
-          access: 'The file you open or convert',
+          access: 'The file you open',
           notYet: [
-            'It does not edit the file; it only shows and converts it.',
-            'Converting works on Windows only, because it uses the wheel.',
+            'It does not edit the file; it only shows it.',
             'Complex documents may look slightly different from Word.',
           ],
         };

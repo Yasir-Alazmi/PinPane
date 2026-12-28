@@ -27,6 +27,19 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # shortcut: sees only the add-on's own code, raise the version by hand when a library update matters to it.
+      - name: Refuse a changed Office add-on with an old version
+        run: |
+          PREV="$(git describe --tags --abbrev=0 --match 'v*' HEAD^)"
+          pack_version() { git show "$1:crates/pack-office/Cargo.toml" | grep -m1 '^version'; }
+          if ! git diff --quiet "$PREV" HEAD -- crates/engine-office crates/pack-office \
+            && [ "$(pack_version "$PREV")" = "$(pack_version HEAD)" ]; then
+            echo "The Office add-on changed since $PREV. Raise version in crates/pack-office/Cargo.toml." >&2
+            exit 1
+          fi
 
       - name: Check whether release version needs publishing
         id: meta
@@ -159,6 +172,12 @@ jobs:
           }
 
           if [ "${{ matrix.updater_key }}" = "windows-x86_64" ]; then
+            for f in "$BUNDLE_DIR"/nsis/*.exe; do
+              if [ "$(stat -c %s "$f")" -gt 11500000 ]; then
+                echo "$(basename "$f") is over the agreed 11.5 MB. Make it smaller, or agree on a new limit." >&2
+                exit 1
+              fi
+            done
             for f in "$BUNDLE_DIR"/nsis/*.exe "$BUNDLE_DIR"/msi/*.msi; do
               [ -f "$f" ] && copy_pair "$f" "$(basename "$f")"
             done
@@ -199,7 +218,8 @@ jobs:
             local CAPS_JSON="$5"
             local BIN_NAME="${BIN_BASE}${BIN_EXT}"
             local BIN_PATH="target/${TARGET_TRIPLE}/release/${BIN_NAME}"
-            local ZIP_NAME="${BIN_BASE}-${VER}-${ARCH_KEY}.zip"
+            local PACK_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/${CRATE}/Cargo.toml")"
+            local ZIP_NAME="${BIN_BASE}-${PACK_VER}-${ARCH_KEY}.zip"
             local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
             local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-${ARCH_KEY}.pack.json"
 
@@ -242,7 +262,7 @@ jobs:
               };
               fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
               console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
-            ' "$BIN_PATH" "$ZIP_PATH" "$SIDECAR_PATH" "$ARCH_KEY" "$VER" "$TAG" "$REPO" "$BIN_NAME" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
+            ' "$BIN_PATH" "$ZIP_PATH" "$SIDECAR_PATH" "$ARCH_KEY" "$PACK_VER" "$TAG" "$REPO" "$BIN_NAME" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
           }
 
           package_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'
@@ -286,7 +306,8 @@ jobs:
             local EXTS_JSON="$4"
             local CAPS_JSON="$5"
             local PACK_BIN="target/x86_64-apple-darwin/release/${BIN_BASE}"
-            local ZIP_NAME="${BIN_BASE}-${VER}-darwin-x86_64.zip"
+            local PACK_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/${CRATE}/Cargo.toml")"
+            local ZIP_NAME="${BIN_BASE}-${PACK_VER}-darwin-x86_64.zip"
             local ZIP_PATH="${PACK_OUT}/${ZIP_NAME}"
             local SIDECAR_PATH="${PACK_OUT}/${BIN_BASE}-darwin-x86_64.pack.json"
 
@@ -301,7 +322,7 @@ jobs:
             node -e '
               const fs = require("fs");
               const crypto = require("crypto");
-              const [binPath, zipPath, sidecarPath, ver, repo, binBase, zipName, packId, extsJson, capsJson] = process.argv.slice(1);
+              const [binPath, zipPath, sidecarPath, ver, tag, repo, binBase, zipName, packId, extsJson, capsJson] = process.argv.slice(1);
               const zipBuf = fs.readFileSync(zipPath);
               const binStat = fs.statSync(binPath);
               const sha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
@@ -313,7 +334,7 @@ jobs:
                 capabilities: JSON.parse(capsJson),
                 arch: "darwin-x86_64",
                 artifact: {
-                  url: `https://github.com/${repo}/releases/download/v${ver}/${zipName}`,
+                  url: `https://github.com/${repo}/releases/download/${tag}/${zipName}`,
                   sha256,
                   downloadBytes: zipBuf.length,
                   installedBytes: binStat.size,
@@ -322,7 +343,7 @@ jobs:
               };
               fs.writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
               console.log(`Packaged ${zipName}: download=${zipBuf.length}B installed=${binStat.size}B sha256=${sha256}`);
-            ' "$PACK_BIN" "$ZIP_PATH" "$SIDECAR_PATH" "$VER" "${{ github.repository }}" "$BIN_BASE" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
+            ' "$PACK_BIN" "$ZIP_PATH" "$SIDECAR_PATH" "$PACK_VER" "v${VER}" "${{ github.repository }}" "$BIN_BASE" "$ZIP_NAME" "$PACK_ID" "$EXTS_JSON" "$CAPS_JSON"
           }
 
           package_macos_x64_sidecar "pack-office" "pinpane-pack-office" "office-engine" '["docx","pptx","doc","ppt"]' '["inspect","convertToPdf","extractText"]'

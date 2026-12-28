@@ -118,6 +118,14 @@
       <span class="block font-semibold text-[13px]">{info.title}</span>
       <span class="block text-[11px]" style="color: var(--pin-text-muted);">{info.summary}</span>
     </span>
+    {#if p.updateAvailable}
+      <span
+        class="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+        style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
+      >
+        {strings.packUpdateBtn}
+      </span>
+    {/if}
     <span
       class="px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
       style={badge(p.state)}
@@ -239,6 +247,22 @@
     </p>
   {/if}
 
+  {#if info.steps && pack.kind === 'sidecarBinary' && pack.installed && pack.enabled}
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onclick={() => void trySample(pack.id)}
+        class="h-8 px-3 gap-1.5 font-medium pin-btn-surface"
+      >
+        <Icon name="file" size={13} />
+        <span>{strings.addonTrySample}</span>
+      </button>
+      {#if sampleFailed}
+        <span role="alert" style="color: var(--pin-danger);">{strings.addonSampleFailed}</span>
+      {/if}
+    </div>
+  {/if}
+
   {#if pack.kind === 'comingSoon'}
     <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
   {/if}
@@ -275,22 +299,6 @@
         </li>
       {/each}
     </ol>
-  {/if}
-
-  {#if info.steps && pack.kind === 'sidecarBinary' && pack.installed && pack.enabled}
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        onclick={() => void trySample(pack.id)}
-        class="h-8 px-3 gap-1.5 font-medium pin-btn-surface"
-      >
-        <Icon name="file" size={13} />
-        <span>{strings.addonTrySample}</span>
-      </button>
-      {#if sampleFailed}
-        <span role="alert" style="color: var(--pin-danger);">{strings.addonSampleFailed}</span>
-      {/if}
-    </div>
   {/if}
 
   {#if info.shortcuts}

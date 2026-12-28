@@ -35,6 +35,8 @@
     onOpenPacks?: () => void;
     onOpenUpdates?: () => void;
     updateAvailableVersion?: string | null;
+    /** Installed add-ons that have a newer version. */
+    packUpdates?: number;
     onApplyPreset: (preset: WindowPreset) => void;
     onMinimize: () => void;
     onToggleMaximize: () => void;
@@ -73,6 +75,7 @@
     onOpenPacks,
     onOpenUpdates,
     updateAvailableVersion = null,
+    packUpdates = 0,
     onApplyPreset,
     onMinimize,
     onToggleMaximize,
@@ -80,6 +83,12 @@
     onCloseWindow,
     onMenuOpenChange,
   }: Props = $props();
+
+  const packsLabel = $derived(
+    packUpdates > 0
+      ? `${strings.packsMenuTitle}: ${strings.packsUpdatesReady(packUpdates)}`
+      : strings.packsMenuTitle,
+  );
 
   const PRESET_ORDER: WindowPreset[] = [
     'compact',
@@ -559,11 +568,17 @@
       <button
         type="button"
         onclick={onOpenPacks}
-        aria-label={strings.packsMenuTitle}
-        title={strings.packsMenuTitle}
-        class="hidden min-[520px]:inline-flex w-7 h-7 pin-btn-ghost"
+        aria-label={packsLabel}
+        title={packsLabel}
+        class="relative hidden min-[520px]:inline-flex w-7 h-7 pin-btn-ghost"
       >
         <Icon name="packs" size={14} />
+        {#if packUpdates > 0}
+          <span
+            class="absolute top-0.5 end-0.5 w-2 h-2 rounded-full"
+            style="background-color: var(--pin-accent);"
+          ></span>
+        {/if}
       </button>
     {/if}
 
@@ -859,7 +874,7 @@
       >
         <span class="inline-flex items-center gap-2">
           <Icon name="packs" size={13} />
-          <span>{strings.packsMenuTitle}</span>
+          <span>{packsLabel}</span>
         </span>
       </button>
     {/if}

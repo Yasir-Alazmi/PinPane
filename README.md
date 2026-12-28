@@ -70,9 +70,9 @@ Install the **PDF editor** add-on (about 6 MB) from the **Add-ons** page, then p
 - **Smooth RTL-Aware Resizing:** Drag the splitter (`25%–75%`), double-click to reset `50/50`, swap panes in one click, or drag & drop files straight into the active pane — with `0 B` extra overhead in single-document mode.
 
 ### Quick Wheel (Windows)
-Hold `Alt` (or any key or side mouse button you choose) while dragging files in Explorer:
+Part of the app, with its own page in **Settings → Quick wheel**. Press `Alt` (or any key or side mouse button you choose) while dragging files in Explorer:
 - **Preview** the file in the middle of the wheel, and drop it on a format to convert it, offline and next to the original. Nothing is ever replaced.
-- **PDF** to Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint need the Office pack.
+- **PDF** to Markdown, text or images; **Markdown and text** to PDF; **spreadsheets** to PDF, CSV, JSON or Markdown; **images** between common formats. Word and PowerPoint files, and `XLSX` to PDF, need the **Office file viewer** add-on.
 - **Drop on X** to cancel, or on the **Recycle Bin** to delete the file.
 - Off until you turn it on. While waiting in the background it uses about 6 MB of memory.
 

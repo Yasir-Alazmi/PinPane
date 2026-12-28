@@ -71,6 +71,28 @@ pub async fn fetch_file(
     Ok(path)
 }
 
+/// A copy of a sample file for the user to change. A copy that was changed is kept, and a new one is made beside it.
+pub fn copy_to_try(original: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let failed = |e: std::io::Error| format!("Failed preparing the sample file: {e}");
+    let bytes = fs::read(original).map_err(failed)?;
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = (part(original.file_stem()), part(original.extension()));
+    fs::create_dir_all(dir).map_err(failed)?;
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} {n}.{ext}") };
+        let copy = dir.join(name);
+        if !copy.exists() {
+            fs::write(&copy, &bytes).map_err(failed)?;
+            return Ok(copy);
+        }
+        if fs::read(&copy).is_ok_and(|have| have == bytes) {
+            return Ok(copy);
+        }
+        n += 1;
+    }
+}
+
 pub fn webp_data_url(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("Failed reading add-on picture: {e}"))?;
     Ok(format!("data:image/webp;base64,{}", STANDARD.encode(bytes)))
@@ -233,6 +255,27 @@ mod tests {
         assert!(load("a%5Cb.webp").is_err());
         fs::write(dir.join("full.webp"), b"damaged")?;
         assert_eq!(fs::read(load("full.webp")?)?, b"test");
+        fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn trying_a_sample_again_keeps_what_the_user_changed() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_sample_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let original = dir.join("story.pdf");
+        fs::write(&original, b"story")?;
+        let samples = dir.join("samples");
+
+        let first = copy_to_try(&original, &samples)?;
+        assert_ne!(first, original);
+        assert_eq!(copy_to_try(&original, &samples)?, first, "an unchanged copy opens again");
+
+        fs::write(&first, b"changed")?;
+        let second = copy_to_try(&original, &samples)?;
+        assert_ne!(second, first);
+        assert_eq!(fs::read(&second)?, b"story");
+        assert_eq!(fs::read(&first)?, b"changed");
         fs::remove_dir_all(&dir)?;
         Ok(())
     }

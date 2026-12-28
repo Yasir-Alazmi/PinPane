@@ -1291,6 +1291,7 @@
 
   async function answerWheelOffer(wheelEnabled: boolean) {
     settings = await updateSettings({ ...settings, wheelEnabled, wheelOfferSeen: true });
+    if (wheelEnabled) await openSettingsModal('wheel');
   }
 
   async function openSettingsModal(tab: SettingsTab = 'appearance', packId: string | null = null) {
@@ -1551,6 +1552,8 @@
       if (s.autoCheckUpdates) {
         autoUpdateTimer = setTimeout(() => {
           void handleCheckForUpdate(true);
+          // Without internet the add-ons simply show no update.
+          void refreshPackCatalog().then((list) => (packs = list)).catch(() => undefined);
         }, 2500);
       }
       // Serialize cold-launch CLI arguments BEFORE session restore so opened files stay active.
@@ -1804,6 +1807,7 @@
     onOpenSettings={() => void openSettingsModal('appearance')}
     onOpenPacks={() => void openSettingsModal('packs')}
     onOpenUpdates={() => void openSettingsModal('storage')}
+    packUpdates={packs.filter((p) => p.updateAvailable).length}
     updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
     onApplyPreset={handleApplyPreset}
     onMinimize={() => void windowMinimize()}

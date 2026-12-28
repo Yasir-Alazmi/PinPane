@@ -23,6 +23,7 @@
   export type SettingsTab =
     | 'appearance'
     | 'window'
+    | 'wheel'
     | 'viewers'
     | 'packs'
     | 'shortcuts'
@@ -94,6 +95,7 @@
 
   let dialogRef = $state<HTMLDialogElement | null>(null);
   let activeTab = $state<SettingsTab>('appearance');
+  let openPackId = $state<string | null>(null);
   let clearingCache = $state(false);
   let cacheNotice = $state<string | null>(null);
   let sessionNotice = $state<string | null>(null);
@@ -115,6 +117,7 @@
   const NAV_ITEMS: Array<{ id: SettingsTab; icon: IconName }> = [
     { id: 'appearance', icon: 'palette' },
     { id: 'window', icon: 'windowLayout' },
+    { id: 'wheel', icon: 'wand' },
     { id: 'viewers', icon: 'file' },
     { id: 'packs', icon: 'packs' },
     { id: 'shortcuts', icon: 'keyboard' },
@@ -124,6 +127,7 @@
   function tabLabel(id: SettingsTab): string {
     if (id === 'appearance') return strings.tabAppearance;
     if (id === 'window') return strings.tabWindow;
+    if (id === 'wheel') return strings.wheelSectionTitle;
     if (id === 'viewers') return strings.tabViewers;
     if (id === 'packs') return strings.tabPacks;
     if (id === 'shortcuts') return strings.tabShortcuts;
@@ -147,6 +151,7 @@
       licensesFailed = false;
       clearResetArm();
       activeTab = initialTab;
+      openPackId = initialPackId;
       tokenDraft = settings.githubUpdateToken;
       dlg.showModal();
     } else if (!open && dlg.open) {
@@ -254,13 +259,14 @@
         class="shrink-0 sm:w-[188px] border-b sm:border-b-0 sm:border-e p-2 flex sm:flex-col gap-1 overflow-x-auto no-scrollbar"
         style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle);"
       >
-        {#each NAV_ITEMS as nav}
+        {#each NAV_ITEMS.filter((n) => n.id !== 'wheel' || isWindowsWebView()) as nav (nav.id)}
           {@const active = activeTab === nav.id}
           <button
             type="button"
             onclick={() => {
               activeTab = nav.id;
               if (nav.id === 'packs') {
+                openPackId = null;
                 void onRefreshPacks?.();
               }
             }}
@@ -276,7 +282,7 @@
               <Icon name={nav.icon} size={14} />
               <span class="truncate">{tabLabel(nav.id)}</span>
             </span>
-            {#if (nav.id === 'storage' && updateCheck?.status === 'available') || (nav.id === 'packs' && packs.some((p) => p.state === 'downloading'))}
+            {#if (nav.id === 'storage' && updateCheck?.status === 'available') || (nav.id === 'packs' && packs.some((p) => p.state === 'downloading' || p.updateAvailable))}
               <span
                 class="w-2 h-2 rounded-full shrink-0"
                 style="background-color: var(--pin-accent);"
@@ -480,9 +486,17 @@
               />
             </div>
           </div>
-          {#if isWindowsWebView()}
-            <QuickWheelSettings {settings} {strings} onPatch={patchSettings} />
-          {/if}
+        {:else if activeTab === 'wheel'}
+          <QuickWheelSettings
+            {settings}
+            {strings}
+            onPatch={patchSettings}
+            onOpenOffice={() => {
+              openPackId = 'office-engine';
+              activeTab = 'packs';
+              void onRefreshPacks?.();
+            }}
+          />
         {:else if activeTab === 'viewers'}
           <!-- PDF Section -->
           <section class="space-y-2">
@@ -802,7 +816,7 @@
             refreshing={refreshingPacks}
             {strings}
             locale={isRtl ? 'ar' : 'en'}
-            initialId={initialPackId}
+            initialId={openPackId}
             onRefresh={onRefreshPacks}
             onInstall={onInstallPack}
             onUninstall={onUninstallPack}

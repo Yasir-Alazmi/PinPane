@@ -1,15 +1,17 @@
 <script lang="ts">
   import type { UiStrings } from '../i18n';
   import type { PinPaneSettings } from '../types';
+  import WheelPicture from './WheelPicture.svelte';
   import { isUsableWheelTrigger, mouseButtonToTrigger, wheelTriggerLabel } from '../wheelTrigger';
 
   interface Props {
     settings: PinPaneSettings;
     strings: UiStrings;
     onPatch: (patch: Partial<PinPaneSettings>) => Promise<void>;
+    onOpenOffice: () => void;
   }
 
-  let { settings, strings, onPatch }: Props = $props();
+  let { settings, strings, onPatch, onOpenOffice }: Props = $props();
 
   type Flag =
     | 'wheelEnabled'
@@ -91,13 +93,15 @@
   </div>
 {/snippet}
 
-<section class="space-y-2">
-  <h2
-    class="text-[11px] font-semibold uppercase tracking-wider px-1"
-    style="color: var(--pin-text-subtle);"
-  >
-    {strings.wheelSectionTitle}
-  </h2>
+<section class="flex flex-wrap items-center gap-5">
+  <div class="flex-1 basis-64 space-y-1.5">
+    <h2 class="text-base font-semibold">{strings.wheelSectionTitle}</h2>
+    <p class="leading-relaxed" style="color: var(--pin-text-muted);">{strings.wheelIntro}</p>
+  </div>
+  <div class="shrink-0 w-44 mx-auto"><WheelPicture /></div>
+</section>
+
+<section>
   <div class="pin-card-group">
     {@render toggle(rows[0])}
     {#if settings.wheelEnabled}
@@ -130,5 +134,32 @@
       {@render toggle(rows[4])}
     {/if}
     {@render toggle(rows[3])}
+  </div>
+</section>
+
+<section class="space-y-2">
+  <h3 class="font-semibold">{strings.wheelStepsTitle}</h3>
+  <ol class="space-y-1.5 leading-relaxed">
+    {#each strings.wheelSteps(wheelTriggerLabel(settings.wheelTrigger, strings)) as step, i (i)}
+      <li><b class="mono-data" style="color: var(--pin-accent-text);">{i + 1}.</b> {step}</li>
+    {/each}
+  </ol>
+</section>
+
+<section class="space-y-2">
+  <h3 class="font-semibold">{strings.wheelFormatsTitle}</h3>
+  <dl class="pin-card-group" dir="ltr">
+    {#each strings.wheelFormats as [from, to] (from)}
+      <div class="px-3.5 py-2 grid grid-cols-2 items-center gap-3 mono-data">
+        <dt class="font-medium">{from}</dt>
+        <dd>→ {to}</dd>
+      </div>
+    {/each}
+  </dl>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <p class="flex-1 basis-60 text-[11px]" style="color: var(--pin-text-muted);">{strings.wheelOfficeNote}</p>
+    <button type="button" onclick={onOpenOffice} class="h-7 px-2.5 text-[11px] font-medium pin-btn-surface">
+      {strings.wheelOfficeOpen}
+    </button>
   </div>
 </section>

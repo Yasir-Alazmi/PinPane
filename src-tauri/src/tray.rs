@@ -24,7 +24,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 let state = app.state::<AppState>();
                 let _ = state.update_overlay(app, |s| s.ghost_mode = false);
             }
-            "settings" => main_window::open_settings(app, "window"),
+            "settings" => {
+                main_window::open_settings(app, if cfg!(windows) { "wheel" } else { "window" });
+            }
             #[cfg(windows)]
             "pause_wheel" => {
                 crate::quick::toggle_pause(app);

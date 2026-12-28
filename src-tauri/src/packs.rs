@@ -626,7 +626,8 @@ impl PackManager {
         let guide = self.guide(pack_id);
         let file = pack_sdk::for_locale(&guide.samples, locale)
             .ok_or_else(|| format!("Add-on '{pack_id}' has no sample file"))?;
-        self.guide_file(file, settings_token).await
+        let original = self.guide_file(file, settings_token).await?;
+        pack_catalog::copy_to_try(&original, &self.packs_dir.join("samples"))
     }
 
     fn guide(&self, pack_id: &str) -> RemotePackGuide {

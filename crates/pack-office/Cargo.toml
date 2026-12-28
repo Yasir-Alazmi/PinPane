@@ -1,6 +1,7 @@
 [package]
 name = "pack-office"
-version.workspace = true
+# Its own version: raise it only when the add-on changes, or everyone downloads the same thing again.
+version = "0.7.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
