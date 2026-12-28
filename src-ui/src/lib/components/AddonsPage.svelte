@@ -136,8 +136,6 @@
   {@const pct = prog?.totalBytes
     ? Math.min(100, Math.round((prog.downloadedBytes / prog.totalBytes) * 100))
     : null}
-  {@const hasUpdate =
-    pack.installed && pack.remoteVersion && pack.version && pack.remoteVersion !== pack.version}
 
   <button
     type="button"
@@ -159,7 +157,7 @@
           {strings.packComingSoonBadge}
         </span>
       {:else}
-        {#if pack.kind === 'sidecarBinary' && (!pack.installed || hasUpdate)}
+        {#if pack.kind === 'sidecarBinary' && (!pack.installed || pack.updateAvailable)}
           <button
             type="button"
             disabled={working}

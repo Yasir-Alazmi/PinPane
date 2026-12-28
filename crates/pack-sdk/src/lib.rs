@@ -97,6 +97,7 @@ pub struct PackStatusInfo {
     pub kind: PackKind,
     pub version: Option<String>,
     pub remote_version: Option<String>,
+    pub update_available: bool,
     pub installed: bool,
     pub enabled: bool,
     pub state: PackRuntimeState,

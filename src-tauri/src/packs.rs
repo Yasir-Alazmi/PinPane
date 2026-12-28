@@ -15,6 +15,7 @@ use pack_sdk::{
     current_platform_key, office_cache_key_for_path, office_cached_pdf_path, platform_binary_name,
     verify_sha256_hex,
 };
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
@@ -358,14 +359,18 @@ impl PackManager {
         app_data_dir: PathBuf,
         office_cache_dir: PathBuf,
     ) -> Self {
-        let registry = load_registry(&config_dir);
+        let packs_dir = app_data_dir.join("packs");
+        let mut registry = load_registry(&config_dir);
+        // Before 0.7 another PDF add-on used this record, with higher version numbers and its own folder.
+        let own_pdf_dir = packs_dir.join(PDF_EDITOR_PACK_ID);
+        registry.pdf_pack = registry.pdf_pack.filter(|rec| rec.binary_path.starts_with(own_pdf_dir));
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
         Self {
             core_version,
             config_dir,
-            packs_dir: app_data_dir.join("packs"),
+            packs_dir,
             office_cache_dir,
             exe_dir,
             registry: RwLock::new(registry),
@@ -472,10 +477,16 @@ impl PackManager {
             PackRuntimeState::InstalledIdle
         };
 
+        let update_available = version
+            .as_deref()
+            .zip(remote_entry.as_ref())
+            .is_some_and(|(have, entry)| is_newer(&entry.version, have));
+
         PackStatusInfo {
             id: pack.pack_id().to_owned(),
             kind: PackKind::SidecarBinary,
             version,
+            update_available,
             remote_version: remote_entry.as_ref().map(|e| e.version.clone()),
             installed,
             enabled,
@@ -509,6 +520,7 @@ impl PackManager {
                 kind: PackKind::BuiltinLazy,
                 version: Some(self.core_version.clone()),
                 remote_version: None,
+                update_available: false,
                 installed: true,
                 enabled: reg.text_editor_enabled,
                 state: if reg.text_editor_enabled {
@@ -718,6 +730,15 @@ impl PackManager {
                 "Incompatible remote pack protocol version {} (expected {PROTOCOL_VERSION})",
                 remote_entry.protocol_version
             ));
+        }
+
+        let have = self.registry.read().ok().and_then(|r| {
+            r.sidecar_record(pack)
+                .filter(|rec| rec.binary_path.is_file())
+                .map(|rec| rec.version.clone())
+        });
+        if let Some(have) = have {
+            refuse_older(&remote_entry.version, &have)?;
         }
 
         let platform = current_platform_key();
@@ -1448,6 +1469,24 @@ impl Drop for PackManager {
     }
 }
 
+/// An installed copy without a version was placed by hand, so any published one may replace it.
+fn is_newer(remote: &str, installed: &str) -> bool {
+    match (Version::parse(remote), Version::parse(installed)) {
+        (Ok(remote), Ok(installed)) => remote > installed,
+        (remote, _) => remote.is_ok(),
+    }
+}
+
+/// An old catalog still has a good signature, so it must not take an add-on back.
+fn refuse_older(remote: &str, installed: &str) -> Result<(), String> {
+    if is_newer(installed, remote) {
+        return Err(format!(
+            "The add-on list offers version {remote}, older than the installed {installed}"
+        ));
+    }
+    Ok(())
+}
+
 /// Log-safe name: `PackMethod` itself carries file paths.
 const fn method_name(method: &PackMethod) -> &'static str {
     match method {
@@ -1467,6 +1506,7 @@ fn coming_soon_pack(id: &str, exts: &[&str]) -> PackStatusInfo {
         kind: PackKind::ComingSoon,
         version: None,
         remote_version: None,
+        update_available: false,
         installed: false,
         enabled: false,
         state: PackRuntimeState::NotInstalled,
@@ -1938,6 +1978,82 @@ mod tests {
             OFFICE_PACK_ID,
         );
         assert!(res.is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_newer_addon_is_an_update() -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("newer")?;
+        let mgr = PackManager::initialize(
+            "0.7.4".to_owned(),
+            root.join("cfg"),
+            root.join("data"),
+            root.join("cache"),
+        );
+        let binary_path = root.join("pack.exe");
+        fs::write(&binary_path, b"x")?;
+        let offered = |installed: &str, remote: &str| {
+            let reg = PackRegistryFile {
+                office_pack: Some(InstalledSidecarRecord {
+                    version: installed.to_owned(),
+                    enabled: true,
+                    binary_path: binary_path.clone(),
+                    installed_bytes: 1,
+                    sha256: String::new(),
+                    supported_extensions: Vec::new(),
+                    capabilities: Vec::new(),
+                }),
+                ..PackRegistryFile::default()
+            };
+            let catalog = PacksManifest {
+                schema_version: 1,
+                generated_at: String::new(),
+                packs: vec![pack_sdk::RemotePackEntry {
+                    id: OFFICE_PACK_ID.to_owned(),
+                    version: remote.to_owned(),
+                    protocol_version: PROTOCOL_VERSION,
+                    supported_extensions: Vec::new(),
+                    capabilities: Vec::new(),
+                    platforms: std::collections::BTreeMap::new(),
+                    guide: RemotePackGuide::default(),
+                }],
+            };
+            mgr.build_sidecar_status(SidecarPack::Office, &reg, Some(&catalog)).update_available
+        };
+        assert!(offered("0.7.4", "0.7.10"));
+        assert!(!offered("0.7.4", "0.7.4"));
+        assert!(!offered("0.7.10", "0.7.4"), "an old signed catalog is not an update");
+        assert!(!offered("0.7.4", "not a version"));
+        assert!(refuse_older("0.7.4", "0.7.10").is_err());
+        assert!(refuse_older("0.7.4", "0.7.4").is_ok(), "a repair installs the same version");
+        assert!(refuse_older("0.7.10", "0.7.4").is_ok());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_pdf_addon_from_before_0_7_does_not_count_as_installed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("oldpdf")?;
+        let packs = root.join("data").join("packs");
+        for (folder, kept) in [("pdf-studio", false), (PDF_EDITOR_PACK_ID, true)] {
+            let binary = packs.join(folder).join("0.6.3").join("pack.exe");
+            fs::create_dir_all(binary.parent().ok_or("no parent")?)?;
+            fs::write(&binary, b"x")?;
+            let record = serde_json::json!({ "pdfPack": {
+                "version": "0.6.3", "enabled": true, "binaryPath": binary,
+                "installedBytes": 1, "sha256": "00",
+            }});
+            save_registry(&root, &serde_json::from_value(record)?)?;
+            let mgr = PackManager::initialize(
+                "0.7.4".to_owned(),
+                root.clone(),
+                root.join("data"),
+                root.join("cache"),
+            );
+            assert_eq!(mgr.check_pdf_editor().is_ok(), kept, "{folder}");
+        }
         fs::remove_dir_all(&root)?;
         Ok(())
     }

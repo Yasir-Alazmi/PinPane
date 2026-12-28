@@ -24,6 +24,7 @@ pack-sdk = { path = "../crates/pack-sdk" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+semver.workspace = true
 sha2.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true

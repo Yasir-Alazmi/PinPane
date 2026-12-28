@@ -4815,6 +4815,7 @@ dependencies = [
  "overlay-os",
  "pack-sdk",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

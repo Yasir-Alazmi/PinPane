@@ -370,6 +370,7 @@ export interface PackStatusInfo {
   kind: PackKind;
   version: string | null;
   remoteVersion: string | null;
+  updateAvailable: boolean;
   installed: boolean;
   enabled: boolean;
   state: PackRuntimeState;
