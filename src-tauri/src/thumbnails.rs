@@ -11,6 +11,7 @@ use overlay_os::drag_windows::{
     delete_user_registry_key, delete_user_registry_value, file_types_changed, read_registry,
     write_user_registry,
 };
+use tauri::utils::config::FileAssociation;
 use tauri::{AppHandle, Manager};
 
 use crate::settings::PinPaneSettings;
@@ -33,9 +34,7 @@ pub fn sync(app: &AppHandle, settings: &PinPaneSettings) {
         return;
     };
     let folder = local.join("thumbnails");
-    let types: Vec<String> = app.config().bundle.file_associations.iter().flatten()
-        .filter_map(|association| association.name.clone())
-        .collect();
+    let types = drawn_types(app.config().bundle.file_associations.as_deref().unwrap_or_default());
     let changed = if settings.explorer_thumbnails {
         // A build from source may come without the library.
         let Ok(library) = fs::read(resources.join("resources/pinpane_thumbs.dll")) else {
@@ -50,6 +49,15 @@ pub fn sync(app: &AppHandle, settings: &PinPaneSettings) {
         Ok(false) => {}
         Err(err) => tracing::warn!(error = %err, "file pictures could not be registered"),
     }
+}
+
+/// The installer's names for the types drawn here. Photos and PDF files stay as they are.
+fn drawn_types(associations: &[FileAssociation]) -> Vec<String> {
+    let drawn = |ext: &str| DRAWN.iter().any(|(_, extensions)| extensions.contains(&ext));
+    associations.iter()
+        .filter(|association| association.ext.iter().any(|ext| drawn(&ext.0)))
+        .filter_map(|association| association.name.clone())
+        .collect()
 }
 
 /// Returns whether anything changed.
@@ -97,6 +105,11 @@ fn turn_on(classes: &str, folder: &Path, library: &[u8], types: &[String]) -> Re
 fn turn_off(classes: &str, folder: &Path, types: &[String]) -> bool {
     let mut changed = false;
     for (class, extensions) in DRAWN {
+        // Another copy of PinPane may be the one registered.
+        let [library, _] = read_registry(&format!(r"{classes}\CLSID\{class}\InprocServer32"), "");
+        if !library.is_some_and(|library| Path::new(&library).starts_with(folder)) {
+            continue;
+        }
         for ext in extensions {
             let key = format!(r"{classes}\.{ext}\{PROVIDER}");
             if matches!(read_registry(&key, ""), [Some(current), _] if current == class) {
@@ -106,8 +119,11 @@ fn turn_off(classes: &str, folder: &Path, types: &[String]) -> bool {
         }
         delete_user_registry_key(&format!(r"{classes}\CLSID\{class}"));
     }
-    for name in types.iter().filter(|name| opens_with_us(classes, name)) {
-        delete_user_registry_value(&format!(r"{classes}\{name}"), "TypeOverlay");
+    for name in types {
+        let key = format!(r"{classes}\{name}");
+        if matches!(read_registry(&key, "TypeOverlay"), [Some(badge), _] if Path::new(&badge).starts_with(folder)) {
+            delete_user_registry_value(&key, "TypeOverlay");
+        }
     }
     // Fails while Explorer still has the library open; the next start tries again.
     let _ = fs::remove_dir_all(folder);
@@ -252,6 +268,25 @@ mod tests {
         assert_eq!(trial.get("Text Document", "TypeOverlay"), None);
         assert!(!trial.folder.exists());
         assert!(!trial.off());
+    }
+
+    #[test]
+    fn another_copy_of_pinpane_keeps_its_pictures() {
+        let trial = Trial::new("copy");
+        trial.on(b"one");
+        assert!(!turn_off(&trial.root, &trial.folder.with_extension("other"), &["Text Document".into()]));
+        assert!(trial.library().exists());
+        assert_eq!(trial.provider("md").as_deref(), Some(DRAWN[0].0));
+        assert!(trial.get("Text Document", "TypeOverlay").is_some());
+    }
+
+    #[test]
+    fn the_badge_leaves_photos_and_pdf_files_alone() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or_default();
+        let associations = serde_json::from_value::<Vec<FileAssociation>>(config["bundle"]["fileAssociations"].clone());
+        let types = drawn_types(&associations.unwrap_or_default());
+        assert_eq!(types, ["Spreadsheet", "Markdown Document", "Text Document"]);
     }
 
     #[test]

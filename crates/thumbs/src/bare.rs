@@ -45,10 +45,3 @@ fn stop(_: &core::panic::PanicInfo<'_>) -> ! {
 #[cfg(target_env = "gnu")]
 #[unsafe(no_mangle)]
 extern "C" fn rust_eh_personality() {}
-
-/// The C runtime, inside the library: a machine may not have it as a file.
-#[cfg(target_env = "msvc")]
-#[link(name = "libcmt")]
-#[link(name = "libvcruntime")]
-#[link(name = "libucrt")]
-unsafe extern "C" {}

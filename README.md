@@ -79,7 +79,7 @@ Part of the app, with its own page in **Settings → Quick wheel**. Press `Alt` 
 ### File Pictures in Explorer (Windows)
 - Markdown, text, JSON, YAML, TOML and CSV files show a picture of their first lines instead of a plain icon, with a small PinPane badge. Arabic files are drawn right to left.
 - Another program that already draws a type keeps it. Windows draws the pictures in a process of its own and keeps them on your PC, as it does for photos.
-- On in the installed app, off in the portable and `.msi` ones. The switch is in **Settings → Appearance**, and uninstalling removes it all.
+- On in the installed app, off in the portable and `.msi` ones. The switch is in **Settings → Appearance**, and the uninstaller of the installed app removes it all. With the portable or `.msi` app, turn the switch off before you remove it.
 
 ### Modular Pack System (`Core vs On-Demand Engine Packs`)
 PinPane keeps the Core binary lean by separating heavy format engines into optional, independently managed packs:
