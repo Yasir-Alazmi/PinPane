@@ -1,5 +1,5 @@
 use std::fs;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use doc_core::DocumentFormat;
 use tauri::Manager;
@@ -11,43 +11,50 @@ use crate::state::AppState;
 
 type ProtocolTask = Box<dyn FnOnce() + Send>;
 
-struct FrameProtocolPool {
-    sender: mpsc::Sender<ProtocolTask>,
+/// What waits to be answered. The newest comes first: after a fast scroll it is the page
+/// being looked at, and the ones before it are already gone from the screen.
+#[derive(Default)]
+struct Waiting {
+    tasks: Mutex<Vec<ProtocolTask>>,
+    added: Condvar,
 }
 
-impl FrameProtocolPool {
-    fn global() -> &'static Self {
-        static POOL: OnceLock<FrameProtocolPool> = OnceLock::new();
-        POOL.get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<ProtocolTask>();
-            let shared_rx = Arc::new(Mutex::new(rx));
-            for idx in 0..4 {
-                let rx_ref = Arc::clone(&shared_rx);
-                let _ = std::thread::Builder::new()
-                    .name(format!("pinpane-proto-{idx}"))
-                    .spawn(move || {
-                        loop {
-                            let task = {
-                                let Ok(guard) = rx_ref.lock() else {
-                                    break;
-                                };
-                                guard.recv().ok()
-                            };
-                            let Some(job) = task else {
-                                break;
-                            };
-                            job();
-                        }
-                    });
-            }
-            Self { sender: tx }
-        })
+impl Waiting {
+    fn add(&self, task: ProtocolTask) {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner).push(task);
+        self.added.notify_one();
     }
 
-    fn execute(&self, task: ProtocolTask) {
-        if let Err(mpsc::SendError(unexecuted)) = self.sender.send(task) {
-            unexecuted();
+    fn next(&self) -> ProtocolTask {
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(task) = tasks.pop() {
+                return task;
+            }
+            tasks = self.added.wait(tasks).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+}
+
+/// Answers on four threads, or on the caller's when Windows gives none.
+fn execute(task: ProtocolTask) {
+    static WAITING: OnceLock<Option<Arc<Waiting>>> = OnceLock::new();
+    let waiting = WAITING.get_or_init(|| {
+        let waiting = Arc::new(Waiting::default());
+        let started = (0..4).filter(|idx| {
+            let waiting = Arc::clone(&waiting);
+            std::thread::Builder::new()
+                .name(format!("pinpane-proto-{idx}"))
+                .spawn(move || loop {
+                    waiting.next()();
+                })
+                .is_ok()
+        });
+        (started.count() > 0).then_some(waiting)
+    });
+    match waiting {
+        Some(waiting) => waiting.add(task),
+        None => task(),
     }
 }
 
@@ -61,7 +68,7 @@ pub fn handle_protocol_request(
     let app_handle = ctx.app_handle().clone();
     let uri = request.uri().clone();
 
-    FrameProtocolPool::global().execute(Box::new(move || {
+    execute(Box::new(move || {
         let response = build_frame_response(&app_handle, &uri);
         responder.respond(response);
     }));
@@ -92,7 +99,7 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
         return page;
     }
 
-    let Some((doc_id, page_index, width_px, generation, rotation_deg, hide_annots)) =
+    let Some((doc_id, page_index, width_px, rotation_deg, hide_annots)) =
         parse_frame_route(uri)
     else {
         return error_response(StatusCode::BAD_REQUEST, "invalid frame URI");
@@ -115,19 +122,14 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
         return error_response(StatusCode::BAD_REQUEST, "document has no rasterized frames");
     }
 
-    let effective_gen = generation.max(state.pdf_actor.current_generation());
     match state.pdf_actor.render_page_with_options(
         doc_id,
         page_index,
         width_px,
         rotation_deg,
-        effective_gen,
         !hide_annots,
     ) {
         Ok(frame) => ok_binary_response(&frame.mime, frame.data.to_vec()),
-        Err(doc_core::DocError::RenderCancelled) => {
-            error_response(StatusCode::CONFLICT, "render superseded")
-        }
         Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -143,7 +145,7 @@ fn read_image(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, (StatusCode
     fs::read(path).map_err(failed)
 }
 
-fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64, u16, bool)> {
+fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u16, bool)> {
     let raw_segments: Vec<&str> = uri
         .path()
         .split('/')
@@ -165,17 +167,13 @@ fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64,
     let doc_id = segments[0].to_owned();
     let page_index = segments[1].parse::<usize>().ok()?;
     let width_px = segments[2].parse::<u32>().ok()?;
-    let mut generation = 0u64;
     let mut rotation_deg = 0u16;
     let mut hide_annots = false;
 
     if let Some(q) = uri.query() {
         for pair in q.split('&') {
-            if let Some(val) = pair.strip_prefix("gen=")
-                && let Ok(parsed) = val.parse::<u64>()
-            {
-                generation = parsed;
-            } else if let Some(val) = pair.strip_prefix("rot=")
+            // `gen` only makes a new address after a change.
+            if let Some(val) = pair.strip_prefix("rot=")
                 && let Ok(parsed) = val.parse::<u16>()
             {
                 rotation_deg = parsed;
@@ -185,7 +183,7 @@ fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64,
         }
     }
 
-    Some((doc_id, page_index, width_px, generation, rotation_deg, hide_annots))
+    Some((doc_id, page_index, width_px, rotation_deg, hide_annots))
 }
 
 fn guess_image_mime(path: &std::path::Path) -> &'static str {
@@ -227,6 +225,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_newest_picture_is_drawn_first() {
+        let queue = Waiting::default();
+        let drawn = Arc::new(Mutex::new(Vec::new()));
+        for page in 1..=3 {
+            let drawn = Arc::clone(&drawn);
+            queue.add(Box::new(move || drawn.lock().unwrap_or_else(PoisonError::into_inner).push(page)));
+        }
+        for _ in 0..3 {
+            queue.next()();
+        }
+        assert_eq!(*drawn.lock().unwrap_or_else(PoisonError::into_inner), [3, 2, 1]);
+    }
+
+    #[test]
     fn pictures_over_the_limit_are_refused() -> Result<(), Box<dyn std::error::Error>> {
         let path = std::env::temp_dir().join(format!("pinpane-image-limit-{}", std::process::id()));
         fs::write(&path, [0u8; 10])?;
@@ -244,20 +256,20 @@ mod tests {
             "http://pinpane.localhost/frame/doc-1/4/1200?gen=9&rot=90".parse()?;
         assert_eq!(
             parse_frame_route(&win_uri),
-            Some(("doc-1".to_owned(), 4, 1200, 9, 90, false))
+            Some(("doc-1".to_owned(), 4, 1200, 90, false))
         );
 
         let unix_uri: tauri::http::Uri =
             "pinpane://localhost/frame/doc-2/0/800?gen=3&rot=180&hideAnnots=1".parse()?;
         assert_eq!(
             parse_frame_route(&unix_uri),
-            Some(("doc-2".to_owned(), 0, 800, 3, 180, true))
+            Some(("doc-2".to_owned(), 0, 800, 180, true))
         );
 
         let direct_uri: tauri::http::Uri = "pinpane://frame/doc-3/2/960".parse()?;
         assert_eq!(
             parse_frame_route(&direct_uri),
-            Some(("doc-3".to_owned(), 2, 960, 0, 0, false))
+            Some(("doc-3".to_owned(), 2, 960, 0, false))
         );
         Ok(())
     }

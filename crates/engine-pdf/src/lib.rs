@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
@@ -456,7 +455,6 @@ enum ActorJob {
         page_index: usize,
         target_width_px: u32,
         rotation_deg: u16,
-        generation: u64,
         include_annotations: bool,
         reply: mpsc::Sender<DocResult<RenderedFrame>>,
     },
@@ -499,38 +497,23 @@ enum ActorJob {
 #[derive(Clone)]
 pub struct PdfActorHandle {
     sender: SyncSender<ActorJob>,
-    latest_generation: Arc<AtomicU64>,
 }
 
 impl PdfActorHandle {
     /// Spawn the dedicated PDFium actor thread with a bounded channel and 150 MiB LRU cache.
     pub fn spawn(locator: PdfiumLocator) -> DocResult<Self> {
         let (tx, rx) = mpsc::sync_channel::<ActorJob>(64);
-        let latest_generation = Arc::new(AtomicU64::new(0));
-        let gen_ref = Arc::clone(&latest_generation);
 
         thread::Builder::new()
             .name("pinpane-pdfium-actor".to_owned())
-            .spawn(move || run_actor_loop(locator, rx, gen_ref))
+            .spawn(move || run_actor_loop(locator, rx))
             .map_err(|err| DocError::EngineFailure {
                 detail: format!("failed spawning PDFium actor thread: {err}"),
             })?;
 
         Ok(Self {
             sender: tx,
-            latest_generation,
         })
-    }
-
-    /// Advance the global render generation so older queued page renders are aborted immediately.
-    #[must_use]
-    pub fn next_generation(&self) -> u64 {
-        self.latest_generation.fetch_add(1, Ordering::SeqCst) + 1
-    }
-
-    #[must_use]
-    pub fn current_generation(&self) -> u64 {
-        self.latest_generation.load(Ordering::SeqCst)
     }
 
     pub fn open_document(&self, doc_id: String, path: PathBuf) -> DocResult<DocumentMeta> {
@@ -614,14 +597,12 @@ impl PdfActorHandle {
         page_index: usize,
         target_width_px: u32,
         rotation_deg: u16,
-        generation: u64,
     ) -> DocResult<RenderedFrame> {
         self.render_page_with_options(
             doc_id,
             page_index,
             target_width_px,
             rotation_deg,
-            generation,
             true,
         )
     }
@@ -632,13 +613,8 @@ impl PdfActorHandle {
         page_index: usize,
         target_width_px: u32,
         rotation_deg: u16,
-        generation: u64,
         include_annotations: bool,
     ) -> DocResult<RenderedFrame> {
-        if generation < self.current_generation() {
-            return Err(DocError::RenderCancelled);
-        }
-
         let (reply_tx, reply_rx) = mpsc::channel();
         self.sender
             .send(ActorJob::RenderPage {
@@ -646,7 +622,6 @@ impl PdfActorHandle {
                 page_index,
                 target_width_px: target_width_px.clamp(120, 3840),
                 rotation_deg: normalize_rotation(rotation_deg),
-                generation,
                 include_annotations,
                 reply: reply_tx,
             })
@@ -796,7 +771,6 @@ const fn to_pdfium_rotation(deg: u16) -> PdfPageRenderRotation {
 fn run_actor_loop(
     locator: PdfiumLocator,
     rx: mpsc::Receiver<ActorJob>,
-    latest_generation: Arc<AtomicU64>,
 ) {
     let mut pdfium_opt: Option<Pdfium> = None;
     let mut docs: HashMap<String, CachedPdfDoc> = HashMap::new();
@@ -867,15 +841,9 @@ fn run_actor_loop(
                 page_index,
                 target_width_px,
                 rotation_deg,
-                generation,
                 include_annotations,
                 reply,
             } => {
-                if generation < latest_generation.load(Ordering::SeqCst) {
-                    let _ = reply.send(Err(DocError::RenderCancelled));
-                    continue;
-                }
-
                 let cached_doc = docs.get(&doc_id).cloned();
                 let Some(cached_doc) = cached_doc else {
                     let _ = reply.send(Err(DocError::NotFound { id: doc_id }));
@@ -3277,18 +3245,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_generation_is_rejected_before_rendering() -> Result<(), Box<dyn std::error::Error>> {
-        let handle = PdfActorHandle::spawn(PdfiumLocator::default())?;
-        let gen1 = handle.next_generation();
-        let gen2 = handle.next_generation();
-        assert!(gen2 > gen1);
-
-        let res = handle.render_page("missing".to_owned(), 0, 800, 0, gen1);
-        assert!(matches!(res, Err(DocError::RenderCancelled)));
-        Ok(())
-    }
-
-    #[test]
     fn pdfium_inspects_dims_rotates_and_searches()
     -> Result<(), Box<dyn std::error::Error>> {
         use lopdf::{Dictionary, Document, Object, Stream, content::Content, dictionary};
@@ -3336,12 +3292,10 @@ mod tests {
             assert!((meta.page_dimensions[0].width_pt - 612.0).abs() < 1.0);
             assert!((meta.page_dimensions[0].height_pt - 792.0).abs() < 1.0);
 
-            // Never stale: other tests share this actor and move its generation on.
-            let generation = u64::MAX;
-            let frame = actor.render_page("test-pdf".to_owned(), 0, 600, 0, generation)?;
+            let frame = actor.render_page("test-pdf".to_owned(), 0, 600, 0)?;
             assert!(frame.data.starts_with(b"\x89PNG\r\n\x1a\n"));
 
-            let rotated = actor.render_page("test-pdf".to_owned(), 0, 600, 90, generation)?;
+            let rotated = actor.render_page("test-pdf".to_owned(), 0, 600, 90)?;
             assert!(rotated.width > rotated.height);
 
             let hits = actor.search_document_pages("test-pdf".to_owned(), "nonexistent".to_owned())?;
@@ -3355,7 +3309,7 @@ mod tests {
             let edited_path = dir.join("edited.pdf");
             doc.save(&edited_path)?;
             actor.open_document("test-pdf".to_owned(), edited_path)?;
-            let edited = actor.render_page("test-pdf".to_owned(), 0, 600, 0, generation)?;
+            let edited = actor.render_page("test-pdf".to_owned(), 0, 600, 0)?;
             assert!(edited.width > edited.height);
 
             actor.close_document("test-pdf".to_owned());
@@ -3942,8 +3896,7 @@ mod tests {
         )?;
         assert_eq!(meta.page_count, 1);
 
-        let generation = actor.next_generation();
-        let frame = actor.render_page("v062-locked-ok".to_owned(), 0, 600, 0, generation)?;
+        let frame = actor.render_page("v062-locked-ok".to_owned(), 0, 600, 0)?;
         assert!(frame.data.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         // 3. Visual PDF Diff detects 0% diff on identical docs and > 0% with PNG overlay on modified docs

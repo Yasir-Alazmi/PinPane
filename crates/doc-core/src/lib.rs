@@ -14,8 +14,7 @@ pub use cache::{ByteLruCache, ByteSized, DEFAULT_FRAME_CACHE_BYTES};
 pub use edit::{EditCapabilities, EditCapability, EditSessionMeta, EditSubFormat};
 pub use error::{DocError, DocResult};
 pub use model::{
-    DocumentEngine, DocumentFormat, DocumentMeta, PageDimension, RenderRequest, RenderedFrame,
-    SheetWindow,
+    DocumentEngine, DocumentFormat, DocumentMeta, PageDimension, RenderedFrame, SheetWindow,
 };
 pub use text::{
     DecodedTextDocument, LARGE_TEXT_WARNING_BYTES, LineEnding, MAX_EDITABLE_TEXT_BYTES,

@@ -243,10 +243,16 @@
       return;
     }
     const pagesToCheck = new Set<number>([cur, ...visibleMounted]);
-    for (const p of pagesToCheck) {
-      void ensureReadNotesForPage(p);
-      void ensureReadBlocksForPage(p);
-    }
+    // An edit makes a page's words out of date.
+    for (const p of pagesToCheck) void readNoteCacheKey(p);
+    // Pages that only fly past are not read: their words would hold up the picture of the last one.
+    const rest = setTimeout(() => {
+      for (const p of pagesToCheck) {
+        void ensureReadNotesForPage(p);
+        void ensureReadBlocksForPage(p);
+      }
+    }, 120);
+    return () => clearTimeout(rest);
   });
 
   function chooseTool(tool: PdfTool) {

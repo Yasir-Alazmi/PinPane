@@ -496,9 +496,8 @@ impl<'a> OpenPdf<'a> {
     }
 
     fn render(&self, page: usize, width_px: u32) -> DocResult<Vec<u8>> {
-        // The newest possible generation: scrolling in the viewer must not cancel this render.
         self.actor
-            .render_page(self.id.clone(), page, width_px, 0, u64::MAX)
+            .render_page(self.id.clone(), page, width_px, 0)
             .map(|frame| frame.data.to_vec())
     }
 }

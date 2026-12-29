@@ -88,14 +88,6 @@ pub struct RenderedFrame {
     pub data: Bytes,
 }
 
-/// Request parameters for rendering a page at a target scale and generation.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RenderRequest {
-    pub page_index: usize,
-    pub scale: f32,
-    pub generation: u64,
-}
-
 /// Windowed spreadsheet slice returned for virtualized 60fps UI tables.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
