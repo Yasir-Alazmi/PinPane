@@ -19,14 +19,19 @@ use crate::settings::PinPaneSettings;
 const CLASSES: &str = r"Software\Classes";
 /// How a file type names its thumbnail provider.
 const PROVIDER: &str = r"ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}";
-const BADGE: &[u8] = include_bytes!("../../crates/thumbs/badge.ico");
 
 /// Class ids in `crates/thumbs/src/lib.rs`, with the types each one draws.
-const DRAWN: [(&str, &[&str]); 4] = [
+const DRAWN: [(&str, &[&str]); 10] = [
     ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F60}", &["md", "markdown"]),
-    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}", &["txt", "log", "ini", "conf"]),
-    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}", &["json", "yaml", "yml", "toml"]),
-    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F63}", &["csv", "tsv"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F61}", &["txt"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F62}", &["log"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F63}", &["ini"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F64}", &["conf"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F65}", &["json"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F66}", &["yaml", "yml"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F67}", &["toml"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F68}", &["csv"]),
+    ("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F69}", &["tsv"]),
 ];
 
 pub fn sync(app: &AppHandle, settings: &PinPaneSettings) {
@@ -64,8 +69,7 @@ fn drawn_types(associations: &[FileAssociation]) -> Vec<String> {
 fn turn_on(classes: &str, folder: &Path, library: &[u8], types: &[String]) -> Result<bool, OverlayError> {
     let failed = |err: std::io::Error| OverlayError::PlatformFailure { detail: err.to_string() };
     fs::create_dir_all(folder).map_err(failed)?;
-    let library = place(folder, library, "dll").map_err(failed)?;
-    let badge = place(folder, BADGE, "ico").map_err(failed)?;
+    let library = place(folder, library).map_err(failed)?;
 
     let mut changed = false;
     let mut set = |key: &str, name: &str, value: &str| {
@@ -87,14 +91,14 @@ fn turn_on(classes: &str, folder: &Path, library: &[u8], types: &[String]) -> Re
             }
         }
     }
-    // Without this Explorer puts PinPane's whole icon on the picture.
+    // Without this Windows puts PinPane's icon on the picture. Empty means none.
     for name in types.iter().filter(|name| opens_with_us(classes, name)) {
-        set(name, "TypeOverlay", &badge.to_string_lossy())?;
+        set(name, "TypeOverlay", "")?;
     }
 
     // An older library may still be open in Explorer; the next start removes it.
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.path() != library && entry.path() != badge {
+        if entry.path() != library {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -114,15 +118,14 @@ fn turn_off(classes: &str, folder: &Path, types: &[String]) -> bool {
             let key = format!(r"{classes}\.{ext}\{PROVIDER}");
             if matches!(read_registry(&key, ""), [Some(current), _] if current == class) {
                 delete_user_registry_key(&key);
-                changed = true;
             }
         }
         delete_user_registry_key(&format!(r"{classes}\CLSID\{class}"));
+        changed = true;
     }
-    for name in types {
-        let key = format!(r"{classes}\{name}");
-        if matches!(read_registry(&key, "TypeOverlay"), [Some(badge), _] if Path::new(&badge).starts_with(folder)) {
-            delete_user_registry_value(&key, "TypeOverlay");
+    if changed {
+        for name in types.iter().filter(|name| opens_with_us(classes, name)) {
+            delete_user_registry_value(&format!(r"{classes}\{name}"), "TypeOverlay");
         }
     }
     // Fails while Explorer still has the library open; the next start tries again.
@@ -131,9 +134,9 @@ fn turn_off(classes: &str, folder: &Path, types: &[String]) -> bool {
 }
 
 /// Writes the file under a name made from its content, so a new one never replaces an open one.
-fn place(folder: &Path, bytes: &[u8], ext: &str) -> std::io::Result<PathBuf> {
+fn place(folder: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let hash = blake3::hash(bytes).to_hex();
-    let path = folder.join(format!("{}.{ext}", hash.get(..16).unwrap_or_default()));
+    let path = folder.join(format!("{}.dll", hash.get(..16).unwrap_or_default()));
     if fs::read(&path).ok().as_deref() != Some(bytes) {
         fs::write(&path, bytes)?;
     }
@@ -219,7 +222,7 @@ mod tests {
         assert!(trial.on(b"one"));
         assert_eq!(fs::read(trial.library()).unwrap_or_default(), b"one");
         assert_eq!(trial.provider("md").as_deref(), Some(DRAWN[0].0));
-        assert_eq!(trial.provider("tsv").as_deref(), Some(DRAWN[3].0));
+        assert_eq!(trial.provider("tsv").as_deref(), Some("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F69}"));
         assert!(!trial.on(b"one"));
     }
 
@@ -242,17 +245,16 @@ mod tests {
         trial.on(b"one");
         assert_eq!(trial.provider("md").as_deref(), Some(other));
         assert_eq!(trial.provider("csv"), None);
-        assert_eq!(trial.provider("json").as_deref(), Some(DRAWN[2].0));
+        assert_eq!(trial.provider("json").as_deref(), Some("{7C1F3E52-64B8-4D0A-9E37-B1A50C2D4F65}"));
         trial.off();
         assert_eq!(trial.provider("md").as_deref(), Some(other));
     }
 
     #[test]
-    fn the_badge_goes_only_on_types_that_open_with_pinpane() {
-        let trial = Trial::new("badge");
+    fn the_app_icon_goes_only_from_types_that_open_with_pinpane() {
+        let trial = Trial::new("icon");
         trial.on(b"one");
-        let badge = trial.get("Text Document", "TypeOverlay").unwrap_or_default();
-        assert!(fs::read(badge).is_ok_and(|bytes| bytes == BADGE));
+        assert_eq!(trial.get("Text Document", "TypeOverlay").as_deref(), Some(""));
         assert_eq!(trial.get("Someone Else", "TypeOverlay"), None);
     }
 
@@ -281,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_leaves_photos_and_pdf_files_alone() {
+    fn photos_and_pdf_files_keep_the_app_icon() {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or_default();
         let associations = serde_json::from_value::<Vec<FileAssociation>>(config["bundle"]["fileAssociations"].clone());
@@ -293,6 +295,11 @@ mod tests {
     fn the_library_answers_to_these_classes() {
         let source = include_str!("../../crates/thumbs/src/lib.rs");
         assert!(source.contains("0x7c1f_3e52_64b8_4d0a_9e37_b1a5_0c2d_4f60"));
+        let names: Vec<_> = source.lines().filter(|l| l.starts_with("    (Kind::")).collect();
+        assert_eq!(names.len(), DRAWN.len());
+        for ((class, extensions), line) in DRAWN.iter().zip(names) {
+            assert!(line.contains(&format!("\"{}\"", extensions[0].to_uppercase())), "{class} {line}");
+        }
     }
 
     #[test]

@@ -18,8 +18,9 @@ type GetClass = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_
 const CLASS_BASE: u128 = 0x7c1f_3e52_64b8_4d0a_9e37_b1a5_0c2d_4f60;
 const MARKDOWN: u128 = 0;
 const TEXT: u128 = 1;
-const DATA: u128 = 2;
-const TABLE: u128 = 3;
+const LOG: u128 = 2;
+const DATA: u128 = 5;
+const TABLE: u128 = 8;
 
 fn library() -> Result<GetClass> {
     let path = match std::env::var_os("PINPANE_THUMBS_DLL") {
@@ -103,5 +104,14 @@ fn files_that_are_not_text_are_refused() {
     assert!(picture(TEXT, b"", 256).is_err());
     assert!(picture(MARKDOWN, b"PK\x03\x04\0\0\0", 256).is_err());
     assert!(picture(TABLE, b"\n\n", 256).is_err());
-    assert!(picture(9, b"text", 256).is_err());
+    assert!(picture(10, b"text", 256).is_err());
+}
+
+/// Windows never tells the library what the file is called, so each type has a class of its own.
+#[test]
+fn each_type_carries_its_own_name() -> Result<()> {
+    for size in [48, 256] {
+        assert!(picture(TEXT, b"one", size)? != picture(LOG, b"one", size)?, "{size}");
+    }
+    Ok(())
 }

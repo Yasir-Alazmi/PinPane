@@ -77,7 +77,7 @@ Part of the app, with its own page in **Settings → Quick wheel**. Press `Alt` 
 - Off until you turn it on. While waiting in the background it uses about 6 MB of memory.
 
 ### File Pictures in Explorer (Windows)
-- Markdown, text, JSON, YAML, TOML and CSV files show a picture of their first lines instead of a plain icon, with a small PinPane badge. Arabic files are drawn right to left.
+- Markdown, text, JSON, YAML, TOML and CSV files show a picture of their first lines instead of a plain icon, with the type named in a corner: tables in green, data files in purple, text in grey. Arabic files are drawn right to left.
 - Another program that already draws a type keeps it. Windows draws the pictures in a process of its own and keeps them on your PC, as it does for photos.
 - On in the installed app, off in the portable and `.msi` ones. The switch is in **Settings → Appearance**, and the uninstaller of the installed app removes it all. With the portable or `.msi` app, turn the switch off before you remove it.
 

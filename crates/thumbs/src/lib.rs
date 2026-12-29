@@ -30,10 +30,21 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitia
 use windows::Win32::UI::Shell::{IThumbnailProvider, IThumbnailProvider_Impl, WTS_ALPHATYPE, WTSAT_RGB};
 use windows_core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
-/// The last digit names the kind of file: Windows gives a stream, never the name.
-/// `src-tauri/src/thumbnails.rs` registers the same four.
+/// The last digit names the type of file: Windows gives a stream, never the name.
+/// `src-tauri/src/thumbnails.rs` registers the same ones.
 const CLASS_BASE: u128 = 0x7c1f_3e52_64b8_4d0a_9e37_b1a5_0c2d_4f60;
-const KINDS: [Kind; 4] = [Kind::Markdown, Kind::Text, Kind::Data, Kind::Table];
+const TYPES: [(Kind, &str); 10] = [
+    (Kind::Markdown, "MD"),
+    (Kind::Text, "TXT"),
+    (Kind::Text, "LOG"),
+    (Kind::Data, "INI"),
+    (Kind::Data, "CONF"),
+    (Kind::Data, "JSON"),
+    (Kind::Data, "YAML"),
+    (Kind::Data, "TOML"),
+    (Kind::Table, "CSV"),
+    (Kind::Table, "TSV"),
+];
 
 /// The first page never needs more, and a folder of large logs stays quick.
 const READ_MAX: usize = 64 * 1024;
@@ -44,13 +55,14 @@ static LIVE: AtomicIsize = AtomicIsize::new(0);
 #[implement(IThumbnailProvider, IInitializeWithStream)]
 struct Provider {
     kind: Kind,
+    name: &'static str,
     source: RefCell<Option<String>>,
 }
 
 impl Provider {
-    fn new(kind: Kind) -> Self {
+    fn new((kind, name): (Kind, &'static str)) -> Self {
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Self { kind, source: RefCell::new(None) }
+        Self { kind, name, source: RefCell::new(None) }
     }
 }
 
@@ -120,7 +132,7 @@ impl IThumbnailProvider_Impl for Provider_Impl {
         }
         let source = self.source.try_borrow().map_err(|_| E_FAIL)?;
         let page = page(self.kind, source.as_deref().ok_or(E_UNEXPECTED)?).ok_or(E_FAIL)?;
-        let drawn = draw::draw(self.kind, &page, size.clamp(16, 1024))?;
+        let drawn = draw::draw(self.kind, self.name, &page, size.clamp(16, 1024))?;
         // SAFETY: checked above; Windows owns both and now the bitmap too.
         unsafe {
             *bitmap = drawn;
@@ -131,7 +143,7 @@ impl IThumbnailProvider_Impl for Provider_Impl {
 }
 
 #[implement(IClassFactory)]
-struct Factory(Kind);
+struct Factory((Kind, &'static str));
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(&self, outer: Ref<'_, IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
@@ -170,11 +182,11 @@ pub unsafe extern "system" fn DllGetClassObject(
         *out = null_mut();
         (*class).to_u128()
     };
-    let kind = class.checked_sub(CLASS_BASE).and_then(|n| usize::try_from(n).ok()).and_then(|n| KINDS.get(n));
-    let Some(kind) = kind else {
+    let wanted = class.checked_sub(CLASS_BASE).and_then(|n| usize::try_from(n).ok()).and_then(|n| TYPES.get(n));
+    let Some(wanted) = wanted else {
         return CLASS_E_CLASSNOTAVAILABLE;
     };
-    let factory: IClassFactory = Factory(*kind).into();
+    let factory: IClassFactory = Factory(*wanted).into();
     // SAFETY: checked above.
     unsafe { factory.query(iid, out) }
 }

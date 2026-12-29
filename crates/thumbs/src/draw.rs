@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -39,13 +39,13 @@ const MARGIN: f32 = 14.0;
 /// Width to height of the page, close to A4.
 const SHAPE: f32 = 0.77;
 
-/// One colour for each kind, so a folder can be told apart before it is read.
+/// The colours people know these from: green for tables, as in Excel. Blue, red and orange are kept
+/// for Word, PDF and PowerPoint files.
 const fn accent(kind: Kind) -> u32 {
     match kind {
-        Kind::Markdown => 0x0B_7A55,
-        Kind::Text => 0x5B_6B7C,
-        Kind::Data => 0x25_63EB,
-        Kind::Table => 0xB4_5309,
+        Kind::Markdown | Kind::Text => 0x64_748B,
+        Kind::Data => 0x7C_3AED,
+        Kind::Table => 0x15_803D,
     }
 }
 
@@ -63,7 +63,7 @@ fn color(rgb: u32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: part(16), g: part(8), b: part(0), a }
 }
 
-pub fn draw(kind: Kind, page: &Page, size: u32) -> Result<HBITMAP> {
+pub fn draw(kind: Kind, name: &str, page: &Page, size: u32) -> Result<HBITMAP> {
     let (w, h) = ((size as f32 * SHAPE) as i32, size as i32);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -83,7 +83,7 @@ pub fn draw(kind: Kind, page: &Page, size: u32) -> Result<HBITMAP> {
         let dc = CreateCompatibleDC(None);
         let drawn = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).and_then(|bitmap| {
             let before = SelectObject(dc, bitmap.into());
-            let painted = paint(dc, (w, h), kind, page);
+            let painted = paint(dc, (w, h), kind, name, page);
             SelectObject(dc, before);
             if painted.is_err() {
                 let _ = DeleteObject(bitmap.into());
@@ -106,7 +106,7 @@ struct Canvas {
     wash: ID2D1SolidColorBrush,
 }
 
-fn paint(dc: HDC, (w, h): (i32, i32), kind: Kind, page: &Page) -> Result<()> {
+fn paint(dc: HDC, (w, h): (i32, i32), kind: Kind, name: &str, page: &Page) -> Result<()> {
     let units = page_units(h as u32);
     // SAFETY: plain COM calls; the arguments outlive them.
     unsafe {
@@ -138,7 +138,8 @@ fn paint(dc: HDC, (w, h): (i32, i32), kind: Kind, page: &Page) -> Result<()> {
             Page::Lines(lines) => canvas.lines(lines),
             Page::Table(rows) => canvas.table(rows),
         }
-        .and_then(|()| canvas.frame());
+        .and_then(|()| canvas.frame(units / h as f32))
+        .and_then(|()| canvas.name(name, units / h as f32));
         let ended = canvas.target.EndDraw(None, None);
         drawn.and(ended)
     }
@@ -191,7 +192,7 @@ impl Canvas {
         let code = self.font(w!("Consolas"), 9.5, false)?;
         let only_code = lines.iter().all(|l| l.style == Style::Code);
         let (left, right) = (MARGIN, self.right - MARGIN);
-        let mut y = 18.0;
+        let mut y = 22.0;
         let mut after_code = false;
         for line in lines {
             if after_code && line.style != Style::Code {
@@ -242,7 +243,7 @@ impl Canvas {
         let rtl = rows.first().is_some_and(|head| head.iter().any(|cell| is_rtl(cell)));
         let bold = self.font(w!("Segoe UI"), 10.5, true)?;
         let plain = self.font(w!("Segoe UI"), 10.5, false)?;
-        let (left, right, top) = (8.0, self.right - 8.0, 14.0);
+        let (left, right, top) = (8.0, self.right - 8.0, 18.0);
         let width = (right - left) / columns as f32;
         self.fill(left, top, right, top + ROW, &self.wash);
         let mut y = top;
@@ -276,8 +277,8 @@ impl Canvas {
     }
 
     /// The coloured edge, and the end of the page fading out instead of cutting a line in half.
-    fn frame(&self) -> Result<()> {
-        self.fill(0.0, 0.0, self.right, 6.0, &self.accent);
+    fn frame(&self, pixel: f32) -> Result<()> {
+        self.fill(0.0, 0.0, self.right, (4.0 * pixel).max(10.0), &self.accent);
         let top = self.bottom - 26.0;
         let stops = [
             D2D1_GRADIENT_STOP { position: 0.0, color: color(PAPER, 0.0) },
@@ -294,6 +295,26 @@ impl Canvas {
             let area = D2D_RECT_F { left: 0.0, top, right: self.right, bottom: self.bottom };
             self.target.FillRectangle(&area, &fade);
         }
+        Ok(())
+    }
+
+    /// The type, on the left: on the right Windows puts the icon of the app that opens the file.
+    fn name(&self, name: &str, pixel: f32) -> Result<()> {
+        // Still readable when the picture is small.
+        let height = (14.0 * pixel).max(26.0);
+        let text = self.layout(name, &self.font(w!("Segoe UI"), height * 0.62, true)?, self.right, false)?;
+        let mut size = DWRITE_TEXT_METRICS::default();
+        // SAFETY: plain COM call.
+        unsafe { text.GetMetrics(&mut size)? };
+        let gap = (3.0 * pixel).max(4.5);
+        let (top, pad, corner) = (self.bottom - gap - height, height * 0.275, height * 0.22);
+        let rect = D2D_RECT_F { left: gap, top, right: gap + size.width + 2.0 * pad, bottom: top + height };
+        // SAFETY: called between BeginDraw and EndDraw.
+        let paper = unsafe {
+            self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect, radiusX: corner, radiusY: corner }, &self.accent);
+            self.target.CreateSolidColorBrush(&color(PAPER, 1.0), None)?
+        };
+        self.put(&text, gap + pad, top + (height - size.height) / 2.0, &paper);
         Ok(())
     }
 }
