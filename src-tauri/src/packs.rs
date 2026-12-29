@@ -1118,7 +1118,6 @@ impl PackManager {
         Ok((meta, None))
     }
 
-    #[cfg(windows)]
     #[must_use]
     pub fn office_ready(&self) -> bool {
         self.ready_binary(SidecarPack::Office).is_ok()
@@ -1132,7 +1131,6 @@ impl PackManager {
     }
 
     /// Convert DOCX, PPTX or XLSX to PDF and return its place in the cache.
-    #[cfg(windows)]
     pub fn office_pdf(
         &self,
         path: &Path,

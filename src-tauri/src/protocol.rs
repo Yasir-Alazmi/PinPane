@@ -75,6 +75,12 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
             None => error_response(StatusCode::NOT_FOUND, "no such preview"),
         };
     }
+    if let Some(id) = uri.path().strip_prefix("/peek/") {
+        return match crate::library::peek_png(id) {
+            Some(png) => ok_binary_response("image/png", png.to_vec()),
+            None => error_response(StatusCode::NOT_FOUND, "no such preview"),
+        };
+    }
     #[cfg(windows)]
     if uri.path() == "/print" {
         let mut page = ok_binary_response("text/html; charset=utf-8", crate::print::current_page());

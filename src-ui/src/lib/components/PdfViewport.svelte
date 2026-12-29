@@ -372,6 +372,7 @@
     if (!rootEl && !scroller) return;
 
     const ro = new ResizeObserver(() => {
+      if (scroller && scroller.clientWidth !== viewportWidth) keepPlace(scroller);
       if (rootEl) rootWidth = rootEl.clientWidth;
       if (scroller) {
         viewportWidth = scroller.clientWidth;
@@ -395,6 +396,19 @@
     }
     return () => ro.disconnect();
   });
+
+  /** Pages change height with the window, so the same line must be found again after. */
+  function keepPlace(scroller: HTMLElement) {
+    const slot = slotRefs[untrack(() => tab.currentPage)];
+    if (!slot || !viewportMeasured || pendingPdfRestore) return;
+    const before = slot.getBoundingClientRect();
+    const share = (scroller.getBoundingClientRect().top - before.top) / before.height;
+    suppressObserverUntil = performance.now() + 350;
+    void tick().then(() => {
+      const now = slot.getBoundingClientRect();
+      scroller.scrollTop += now.top - scroller.getBoundingClientRect().top + share * now.height;
+    });
+  }
 
   function getEffectiveDims(pageIndex: number): { widthPt: number; heightPt: number } {
     const dims = tab.meta.pageDimensions;
@@ -769,6 +783,8 @@
   });
 
   function handleWindowKeyDown(e: KeyboardEvent) {
+    // Under the start page.
+    if (rootRef?.closest('[inert]')) return;
     if (e.key === 'Escape' && zoomMenuOpen) {
       zoomMenuOpen = false;
       return;

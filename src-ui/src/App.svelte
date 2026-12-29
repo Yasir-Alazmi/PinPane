@@ -9,6 +9,7 @@
   import Notices from './lib/components/Notices.svelte';
   import SearchBox from './lib/components/SearchBox.svelte';
   import type { SettingsTab } from './lib/components/SettingsModal.svelte';
+  import { loadRecent, samePath as isSamePath, saveRecent } from './lib/library';
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
     applyWindowPreset,
@@ -97,9 +98,6 @@
     type WindowStateInfo,
   } from './lib/types';
 
-  const RECENT_STORAGE_KEY = 'pinpane-recent-files';
-  const MAX_RECENT_FILES = 5;
-
   const LAST_CHECK_KEY = 'pinpane-last-check';
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -159,7 +157,10 @@
   let markdownTelemetry = $state<MarkdownTelemetry | null>(null);
   let imageTelemetry = $state<ImageTelemetry | null>(null);
 
-  let recentFiles = $state<RecentFileEntry[]>(loadRecentFiles());
+  let recentFiles = $state.raw<RecentFileEntry[]>(loadRecent());
+  /** The start page lies over the open documents, which keep their place and unsaved work. */
+  let homeOpen = $state(false);
+  let searchAsked = $state(0);
   let statusNotice = $state<{ text: string; tone: 'error' | 'info' } | null>(null);
   let statusToastTimer: ReturnType<typeof setTimeout> | null = null;
   let searchInputRef = $state<HTMLInputElement | null>(null);
@@ -342,7 +343,7 @@
   let pdfDiffEnabled = $state(false);
   let pdfDiffOverlay = $state<PdfDiffOverlayState | null>(null);
 
-  let sessionReady = false;
+  let sessionReady = $state(false);
   let startupOpenArrival = false;
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -398,6 +399,7 @@
   }
 
   function handleToggleSplitView() {
+    homeOpen = false;
     if (splitEnabled) {
       splitEnabled = false;
       activePane = 'primary';
@@ -414,6 +416,7 @@
   }
 
   async function handleOpenInSplitView(docId: string) {
+    homeOpen = false;
     splitEnabled = true;
     if (docId === activeTabId) {
       activePane = 'primary';
@@ -502,8 +505,10 @@
   let locale = $derived(language.locale);
   let isRtl = $derived(locale === 'ar');
   let strings = $derived(language.strings);
+  let homeShown = $derived(homeOpen || (!activeTab && !splitEnabled));
+
   let isChromeShown = $derived(
-    chromeVisible || !settings.autoHideChrome || activeTabEdit.editMode || hasDirtyTabs,
+    homeShown || chromeVisible || !settings.autoHideChrome || activeTabEdit.editMode || hasDirtyTabs,
   );
 
   let activeMatchPage = $derived(
@@ -519,38 +524,33 @@
     return target;
   });
 
-  function loadRecentFiles(): RecentFileEntry[] {
-    try {
-      const raw = localStorage.getItem(RECENT_STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.slice(0, MAX_RECENT_FILES);
-    } catch {
-      return [];
-    }
-  }
-
   function rememberRecentFile(entry: RecentFileEntry) {
-    const next = [entry, ...recentFiles.filter((r) => r.path !== entry.path)].slice(
-      0,
-      MAX_RECENT_FILES,
-    );
-    recentFiles = next;
-    try {
-      localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage error
-    }
+    const old = recentFiles.find((r) => isSamePath(r.path, entry.path));
+    recentFiles = saveRecent([
+      { ...old, ...entry, openedAt: Date.now() },
+      ...recentFiles.filter((r) => r !== old),
+    ]);
   }
 
-  function clearRecentFiles() {
-    recentFiles = [];
-    try {
-      localStorage.removeItem(RECENT_STORAGE_KEY);
-    } catch {
-      // Ignore storage error
-    }
+  /** The start page offers to go on from the page each file was left at. */
+  function rememberProgress() {
+    let changed = false;
+    const next = recentFiles.map((file) => {
+      const tab = tabs.find(
+        (t) => t.hydrated !== false && isPagedTab(t) && isSamePath(t.meta.path, file.path),
+      );
+      if (!tab || (file.page === tab.currentPage && file.pageCount === tab.meta.pageCount)) return file;
+      changed = true;
+      return { ...file, page: tab.currentPage, pageCount: tab.meta.pageCount };
+    });
+    if (changed) recentFiles = saveRecent(next);
+  }
+
+  function showHome(search = false) {
+    rememberProgress();
+    homeOpen = true;
+    if (searchOpen) void closeSearchBox();
+    searchAsked = search ? searchAsked + 1 : 0;
   }
 
   // The words arrive in their own file, so the old language stays until the new one is here.
@@ -638,6 +638,7 @@
     if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       sessionSaveTimer = null;
+      rememberProgress();
       void saveSessionState(serializeSession()).catch(() => undefined);
     }, 350);
   }
@@ -648,6 +649,7 @@
       sessionSaveTimer = null;
     }
     if (!sessionReady || !isTauriRuntime()) return undefined;
+    rememberProgress();
     return saveSessionState(serializeSession()).catch(() => undefined);
   }
 
@@ -718,10 +720,6 @@
     }
   });
 
-  function isSamePath(a: string, b: string): boolean {
-    return a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase();
-  }
-
   function viewStateToTabPatch(vs: SavedTabViewState | null | undefined) {
     if (!vs) return {};
     return {
@@ -790,6 +788,7 @@
   }
 
   async function handleSelectTab(id: string) {
+    homeOpen = false;
     activeTabId = id;
     const chosen = tabs.find((t) => t.meta.id === id);
     let effectiveId = id;
@@ -901,7 +900,11 @@
     return text.includes('PDF_PASSWORD_REQUIRED');
   }
 
-  async function handleOpenPath(filePath: string, password?: string | null): Promise<boolean> {
+  async function handleOpenPath(
+    filePath: string,
+    password?: string | null,
+    resume = false,
+  ): Promise<boolean> {
     startupOpenArrival = true;
     const existingLocal = tabs.find((t) => isSamePath(t.meta.path, filePath));
     if (existingLocal) {
@@ -910,6 +913,7 @@
       } else {
         await handleSelectTab(existingLocal.meta.id);
       }
+      homeOpen = false;
       clearStatusNotice();
       return true;
     }
@@ -923,12 +927,15 @@
       const existing = tabs.find((t) => t.meta.id === meta.id || isSamePath(t.meta.path, meta.path));
       if (existing) {
         await handleSelectTab(existing.meta.id);
+        homeOpen = false;
         clearStatusNotice();
         return true;
       }
       const newTab: OpenTab = {
         meta,
-        currentPage: 0,
+        currentPage: resume
+          ? Math.min(recentFiles[0]?.page ?? 0, Math.max(0, meta.pageCount - 1))
+          : 0,
         zoomWidthPx: Math.round(840 * (settings.pdfDefaultZoomPercent / 100)),
         zoomMode: settings.pdfZoomMode,
         zoomPercent: settings.pdfDefaultZoomPercent,
@@ -951,6 +958,7 @@
       if (isTauriRuntime()) {
         overlay = await syncEditFocusOverride(false).catch(() => overlay);
       }
+      homeOpen = false;
       clearStatusNotice();
       return true;
     } catch (err) {
@@ -1047,7 +1055,7 @@
       if (splitEnabled && activeTabId && secondaryTabId === activeTabId) {
         secondaryTabId = tabs.find((t) => t.meta.id !== activeTabId)?.meta.id ?? null;
       }
-      if (next && next.hydrated === false) {
+      if (next && next.hydrated === false && !homeOpen) {
         await hydrateTab(next);
       }
       const nextActiveId = activeTabId;
@@ -1270,6 +1278,7 @@
   }
 
   async function handleToggleEditMode(docId: string) {
+    homeOpen = false;
     const state = getTabEdit(docId);
     if (state.editMode) {
       await handleRequestExitEdit(docId);
@@ -1279,6 +1288,10 @@
   }
 
   async function openSearchBox() {
+    if (homeShown) {
+      searchAsked += 1;
+      return;
+    }
     if (!activeTab || activeTab.meta.format === 'image') return;
     searchOpen = true;
     overlay = await setSearchFocusOverride(true);
@@ -1438,7 +1451,7 @@
   }
 
   function handleKeyDown(e: KeyboardEvent) {
-    const targetTabId = focusedTabId;
+    const targetTabId = homeShown ? null : focusedTabId;
     const activeCtrl = targetTabId ? getTabEditorController(targetTabId) : undefined;
     const activeEditingWithEditor = Boolean(
       targetTabId &&
@@ -1487,6 +1500,9 @@
         e.preventDefault();
         void openSearchBox();
       }
+    } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'k' && !activeEditingWithEditor) {
+      e.preventDefault();
+      showHome(true);
     } else if (e.ctrlKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       void handlePickFile();
@@ -1632,7 +1648,8 @@
                   ? restoredTabs.find((t) => isSamePath(t.meta.path, saved.activePath as string))
                   : undefined) ?? restoredTabs[0];
               activeTabId = chosen.meta.id;
-              await hydrateTab(chosen);
+              // Earlier files wait as tabs; none is read before it is asked for.
+              homeOpen = true;
             }
           }
         }
@@ -1759,7 +1776,7 @@
   onmouseleave={() => {
     if (
       settings.autoHideChrome &&
-      tabs.length > 0 &&
+      !homeShown &&
       !searchOpen &&
       !settingsOpen &&
       !menuOpen &&
@@ -1793,7 +1810,12 @@
 
   <TitleTabBar
     {tabs}
-    {activeTabId}
+    activeTabId={homeShown ? null : activeTabId}
+    {homeShown}
+    onHome={() => {
+      if (homeOpen && activeTabId) void handleSelectTab(activeTabId);
+      else showHome();
+    }}
     {overlay}
     {windowState}
     visible={isChromeShown}
@@ -1936,7 +1958,7 @@
                   {strings.recentFiles}
                 </div>
                 <div class="pin-card-group">
-                  {#each recentFiles as recent}
+                  {#each recentFiles.slice(0, 5) as recent (recent.path)}
                     <button
                       type="button"
                       onclick={() => {
@@ -2161,7 +2183,7 @@
   {/snippet}
 
   <!-- Visual PDF Diff Bar (lazy-loaded only when comparing two PDFs in Split View) -->
-  {#if pdfDiffEnabled && canCompareSplitPdfs && activeTab && secondaryTab && PdfVisualDiffBarComp}
+  {#if !homeShown && pdfDiffEnabled && canCompareSplitPdfs && activeTab && secondaryTab && PdfVisualDiffBarComp}
     <PdfVisualDiffBarComp
       leftDocId={activeTab.meta.id}
       rightDocId={secondaryTab.meta.id}
@@ -2190,17 +2212,8 @@
 
   <!-- Main Workspace Viewport -->
   <section class="flex-1 min-h-0 overflow-hidden relative">
-    {#if !activeTab && !splitEnabled}
-      {#await import('./lib/components/StartPage.svelte') then { default: StartPage }}
-        <StartPage
-          {strings}
-          {recentFiles}
-          onPickFile={() => void handlePickFile()}
-          onOpenPath={(path) => void handleOpenPath(path)}
-          onClearRecent={clearRecentFiles}
-        />
-      {/await}
-    {:else if splitEnabled}
+    <div class="h-full w-full" inert={homeShown}>
+    {#if splitEnabled}
       <div bind:this={splitContainerRef} class="h-full w-full flex overflow-hidden">
         <!-- Pane 1 (Primary) -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -2373,17 +2386,46 @@
     {:else}
       {@render renderDocumentPane(activeTab, 'primary')}
     {/if}
+    </div>
+    <!-- A file opened from outside must not wait for a start page nobody sees. -->
+    {#if homeShown && sessionReady}
+      <div class="absolute inset-0">
+        {#await import('./lib/components/StartPage.svelte') then { default: StartPage }}
+          <StartPage
+            {strings}
+            {locale}
+            {settings}
+            {recentFiles}
+            {searchAsked}
+            onPickFile={() => void handlePickFile()}
+            onOpenPath={(path) => void handleOpenPath(path, null, true)}
+            onClearRecent={() => {
+              recentFiles = saveRecent([]);
+            }}
+            onUpdateSettings={async (patch) => {
+              settings = await updateSettings({ ...settings, ...patch });
+            }}
+            onOpenPacks={() => void openSettingsModal('packs')}
+            onTypingFocusChange={(focused) => {
+              void setSearchFocusOverride(focused).then((next) => {
+                overlay = next;
+              });
+            }}
+          />
+        {/await}
+      </div>
+    {/if}
   </section>
 
   <!-- Unified 24px Bottom Status Bar -->
   <StatusBar
-    activeTab={statusTab}
+    activeTab={homeShown ? null : statusTab}
     {overlay}
     {windowState}
     visible={!windowState.isFullscreen && isChromeShown}
     {isRtl}
     {strings}
-    editMode={activeTabEdit.editMode}
+    editMode={!homeShown && activeTabEdit.editMode}
     editDirty={activeTabEdit.isDirty}
     {sheetTelemetry}
     {markdownTelemetry}

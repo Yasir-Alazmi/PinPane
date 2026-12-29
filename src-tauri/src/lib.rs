@@ -2,12 +2,14 @@ mod commands;
 mod edit_commands;
 #[cfg(windows)]
 mod explorer;
+mod library;
 mod main_window;
 mod pack_catalog;
 mod pack_commands;
 mod packs;
 mod pdf_edit_commands;
 mod pdf_view_commands;
+mod preview;
 mod protocol;
 #[cfg(windows)]
 mod print;
@@ -110,6 +112,10 @@ pub fn run() {
             commands::open_document,
             commands::close_document,
             commands::read_sheet_window,
+            library::library_folders,
+            library::list_folder,
+            library::describe_files,
+            library::peek_file,
             commands::read_markdown_text,
             commands::search_pdf_page,
             commands::search_document_pages,

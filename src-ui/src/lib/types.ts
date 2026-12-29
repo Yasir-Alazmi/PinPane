@@ -219,6 +219,12 @@ export interface PinPaneSettings {
   githubUpdateToken: string;
   lastOpenDirectory: string;
   lastOpenFilter: OpenFilterCategory;
+  /** `null` means Documents, Downloads and Desktop. */
+  libraryFolders: string[] | null;
+  startLayout: 'library' | 'cover';
+  startShowRecent: boolean;
+  startShowFolders: boolean;
+  startRecentCount: number;
 }
 
 export const DEFAULT_SETTINGS: PinPaneSettings = {
@@ -257,6 +263,11 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   githubUpdateToken: '',
   lastOpenDirectory: '',
   lastOpenFilter: 'all_supported',
+  libraryFolders: null,
+  startLayout: 'library',
+  startShowRecent: true,
+  startShowFolders: true,
+  startRecentCount: 4,
 };
 
 /** Same names as `Target` in crates/convert. */
@@ -355,6 +366,10 @@ export interface RecentFileEntry {
   path: string;
   title: string;
   format: DocumentFormat;
+  openedAt?: number;
+  /** Where reading stopped, for files that have pages. */
+  page?: number;
+  pageCount?: number;
 }
 
 export type PackKind = 'sidecarBinary' | 'builtinLazy' | 'comingSoon';

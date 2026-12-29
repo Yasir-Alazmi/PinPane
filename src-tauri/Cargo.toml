@@ -15,6 +15,7 @@ tauri-build.workspace = true
 base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
+convert = { path = "../crates/convert" }
 doc-core = { path = "../crates/doc-core" }
 engine-pdf = { path = "../crates/engine-pdf" }
 engine-sheet = { path = "../crates/engine-sheet" }
@@ -41,7 +42,6 @@ zip.workspace = true
 tauri-plugin-updater.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-convert = { path = "../crates/convert" }
 webview2-com = "0.39"
 windows-core = "0.62"
 

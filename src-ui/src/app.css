@@ -38,6 +38,17 @@
   --pin-accent-text: #047857;
   --pin-accent-contrast: #ffffff;
 
+  /* Behind white words: the light theme's own green, in both themes. */
+  --pin-accent-strong: #047857;
+
+  --pin-type-pdf: #c62828;
+  --pin-type-sheet: #15803d;
+  --pin-type-word: #1d5fbf;
+  --pin-type-slides: #c2410c;
+  --pin-type-image: #0f766e;
+  --pin-type-data: #7c3aed;
+  --pin-type-text: #64748b;
+
   --pin-amber: #d97706;
   --pin-amber-soft: rgb(217 119 6 / 0.12);
   --pin-amber-border: rgb(217 119 6 / 0.35);

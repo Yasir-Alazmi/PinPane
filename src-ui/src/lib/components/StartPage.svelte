@@ -1,111 +1,810 @@
 <script lang="ts">
+  import { onMount, tick, untrack } from 'svelte';
+  import { open } from '@tauri-apps/plugin-dialog';
   import type { UiStrings } from '../i18n';
-  import type { RecentFileEntry } from '../types';
+  import {
+    dayText,
+    describeFiles,
+    folderOf,
+    libraryFolders,
+    listFolder,
+    samePath,
+    searchable,
+    withoutExtension,
+    type FolderListing,
+    type LibraryFile,
+    type LibraryFolder,
+  } from '../library';
+  import type { DocumentFormat, PinPaneSettings, RecentFileEntry } from '../types';
+  import CustomiseStart from './CustomiseStart.svelte';
+  import FileBadge from './FileBadge.svelte';
+  import FileCard from './FileCard.svelte';
+  import FilePicture from './FilePicture.svelte';
+  import FolderView from './FolderView.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
     strings: UiStrings;
+    locale: string;
+    settings: PinPaneSettings;
     recentFiles: RecentFileEntry[];
+    /** Goes up each time the search key asks for the search box. */
+    searchAsked: number;
     onPickFile: () => void;
     onOpenPath: (path: string) => void;
     onClearRecent: () => void;
+    onUpdateSettings: (patch: Partial<PinPaneSettings>) => Promise<void>;
+    onOpenPacks: () => void;
+    onTypingFocusChange: (focused: boolean) => void;
   }
 
-  let { strings, recentFiles, onPickFile, onOpenPath, onClearRecent }: Props = $props();
+  let {
+    strings,
+    locale,
+    settings,
+    recentFiles,
+    searchAsked,
+    onPickFile,
+    onOpenPath,
+    onClearRecent,
+    onUpdateSettings,
+    onOpenPacks,
+    onTypingFocusChange,
+  }: Props = $props();
 
-  function parentHint(fullPath: string): string {
-    const normalized = fullPath.replaceAll('\\', '/');
-    const parts = normalized.split('/').filter(Boolean);
-    if (parts.length <= 1) return '';
-    return parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join('/');
+  const MAX_FOUND = 50;
+
+  interface Found {
+    name: string;
+    path: string;
+    format: DocumentFormat;
   }
+
+  let words = $derived(strings.home);
+  let folders = $state.raw<LibraryFolder[]>([]);
+  let foldersLoaded = $state(false);
+  /** The first folder that has something to show, under the recent files. */
+  let shelf = $state.raw<{ folder: LibraryFolder; listing: FolderListing } | null>(null);
+  let onDisk = $state.raw(new Map<string, LibraryFile | null>());
+  let view = $state.raw<'start' | 'recent' | LibraryFolder[]>('start');
+  let customising = $state(false);
+  let query = $state('');
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let searchFiles = $state.raw<LibraryFile[] | null>(null);
+
+  let present = $derived(recentFiles.filter((file) => onDisk.get(file.path) !== null));
+  let latest = $derived(settings.startShowRecent ? present.slice(0, settings.startRecentCount) : []);
+  let hero = $derived(settings.startLayout === 'library' ? latest[0] : undefined);
+  let shelfFiles = $derived(
+    [...(shelf?.listing.files ?? [])].sort((a, b) => b.modifiedMs - a.modifiedMs).slice(0, 6),
+  );
+  let openFolder = $derived(Array.isArray(view) ? view.at(-1) : undefined);
+  let found = $derived.by<Found[]>(() => {
+    const parts = searchable(query).split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return [];
+    const seen = new Set<string>();
+    const all = [
+      ...present.map((file) => ({ name: file.title, path: file.path, format: file.format })),
+      ...(searchFiles ?? []),
+    ];
+    return all
+      .filter((file) => {
+        const key = file.path.replaceAll('\\', '/').toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        const name = searchable(file.name);
+        return parts.every((part) => name.includes(part));
+      })
+      .slice(0, MAX_FOUND);
+  });
+
+  function folderName(folder: LibraryFolder): string {
+    return folder.place ? words.places[folder.place] : folder.name;
+  }
+
+  function parentName(path: string): string {
+    const known = folders.find((folder) => path.length > folder.path.length && samePath(path.slice(0, path.lastIndexOf(folder.path.includes('\\') ? '\\' : '/')), folder.path));
+    return known ? folderName(known) : folderOf(path);
+  }
+
+  function note(file: RecentFileEntry): string {
+    const place = parentName(file.path);
+    return file.openedAt ? `${place} · ${dayText(file.openedAt, locale)}` : place;
+  }
+
+  function reached(file: RecentFileEntry): string {
+    return file.page !== undefined && file.pageCount !== undefined && file.pageCount > 1
+      ? words.reachedPage(file.page + 1, file.pageCount)
+      : note(file);
+  }
+
+  async function refresh() {
+    const paths = recentFiles.map((file) => file.path);
+    void describeFiles(paths).then((files) => {
+      onDisk = new Map(paths.map((path, at) => [path, files[at]]));
+    });
+    folders = await libraryFolders().catch(() => []);
+    foldersLoaded = true;
+    searchFiles = null;
+    if (query) void readForSearch();
+    for (const folder of folders) {
+      if (folder.missing) continue;
+      const listing = await listFolder(folder.path).catch(() => null);
+      if (listing && listing.files.length > 0) {
+        shelf = { folder, listing };
+        return;
+      }
+    }
+    shelf = null;
+  }
+
+  async function readForSearch() {
+    const lists = await Promise.all(folders.map((f) => listFolder(f.path).catch(() => null)));
+    searchFiles = lists.flatMap((list) => list?.files ?? []);
+  }
+
+  async function changeSettings(patch: Partial<PinPaneSettings>) {
+    await onUpdateSettings(patch);
+    if ('libraryFolders' in patch) await refresh();
+  }
+
+  async function addFolder() {
+    const picked = await open({ directory: true });
+    if (typeof picked !== 'string' || folders.some((folder) => samePath(folder.path, picked))) return;
+    await changeSettings({ libraryFolders: [...folders.map((folder) => folder.path), picked] });
+  }
+
+  function show(next: typeof view) {
+    query = '';
+    view = next;
+  }
+
+  onMount(() => {
+    void refresh();
+    return () => onTypingFocusChange(false);
+  });
+
+  $effect(() => {
+    if (searchAsked === 0) return;
+    // A folder has no search box.
+    if (untrack(() => Array.isArray(view))) view = 'start';
+    void tick().then(() => searchInput?.focus());
+  });
 </script>
 
-<div class="h-full w-full flex items-center justify-center p-4 overflow-y-auto" style="background-color: var(--pin-canvas);">
-  <div class="max-w-[440px] w-full flex flex-col items-center text-center gap-4">
-    <div class="flex flex-col items-center gap-1.5">
-      <div
-        class="w-11 h-11 rounded-xl border flex items-center justify-center"
-        style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
-      >
-        <Icon name="pinpane" size={22} />
-      </div>
-      <h1 class="text-lg font-bold tracking-tight">{strings.appName}</h1>
-      <p class="text-xs leading-snug max-w-[360px]" style="color: var(--pin-text-muted);">
-        {strings.welcomeSubtitle}
-      </p>
-    </div>
+<svelte:window onfocus={() => void refresh()} />
 
-    <!-- Primary Drop & Open Card -->
-    <div
-      class="w-full rounded-xl border border-dashed px-4 py-5 flex flex-col items-center gap-2.5"
-      style="background-color: var(--pin-surface); border-color: var(--pin-border);"
-    >
-      <span style="color: var(--pin-accent-text);">
-        <Icon name="upload" size={20} />
-      </span>
-      <div class="text-xs font-semibold">{strings.dropCueTitle}</div>
-      <p class="text-[11px]" style="color: var(--pin-text-subtle);">
-        {strings.dropCueSubtitle}
-      </p>
-      <button
-        type="button"
-        onclick={onPickFile}
-        class="mt-1 h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-95"
-        style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-      >
-        <Icon name="plus" size={14} />
-        <span>{strings.openFile}</span>
-        <span class="mono-data text-[10px] opacity-80">Ctrl+O</span>
+{#snippet searchBox()}
+  <div class="search" role="search">
+    <Icon name="search" size={17} />
+    <input
+      bind:this={searchInput}
+      bind:value={query}
+      type="search"
+      placeholder={words.searchHint}
+      aria-label={words.searchHint}
+      onfocus={() => onTypingFocusChange(true)}
+      onblur={() => onTypingFocusChange(false)}
+      oninput={() => {
+        if (searchFiles === null) {
+          searchFiles = [];
+          void readForSearch();
+        }
+      }}
+      onkeydown={(e) => {
+        if (e.key === 'Enter' && found.length > 0) onOpenPath(found[0].path);
+        else if (e.key === 'Escape' && query) {
+          e.stopPropagation();
+          query = '';
+        }
+      }}
+    />
+    <button type="button" onclick={onPickFile} title={`${strings.openFile} (Ctrl+O)`}>
+      <Icon name="fileAdd" size={17} /><span>{strings.openFile}</span>
+    </button>
+  </div>
+{/snippet}
+
+{#snippet fileRow(file: Found, detail: string, missing = false)}
+  <button type="button" class="row" class:missing title={file.path} onclick={() => onOpenPath(file.path)}>
+    <span class="badge"><FileBadge name={file.name} format={file.format} /></span>
+    <span class="grow"><bdi>{withoutExtension(file.name)}</bdi></span>
+    <span class="detail">{detail}</span>
+  </button>
+{/snippet}
+
+{#snippet folderRows()}
+  <section>
+    <h2>{words.myFolders}</h2>
+    {#each folders as folder (folder.path)}
+      <button type="button" class="row" class:missing={folder.missing} title={folder.path} onclick={() => show([folder])}>
+        <Icon name="folder" size={17} />
+        <span class="grow"><bdi>{folderName(folder)}</bdi></span>
+        {#if folder.missing}<span class="detail">{words.missing}</span>{/if}
+        <span class="arrow"><Icon name="chevronRight" size={15} /></span>
       </button>
-      <div class="text-[10.5px] pt-1" style="color: var(--pin-text-subtle);">
-        {strings.supportedSummary}
-      </div>
-    </div>
+    {/each}
+    <button type="button" class="row add" onclick={() => void addFolder()}>
+      <Icon name="plus" size={17} /><span class="grow">{words.addFolder}</span>
+    </button>
+  </section>
+{/snippet}
 
-    <!-- Recent Files (Max 5) -->
-    {#if recentFiles.length > 0}
-      <div class="w-full text-start space-y-1.5">
-        <div class="flex items-center justify-between px-1 text-[11px]">
-          <span class="inline-flex items-center gap-1.5 font-semibold" style="color: var(--pin-text-muted);">
-            <Icon name="history" size={12} />
-            <span>{strings.recentFiles}</span>
-          </span>
+{#snippet customiseButton()}
+  <button type="button" class="customise" aria-expanded={customising} onclick={() => (customising = !customising)} title={words.customise}>
+    <Icon name="palette" size={16} /><span>{words.customise}</span>
+  </button>
+{/snippet}
+
+{#snippet welcome()}
+  <section class="welcome">
+    <h2>{words.nothingYet}</h2>
+    <p>{strings.welcomeSubtitle}</p>
+    <button type="button" class="primary" onclick={onPickFile}>{strings.openFile}</button>
+    <small>{strings.supportedSummary}</small>
+  </section>
+{/snippet}
+
+<div class="page">
+  {#if settings.startLayout === 'library'}
+    <nav aria-label={words.title}>
+      <button type="button" aria-current={view === 'start' ? 'page' : undefined} onclick={() => show('start')}>
+        <Icon name="grid" size={16} />{words.start}
+      </button>
+      <button type="button" aria-current={view === 'recent' ? 'page' : undefined} onclick={() => show('recent')}>
+        <Icon name="history" size={16} />{words.recent}
+      </button>
+      {#if settings.startShowFolders}
+        <h2>{words.myFolders}</h2>
+        {#each folders as folder (folder.path)}
           <button
             type="button"
-            onclick={onClearRecent}
-            class="text-[10.5px] cursor-pointer hover:underline"
-            style="color: var(--pin-text-subtle);"
+            class:missing={folder.missing}
+            title={folder.path}
+            aria-current={Array.isArray(view) && view[0].path === folder.path ? 'page' : undefined}
+            onclick={() => show([folder])}
           >
-            {strings.clearRecent}
+            <Icon name="folder" size={16} /><bdi>{folderName(folder)}</bdi>
           </button>
-        </div>
-        <div class="pin-card-group overflow-hidden">
-          {#each recentFiles as recent (recent.path)}
-            <button
-              type="button"
-              onclick={() => onOpenPath(recent.path)}
-              title={recent.path}
-              class="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-start text-xs cursor-pointer transition-colors hover:bg-[var(--pin-hover)]"
-            >
-              <span class="flex items-center gap-2 min-w-0">
-                <span
-                  class="mono-data text-[9.5px] font-semibold px-1.5 py-0.5 rounded shrink-0"
-                  style="background-color: var(--pin-control-bg); color: var(--pin-text-muted);"
-                >
-                  {recent.format.slice(0, 3).toUpperCase()}
-                </span>
-                <span class="truncate font-medium" style="color: var(--pin-text);">
-                  {recent.title}
-                </span>
-              </span>
-              <span class="truncate text-[10.5px] mono-data max-w-36" style="color: var(--pin-text-subtle);">
-                {parentHint(recent.path)}
-              </span>
-            </button>
-          {/each}
+        {/each}
+        <button type="button" onclick={() => void addFolder()}><Icon name="plus" size={16} />{words.addFolder}</button>
+      {/if}
+      <button type="button" class="last" onclick={onOpenPacks}><Icon name="packs" size={16} />{words.addons}</button>
+    </nav>
+  {/if}
+
+  <div class="main">
+    {#if openFolder}
+      <FolderView
+        folder={openFolder}
+        title={folderName(openFolder)}
+        {strings}
+        {locale}
+        onBack={() => {
+          if (Array.isArray(view)) show(view.length > 1 ? view.slice(0, -1) : 'start');
+        }}
+        onEnter={(folder) => {
+          if (Array.isArray(view)) show([...view, folder]);
+        }}
+        {onOpenPath}
+      />
+    {:else}
+      <div class="scroll">
+        {#if settings.startLayout === 'cover'}
+          <div class="band" class:flat={query || latest.length === 0 || view !== 'start'}>
+            <div class="bandhead">
+              <h1>{words.whatToday}</h1>
+              {@render customiseButton()}
+            </div>
+            {@render searchBox()}
+          </div>
+        {:else}
+          <div class="top">{@render searchBox()}{@render customiseButton()}</div>
+        {/if}
+
+        <div class="body" class:cover={settings.startLayout === 'cover'}>
+          {#if query.trim()}
+            <section aria-live="polite">
+              <h2>{words.found(found.length)}</h2>
+              {#each found as file (file.path)}
+                {@render fileRow(file, parentName(file.path))}
+              {/each}
+              <p class="quiet">{words.searchScope}</p>
+            </section>
+          {:else if view === 'recent'}
+            <section>
+              <div class="head">
+                <h2>{words.recent}</h2>
+                {#if recentFiles.length > 0}
+                  <button type="button" class="link" onclick={onClearRecent}>{strings.clearRecent}</button>
+                {/if}
+              </div>
+              {#each recentFiles as file (file.path)}
+                {@const missing = onDisk.get(file.path) === null}
+                {@render fileRow(
+                  { name: file.title, path: file.path, format: file.format },
+                  missing ? words.missing : note(file),
+                  missing,
+                )}
+              {:else}
+                <p class="quiet">{words.nothingYet}</p>
+              {/each}
+            </section>
+          {:else}
+            {#if settings.startShowRecent && latest.length === 0}
+              {@render welcome()}
+            {:else if hero}
+              <section>
+                <div class="head">
+                  <h2>{words.continueTitle}</h2>
+                  {#if present.length > latest.length}
+                    <button type="button" class="link" onclick={() => show('recent')}>{words.allRecent}</button>
+                  {/if}
+                </div>
+                <div class="resume">
+                  <button type="button" class="hero" title={hero.path} onclick={() => onOpenPath(hero.path)}>
+                    <span class="about">
+                      <span><FileBadge name={hero.title} format={hero.format} /></span>
+                      <strong><bdi>{withoutExtension(hero.title)}</bdi></strong>
+                      <span class="where">{reached(hero)}</span>
+                      <span class="primary">{words.continueReading}</span>
+                    </span>
+                    <span class="heropicture">
+                      <FilePicture name={hero.title} path={hero.path} format={hero.format} stamp={onDisk.get(hero.path)?.modifiedMs} badge={false} />
+                    </span>
+                  </button>
+                  <div class="cards three">
+                    {#each latest.slice(1) as file (file.path)}
+                      <FileCard name={file.title} path={file.path} format={file.format} note={note(file)} stamp={onDisk.get(file.path)?.modifiedMs} onOpen={() => onOpenPath(file.path)} />
+                    {/each}
+                  </div>
+                </div>
+              </section>
+            {:else if latest.length > 0}
+              <div class="film">
+                {#each latest as file, at (file.path)}
+                  <div class:big={at === 0}>
+                    <FileCard snug name={file.title} path={file.path} format={file.format} note={at === 0 ? reached(file) : note(file)} stamp={onDisk.get(file.path)?.modifiedMs} onOpen={() => onOpenPath(file.path)} />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+
+            {#if settings.startShowFolders && foldersLoaded}
+              {#if shelf && settings.startLayout === 'library'}
+                {@const folder = shelf.folder}
+                <section>
+                  <div class="head">
+                    <h2><bdi>{folderName(folder)}</bdi></h2>
+                    <span class="quiet">{words.files(shelf.listing.files.length)}</span>
+                    <button type="button" class="link" onclick={() => show([folder])}>{words.openFolder}</button>
+                  </div>
+                  <div class="cards six">
+                    {#each shelfFiles as file (file.path)}
+                      <FileCard name={file.name} path={file.path} format={file.format} stamp={file.modifiedMs} note={file.onlineOnly ? words.onlineOnly : ''} onOpen={() => onOpenPath(file.path)} />
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+              <div class:onlysmall={settings.startLayout === 'library'}>{@render folderRows()}</div>
+            {/if}
+          {/if}
         </div>
       </div>
     {/if}
   </div>
+
+  {#if customising}
+    <CustomiseStart
+      {settings}
+      {folders}
+      {strings}
+      {folderName}
+      onChange={(patch) => void changeSettings(patch)}
+      onAddFolder={() => void addFolder()}
+      onClose={() => (customising = false)}
+    />
+  {/if}
 </div>
+
+<style>
+  .page {
+    position: relative;
+    display: flex;
+    height: 100%;
+    background: var(--pin-canvas);
+  }
+  .main {
+    min-width: 0;
+    flex: 1;
+  }
+  .scroll {
+    height: 100%;
+    overflow-y: auto;
+  }
+  button {
+    cursor: pointer;
+  }
+  bdi {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  h2 {
+    font-size: 15.5px;
+    font-weight: 700;
+  }
+
+  nav {
+    display: flex;
+    width: 200px;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    padding: 10px 8px;
+    background: var(--pin-chrome);
+  }
+  nav h2 {
+    padding: 14px 10px 6px;
+    color: var(--pin-text-muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  nav button {
+    display: flex;
+    min-height: 34px;
+    align-items: center;
+    gap: 10px;
+    padding: 0 10px;
+    border-radius: 7px;
+    color: var(--pin-text);
+    font-size: 13px;
+    text-align: start;
+  }
+  nav button:hover {
+    background: var(--pin-hover);
+  }
+  nav button[aria-current] {
+    background: var(--pin-accent-soft);
+    color: var(--pin-accent-text);
+    font-weight: 600;
+  }
+  nav .last {
+    margin-top: auto;
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 16px 26px 0;
+  }
+  .search {
+    display: flex;
+    min-width: 0;
+    height: 38px;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    padding-inline: 12px 4px;
+    border: 1px solid var(--pin-border);
+    border-radius: 9px;
+    background: var(--pin-card);
+    color: var(--pin-text-muted);
+  }
+  .search:focus-within {
+    border-color: var(--pin-accent);
+  }
+  .search input {
+    min-width: 0;
+    height: 100%;
+    flex: 1;
+    background: none;
+    color: var(--pin-text);
+    font-size: 13.5px;
+    outline: none;
+  }
+  .search input::placeholder {
+    color: var(--pin-text-muted);
+  }
+  .search button,
+  .customise {
+    display: flex;
+    height: 30px;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 7px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12.5px;
+  }
+  .search button:hover,
+  .customise:hover {
+    background: var(--pin-hover);
+  }
+  .customise {
+    color: var(--pin-accent-text);
+  }
+
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 30px;
+    padding: 22px 26px 32px;
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .head .link {
+    margin-inline-start: auto;
+  }
+  .link {
+    color: var(--pin-accent-text);
+    font-size: 12.5px;
+  }
+  .link:hover {
+    text-decoration: underline;
+  }
+  .quiet {
+    color: var(--pin-text-muted);
+    font-size: 12px;
+  }
+
+  .resume {
+    display: grid;
+    grid-template-columns: minmax(290px, 5fr) 6fr;
+    gap: 24px;
+    align-items: start;
+  }
+  .hero {
+    display: flex;
+    min-width: 0;
+    min-height: 236px;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 18px;
+    border-radius: 10px;
+    background: var(--pin-accent-soft);
+    text-align: start;
+  }
+  .about {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .about strong {
+    display: -webkit-box;
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 18px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+  .about bdi {
+    white-space: normal;
+  }
+  .where {
+    color: var(--pin-text-muted);
+    font-size: 12.5px;
+  }
+  .heropicture {
+    width: 46%;
+    max-width: 156px;
+    flex-shrink: 0;
+    align-self: center;
+  }
+  .primary {
+    margin-top: auto;
+    padding: 8px 15px;
+    border-radius: 7px;
+    background: var(--pin-accent-strong);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .cards {
+    display: grid;
+    gap: 20px;
+  }
+  .three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .six {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .row {
+    display: flex;
+    width: 100%;
+    min-height: 40px;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid var(--pin-border-subtle);
+    font-size: 13px;
+    text-align: start;
+  }
+  .row:hover {
+    background: var(--pin-hover);
+  }
+  .badge {
+    width: 46px;
+    flex-shrink: 0;
+  }
+  .grow {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .detail {
+    overflow: hidden;
+    max-width: 45%;
+    color: var(--pin-text-muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .missing {
+    color: var(--pin-text-muted);
+  }
+  .add {
+    border: 0;
+    color: var(--pin-accent-text);
+  }
+  .arrow:dir(rtl) {
+    scale: -1 1;
+  }
+  .onlysmall {
+    display: none;
+  }
+
+  .band {
+    padding: 26px 36px 128px;
+    background: #0a3f2e;
+  }
+  :global(.dark) .band {
+    background: #07291f;
+  }
+  .band.flat {
+    padding-bottom: 26px;
+  }
+  .bandhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    color: #fff;
+  }
+  .bandhead h1 {
+    font-size: 25px;
+    font-weight: 700;
+  }
+  .band .customise {
+    color: #d5efe4;
+  }
+  .band .customise:hover {
+    background: rgb(255 255 255 / 0.1);
+  }
+  .band .search {
+    max-width: 760px;
+    height: 50px;
+    border-color: transparent;
+    border-radius: 11px;
+    padding-inline: 16px 9px;
+  }
+  .band .search input {
+    font-size: 15px;
+  }
+  .cover {
+    padding-inline: 36px;
+  }
+  .film {
+    display: flex;
+    align-items: flex-end;
+    gap: 28px;
+    margin: -126px -10px 0;
+    padding: 6px 10px 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .film > div {
+    width: 132px;
+    flex-shrink: 0;
+  }
+  .film > .big {
+    width: 184px;
+  }
+
+  .welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 36px 20px;
+    border: 1px dashed var(--pin-border-strong);
+    border-radius: 12px;
+    text-align: center;
+  }
+  .welcome p,
+  .welcome small {
+    max-width: 42ch;
+    color: var(--pin-text-muted);
+    font-size: 12.5px;
+  }
+  .welcome .primary {
+    margin-block: 6px;
+  }
+
+  @media (max-width: 940px) {
+    .resume {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 720px) {
+    nav,
+    .customise span,
+    .search button span {
+      display: none;
+    }
+    .onlysmall {
+      display: block;
+    }
+    .top {
+      padding: 12px 14px 0;
+    }
+    .body,
+    .cover {
+      gap: 24px;
+      padding: 16px 14px 24px;
+    }
+    .six {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .cards {
+      gap: 14px;
+    }
+    .hero {
+      min-height: 180px;
+      padding: 14px;
+    }
+    .heropicture {
+      max-width: 118px;
+    }
+    .band {
+      padding: 14px 14px 96px;
+    }
+    .band.flat {
+      padding-bottom: 16px;
+    }
+    .bandhead {
+      margin-bottom: 8px;
+    }
+    .bandhead h1 {
+      font-size: 19px;
+    }
+    .band .search {
+      height: 42px;
+    }
+    .film {
+      gap: 16px;
+      margin-top: -92px;
+    }
+    .film > div {
+      width: 100px;
+    }
+    .film > .big {
+      width: 122px;
+    }
+  }
+</style>

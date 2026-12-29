@@ -3,11 +3,14 @@
   import { isTauriRuntime } from '../ipc';
   import type { UiStrings } from '../i18n';
   import type { OpenTab, OverlayState, WindowPreset, WindowStateInfo } from '../types';
+  import FileBadge from './FileBadge.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
     tabs: OpenTab[];
     activeTabId: string | null;
+    homeShown: boolean;
+    onHome: () => void;
     overlay: OverlayState;
     windowState: WindowStateInfo;
     visible: boolean;
@@ -48,6 +51,8 @@
   let {
     tabs,
     activeTabId,
+    homeShown,
+    onHome,
     overlay,
     windowState,
     visible,
@@ -124,10 +129,6 @@
   $effect(() => {
     onMenuOpenChange?.(presetOpen || overlayMenuOpen || moreOpen || tabContextMenu !== null);
   });
-
-  function formatBadge(format: string): string {
-    return format.slice(0, 3).toUpperCase();
-  }
 
   function computeAnchoredPos(trigger: HTMLButtonElement | null, menuWidth: number) {
     if (!trigger) return { top: 42, left: 8 };
@@ -297,14 +298,18 @@
 >
   <!-- Start: Brand Emblem, Connected Tabs, + Open Button & Empty Drag Region -->
   <div class="flex items-center min-w-0 flex-1 h-full gap-1" data-tauri-drag-region>
-    <span
-      class="inline-flex items-center justify-center w-6 h-6 rounded-md shrink-0"
-      style="color: var(--pin-accent-text);"
-      aria-hidden="true"
-      data-tauri-drag-region
+    <button
+      type="button"
+      data-no-drag
+      onclick={onHome}
+      aria-pressed={homeShown}
+      aria-label={strings.home.title}
+      title={`${strings.home.title} (Ctrl+K)`}
+      class={`h-7 px-2 gap-1.5 text-xs font-semibold shrink-0 ${homeShown ? 'pin-btn-active' : 'pin-btn-ghost'}`}
     >
-      <Icon name="pinpane" size={15} />
-    </span>
+      <Icon name="grid" size={14} />
+      <span class="hidden min-[720px]:inline">{strings.home.title}</span>
+    </button>
 
     {#if tabs.length > 0}
       <div
@@ -357,13 +362,8 @@
                   <Icon name="edit" size={10} />
                 </span>
               {/if}
-              <span
-                class="hidden sm:inline-block text-[9.5px] leading-none px-1 py-0.5 rounded font-semibold mono-data shrink-0"
-                style={isActive || tabEditing
-                  ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
-                  : 'background-color: var(--pin-control-bg); color: var(--pin-text-subtle);'}
-              >
-                {formatBadge(tab.meta.format)}
+              <span class="hidden sm:inline-flex shrink-0">
+                <FileBadge name={tab.meta.title} format={tab.meta.format} />
               </span>
               <span class="truncate">{tab.meta.title}</span>
             </button>

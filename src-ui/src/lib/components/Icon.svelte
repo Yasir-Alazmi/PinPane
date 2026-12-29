@@ -95,7 +95,9 @@
     | 'fileWord'
     | 'form'
     | 'signature'
-    | 'redact';
+    | 'redact'
+    | 'folder'
+    | 'cloud';
 
   interface Props {
     name: IconName;
@@ -197,6 +199,10 @@
   {:else if name === 'singlePage'}
     <rect x="5" y="3" width="14" height="18" rx="2" />
     <path d="M9 8h6M9 12h6M9 16h4" />
+  {:else if name === 'folder'}
+    <path d="M3.5 7a2 2 0 0 1 2-2h3.6a2 2 0 0 1 1.5.7L12 7.3h6.5a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+  {:else if name === 'cloud'}
+    <path d="M7 18.5a4.5 4.5 0 0 1-.4-9 5.8 5.8 0 0 1 11.1 1.4 3.9 3.9 0 0 1-.4 7.6z" />
   {:else if name === 'grid'}
     <rect x="4" y="4" width="6.5" height="6.5" rx="1.2" />
     <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2" />

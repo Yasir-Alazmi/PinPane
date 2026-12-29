@@ -80,6 +80,7 @@ pub fn leave(app: &AppHandle) {
         return;
     }
     state.close_all_documents();
+    crate::library::forget_peeks();
     // The exit check stopped the Office pack for good; the wheel may still need it.
     state.packs.cancel_shutdown();
 }

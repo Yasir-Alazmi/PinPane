@@ -552,6 +552,49 @@ export interface UiStrings {
   splitEmptySubtitle: string;
   splitSelectTabPlaceholder: string;
   splitSameDocEditingHint: string;
+  home: {
+    title: string;
+    start: string;
+    recent: string;
+    allRecent: string;
+    myFolders: string;
+    addFolder: string;
+    addons: string;
+    places: Record<'documents' | 'downloads' | 'desktop', string>;
+    whatToday: string;
+    searchHint: string;
+    searchScope: string;
+    found: (count: number) => string;
+    continueTitle: string;
+    continueReading: string;
+    reachedPage: (page: number, count: number) => string;
+    nothingYet: string;
+    files: (count: number) => string;
+    otherFiles: (count: number) => string;
+    allFolders: (count: number) => string;
+    openFolder: string;
+    back: string;
+    newestFirst: string;
+    byName: string;
+    missing: string;
+    onlineOnly: string;
+    folderEmpty: string;
+    folderMissing: string;
+    folderDenied: string;
+    customise: string;
+    layout: string;
+    library: string;
+    libraryHint: string;
+    cover: string;
+    coverHint: string;
+    shown: string;
+    showRecent: string;
+    showFolders: string;
+    recentCount: string;
+    removeFolder: (name: string) => string;
+    removeFolderHint: string;
+    original: string;
+  };
 }
 
 export interface Language {

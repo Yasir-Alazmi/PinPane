@@ -53,6 +53,12 @@ pub struct PinPaneSettings {
     pub github_update_token: String,
     pub last_open_directory: String,
     pub last_open_filter: String,
+    /// Folders on the start page. Nothing chosen yet means the usual ones.
+    pub library_folders: Option<Vec<String>>,
+    pub start_layout: String,
+    pub start_show_recent: bool,
+    pub start_show_folders: bool,
+    pub start_recent_count: u8,
 }
 
 /// Whether an installer put this copy here. A portable copy changes nothing in Windows unasked.
@@ -99,6 +105,11 @@ impl Default for PinPaneSettings {
             github_update_token: String::new(),
             last_open_directory: String::new(),
             last_open_filter: "all_supported".to_owned(),
+            library_folders: None,
+            start_layout: "library".to_owned(),
+            start_show_recent: true,
+            start_show_folders: true,
+            start_recent_count: 4,
         }
     }
 }
@@ -163,6 +174,10 @@ impl PinPaneSettings {
         ) {
             self.last_open_filter = "all_supported".to_owned();
         }
+        if !matches!(self.start_layout.as_str(), "library" | "cover") {
+            self.start_layout = "library".to_owned();
+        }
+        self.start_recent_count = self.start_recent_count.clamp(1, 12);
         if !is_usable_trigger(self.wheel_trigger) {
             self.wheel_trigger = DEFAULT_WHEEL_TRIGGER;
         }
@@ -404,6 +419,17 @@ mod tests {
         assert_eq!(stays(true, false, true), cfg!(windows));
         assert!(!stays(true, false, false));
         assert!(!stays(false, true, true));
+    }
+
+    #[test]
+    fn start_page_choices_stay_in_range() {
+        let odd = PinPaneSettings {
+            start_layout: "bench".to_owned(),
+            start_recent_count: 0,
+            ..PinPaneSettings::default()
+        }
+        .sanitized();
+        assert_eq!((odd.start_layout.as_str(), odd.start_recent_count), ("library", 1));
     }
 
     #[test]

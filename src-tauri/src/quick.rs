@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use convert::{Addon, Engines, Kind, Target, is_extra, kind_of, needs_addon};
+use convert::{Addon, Engines, Target, is_extra, kind_of, needs_addon};
 use doc_core::{DocError, DocResult, DocumentFormat};
 use overlay_os::MonitorBounds;
 use overlay_os::drag::{DragEvent, DropEvent};
@@ -21,6 +21,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::settings::PinPaneSettings;
 use crate::state::AppState;
+use crate::preview::{self, Preview};
 use crate::{explorer, main_window, print, thumbnails};
 
 pub const LABEL: &str = "quick";
@@ -39,11 +40,6 @@ const IDLE_BEFORE_UNLOAD: Duration = Duration::from_secs(60);
 const IDLE_AFTER_USE: Duration = Duration::from_secs(10 * 60);
 const RESULT_WITHOUT_FOCUS: Duration = Duration::from_secs(8);
 const PREVIEW_WIDTH_PX: u32 = 360;
-const MAX_PREVIEW_IMAGE_BYTES: u64 = 60 * 1024 * 1024;
-const MAX_PREVIEW_SHEET_BYTES: u64 = 5 * 1024 * 1024;
-const PREVIEW_TEXT_BYTES: u64 = 64 * 1024;
-const PREVIEW_ROWS: usize = 12;
-const PREVIEW_COLUMNS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -55,20 +51,6 @@ enum Phase {
     /// `nameless`: letters a PDF draws without saying which they are.
     Done { name: String, nameless: usize },
     Failed { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind", content = "text")]
-enum Preview {
-    None,
-    /// The page loads it from `pinpane://…/quick/<session id>`.
-    Image,
-    Text(String),
-    /// Needs the Office pack to run first, so it waits for a click.
-    Office,
-    Locked,
-    /// Lives only in the cloud; reading it would start a download.
-    Cloud,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -428,7 +410,7 @@ fn begin(app: &AppHandle, mut paths: Vec<PathBuf>, dragging: bool) -> bool {
     drop(session);
     let handle = app.clone();
     std::thread::spawn(move || {
-        let (preview, png) = build_preview(&handle, &first, false);
+        let (preview, png) = preview::build(&handle, &first, PREVIEW_WIDTH_PX, false);
         set_preview(&handle, id, preview, png);
     });
     true
@@ -723,75 +705,6 @@ fn is_writable(dir: &Path) -> bool {
     ok && std::fs::remove_file(&probe).is_ok()
 }
 
-/// Files kept online only (OneDrive and others) must not be downloaded for a mere preview.
-fn is_online_only(path: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const OFFLINE: u32 = 0x1000;
-    const RECALL_ON_OPEN: u32 = 0x4_0000;
-    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-    std::fs::metadata(path)
-        .is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0)
-}
-
-fn build_preview(app: &AppHandle, path: &Path, run_office: bool) -> (Preview, Vec<u8>) {
-    if is_online_only(path) {
-        return (Preview::Cloud, Vec::new());
-    }
-    let state = app.state::<AppState>();
-    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
-    let text = |body: DocResult<String>| match body {
-        Ok(body) if !body.trim().is_empty() => Preview::Text(body),
-        _ => Preview::None,
-    };
-    let picture = |src: &Path| match convert::thumbnail(&state.pdf_actor, src, PREVIEW_WIDTH_PX) {
-        Ok(png) => (Preview::Image, png),
-        Err(err) if err.to_string().contains("PDF_PASSWORD_REQUIRED") => (Preview::Locked, Vec::new()),
-        Err(_) => (Preview::None, Vec::new()),
-    };
-    match kind_of(path) {
-        Some(Kind::Pdf | Kind::Audio | Kind::Video) => picture(path),
-        Some(Kind::Image | Kind::Svg | Kind::Photo) if size <= MAX_PREVIEW_IMAGE_BYTES => {
-            picture(path)
-        }
-        Some(Kind::Document) => {
-            let cfg = state.office_convert_config();
-            let pdf = if run_office {
-                state.packs.office_pdf(path, &cfg, app).ok()
-            } else {
-                state.packs.cached_office_pdf(path, &cfg)
-            };
-            match pdf {
-                Some(pdf) => picture(&pdf),
-                None if !run_office && state.packs.office_ready() => (Preview::Office, Vec::new()),
-                None => (Preview::None, Vec::new()),
-            }
-        }
-        Some(Kind::Workbook | Kind::OldWorkbook | Kind::Table) if size <= MAX_PREVIEW_SHEET_BYTES => {
-            let rows = engine_sheet::read_sheet_window(path, None, 0, PREVIEW_ROWS).map(|w| w.rows);
-            let lines = rows.map(|rows| rows.iter().map(|r| r.join("  ")).collect::<Vec<_>>());
-            (text(lines.map(|l| l.join("\n"))), Vec::new())
-        }
-        Some(Kind::Markdown | Kind::Text | Kind::Data) => (text(first_lines(path)), Vec::new()),
-        _ => (Preview::None, Vec::new()),
-    }
-}
-
-fn first_lines(path: &Path) -> DocResult<String> {
-    use std::io::Read;
-    let mut raw = Vec::new();
-    std::fs::File::open(path)?.take(PREVIEW_TEXT_BYTES).read_to_end(&mut raw)?;
-    // Cut at a line end: half a character at the end would make UTF-8 look like Windows-1256.
-    if raw.len() as u64 == PREVIEW_TEXT_BYTES
-        && let Some(end) = raw.iter().rposition(|b| *b == b'\n')
-    {
-        raw.truncate(end);
-    }
-    let text = engine_sheet::decode_csv_bytes(&raw);
-    // Machine-made JSON is often one endless line.
-    let short = |line: &str| line.chars().take(PREVIEW_COLUMNS).collect::<String>();
-    Ok(text.lines().take(PREVIEW_ROWS).map(short).collect::<Vec<_>>().join("\n"))
-}
-
 pub fn preview_png(app: &AppHandle, id: u64) -> Option<Vec<u8>> {
     let quick = app.state::<QuickState>();
     let session = quick.lock();
@@ -890,7 +803,7 @@ pub fn quick_office_preview(app: AppHandle) {
         .and_then(|s| s.paths.first().map(|p| (s.view.id, p.clone())));
     if let Some((id, path)) = first {
         std::thread::spawn(move || {
-            let (preview, png) = build_preview(&app, &path, true);
+            let (preview, png) = preview::build(&app, &path, PREVIEW_WIDTH_PX, true);
             set_preview(&app, id, preview, png);
         });
     }
@@ -985,20 +898,5 @@ mod tests {
         for color in overlay_os::drag_windows::SURFACE_COLORS {
             assert!(page.contains(&format!("--surface: #{color:06x};")), "{color:06x}");
         }
-    }
-
-    #[test]
-    fn long_text_is_cut_without_breaking_arabic() -> Result<(), Box<dyn std::error::Error>> {
-        let path = std::env::temp_dir().join(format!("pinpane_quick_{}.txt", std::process::id()));
-        std::fs::write(&path, "سطر عربي\n".repeat(20_000))?;
-        let text = first_lines(&path)?;
-        std::fs::remove_file(&path)?;
-        assert_eq!(text.lines().count(), PREVIEW_ROWS);
-        assert!(text.lines().all(|l| l == "سطر عربي"));
-        std::fs::write(&path, "س".repeat(20_000))?;
-        let line = first_lines(&path)?;
-        std::fs::remove_file(&path)?;
-        assert_eq!(line.chars().count(), PREVIEW_COLUMNS);
-        Ok(())
     }
 }

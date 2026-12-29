@@ -1,5 +1,14 @@
 import type { UiStrings } from './i18n';
 
+function countFiles(count: number): string {
+  const tail = count % 100;
+  if (count === 0) return 'لا ملفات';
+  if (count === 1) return 'ملف واحد';
+  if (count === 2) return 'ملفان';
+  if (tail >= 3 && tail <= 10) return `${count} ملفات`;
+  return tail < 3 ? `${count} ملف` : `${count} ملفًا`;
+}
+
 export const strings: UiStrings = {
   appName: 'PinPane',
   tagline: 'عارض المستندات والمرجع العائم',
@@ -788,4 +797,47 @@ export const strings: UiStrings = {
   splitEmptySubtitle: 'افتح مستنداً هنا أو اختر من الملفات الأخيرة أو التبويبات المفتوحة للمقارنة جنباً إلى جنب.',
   splitSelectTabPlaceholder: 'اختر تبويباً...',
   splitSameDocEditingHint: 'هذا المستند مفتوح للتحرير في اللوحة الأخرى.',
+  home: {
+    title: 'ملفاتي',
+    start: 'البداية',
+    recent: 'الأخيرة',
+    allRecent: 'كل الملفات الأخيرة',
+    myFolders: 'مجلداتي',
+    addFolder: 'إضافة مجلد',
+    addons: 'الإضافات',
+    places: { documents: 'المستندات', downloads: 'التنزيلات', desktop: 'سطح المكتب' },
+    whatToday: 'ماذا تفتح اليوم؟',
+    searchHint: 'ابحث عن ملف باسمه',
+    searchScope: 'البحث في الملفات الأخيرة والملفات الموجودة مباشرة داخل مجلداتك.',
+    found: (count) => (count === 0 ? 'لا يوجد ملف بهذا الاسم' : countFiles(count)),
+    continueTitle: 'أكمل من حيث توقفت',
+    continueReading: 'أكمل القراءة',
+    reachedPage: (page, count) => `وصلت إلى الصفحة ${page} من ${count}`,
+    nothingYet: 'الملفات التي تفتحها ستنتظرك هنا',
+    files: (count) => countFiles(count),
+    otherFiles: (count) => `هنا أيضًا ${countFiles(count)} من أنواع لا يفتحها PinPane.`,
+    allFolders: (count) => `عرض كل المجلدات (${count})`,
+    openFolder: 'فتح المجلد',
+    back: 'رجوع',
+    newestFirst: 'الأحدث',
+    byName: 'الاسم',
+    missing: 'غير موجود',
+    onlineOnly: 'ينزل عند الفتح',
+    folderEmpty: 'لا توجد هنا ملفات يفتحها PinPane.',
+    folderMissing: 'هذا المجلد لم يعد موجودًا هنا. ربما نُقل، أو أن القرص غير موصول.',
+    folderDenied: 'نظام ويندوز لا يسمح بقراءة هذا المجلد.',
+    customise: 'تخصيص البداية',
+    layout: 'الشكل',
+    library: 'مكتبة',
+    libraryHint: 'مجلداتك على الجانب، وملفاتك في الوسط.',
+    cover: 'غلاف',
+    coverHint: 'سطر بحث كبير، وآخر ما فتحت.',
+    shown: 'ما يظهر فيها',
+    showRecent: 'آخر ما فتحت',
+    showFolders: 'مجلداتي',
+    recentCount: 'عدد الملفات الأخيرة',
+    removeFolder: (name) => `إزالة ${name} من القائمة`,
+    removeFolderHint: 'الإزالة من هنا لا تحذف شيئًا من جهازك.',
+    original: 'الإعداد الأصلي',
+  },
 };
