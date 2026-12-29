@@ -10,6 +10,13 @@
   import SearchBox from './lib/components/SearchBox.svelte';
   import { sectionAskedFor, type SettingsSection } from './lib/settingsMap';
   import { libraryFolders, loadRecent, pickNewFolder, samePath as isSamePath, saveRecent } from './lib/library';
+  import {
+    extractFileTitle,
+    extractParentDirectory,
+    FILTER_EXTENSIONS,
+    FILTER_ORDER,
+    inferFilterCategory,
+  } from './lib/openFilters';
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
     applyWindowPreset,
@@ -27,10 +34,8 @@
     takePendingSettingsTab,
     getSettings,
     getWindowState,
-    installPack,
     installUpdate,
     isTauriRuntime,
-    listPacks,
     openDocument,
     refreshPackCatalog,
     resetSettings,
@@ -43,10 +48,8 @@
     setPackEnabled,
     setSearchFocusOverride,
     setSettingsFocusOverride,
-    stopPackRuntime,
     syncEditFocusOverride,
     takePendingOpenPaths,
-    uninstallPack,
     updateSettings,
     windowClose,
     windowMinimize,
@@ -74,6 +77,7 @@
     writePdfAsWord,
     type PdfEditHost,
   } from './lib/stores/pdfEdit.svelte';
+  import { isPackStoppedError, PackList, parsePackError } from './lib/stores/packs.svelte';
   import {
     DEFAULT_SETTINGS,
     type DocumentFormat,
@@ -169,9 +173,7 @@
   let searchInputRef = $state<HTMLInputElement | null>(null);
   let settingsLoaded = $state(false);
   let editBusyDocId = $state<string | null>(null);
-  let packs = $state<PackStatusInfo[]>([]);
-  let packProgress = $state<Record<string, PackProgressEvent | null>>({});
-  let refreshingPacks = $state(false);
+  const packs = new PackList((err) => showErrorStatus(packErrorText(err)));
   let resolvingPackPrompt = $state(false);
   let missingPackPrompt = $state<{
     packId: string;
@@ -180,79 +182,15 @@
     errorMessage: string | null;
   } | null>(null);
 
-  function upsertPackStatus(updated: PackStatusInfo) {
-    const idx = packs.findIndex((p) => p.id === updated.id);
-    if (idx >= 0) {
-      packs = packs.map((p) => (p.id === updated.id ? updated : p));
-    } else {
-      packs = [...packs, updated];
-    }
-  }
-
-  function parsePackError(err: unknown): { mode: 'required' | 'disabled'; packId: string } | null {
-    const msg = String(err);
-    const req = msg.match(/PACK_REQUIRED:([a-z0-9-]+)/i);
-    if (req) return { mode: 'required', packId: req[1] };
-    const dis = msg.match(/PACK_DISABLED:([a-z0-9-]+)/i);
-    if (dis) return { mode: 'disabled', packId: dis[1] };
-    return null;
-  }
-
-  function isPackStoppedError(err: unknown): boolean {
-    return String(err).includes('PACK_STOPPED:');
-  }
-
-  async function handleRefreshPacks() {
-    if (!isTauriRuntime() || refreshingPacks) return;
-    refreshingPacks = true;
-    try {
-      packs = await refreshPackCatalog();
-    } catch (err) {
-      showErrorStatus(packErrorText(err));
-    } finally {
-      refreshingPacks = false;
-    }
-  }
-
   async function handleInstallPack(packId: string) {
-    packProgress = { ...packProgress, [packId]: null };
+    const updated = await packs.install(packId);
+    const waiting = missingPackPrompt;
+    if (!updated?.enabled || waiting?.packId !== packId) return;
     try {
-      const updated = await installPack(packId);
-      upsertPackStatus(updated);
-      const waiting = missingPackPrompt;
-      if (waiting?.packId === packId && updated.enabled) {
-        await closeSettings();
-        await resumeAfterPack(waiting.retryAction);
-      }
+      await closeSettings();
+      await resumeAfterPack(waiting.retryAction);
     } catch (err) {
       showErrorStatus(packErrorText(err));
-    }
-  }
-
-  async function handleUninstallPack(packId: string) {
-    try {
-      const updated = await uninstallPack(packId);
-      upsertPackStatus(updated);
-    } catch (err) {
-      showErrorStatus(String(err));
-    }
-  }
-
-  async function handleSetPackEnabled(packId: string, enabled: boolean) {
-    try {
-      const updated = await setPackEnabled(packId, enabled);
-      upsertPackStatus(updated);
-    } catch (err) {
-      showErrorStatus(String(err));
-    }
-  }
-
-  async function handleStopPackRuntime(packId: string) {
-    try {
-      const updated = await stopPackRuntime(packId);
-      upsertPackStatus(updated);
-    } catch (err) {
-      showErrorStatus(String(err));
     }
   }
 
@@ -276,7 +214,7 @@
     resolvingPackPrompt = true;
     missingPackPrompt = { ...prompt, errorMessage: null };
     try {
-      upsertPackStatus(await setPackEnabled(prompt.packId, true));
+      packs.put(await setPackEnabled(prompt.packId, true));
       await resumeAfterPack(prompt.retryAction);
     } catch (err) {
       if (missingPackPrompt?.packId === prompt.packId) {
@@ -349,24 +287,9 @@
   let startupOpenArrival = false;
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const SPLIT_RATIO_STORAGE_KEY = 'pinpane-split-ratio';
-  function loadSplitRatio(): number {
-    try {
-      const raw = Number(localStorage.getItem(SPLIT_RATIO_STORAGE_KEY));
-      if (Number.isFinite(raw) && raw >= 0.25 && raw <= 0.75) return raw;
-    } catch {
-      // Ignore storage error
-    }
-    return 0.5;
-  }
-
   let splitEnabled = $state(false);
   let secondaryTabId = $state<string | null>(null);
   let activePane = $state<'primary' | 'secondary'>('primary');
-  let splitRatio = $state<number>(loadSplitRatio());
-  let splitContainerRef = $state<HTMLDivElement | null>(null);
-  let isDraggingSplit = $state(false);
-  let splitDragState = { startX: 0, startRatio: 0.5 };
 
   let activeTab = $derived(tabs.find((t) => t.meta.id === activeTabId) ?? null);
   // One file never gets two live editors: the second pane stays empty instead of repeating the first.
@@ -391,14 +314,6 @@
   let focusedTab = $derived(tabs.find((t) => t.meta.id === focusedTabId) ?? activeTab);
   let activeTabEdit = $derived(getTabEdit(focusedTabId));
   let hasDirtyTabs = $derived(tabs.some((t) => getTabEdit(t.meta.id).isDirty));
-
-  function persistSplitRatio(ratio: number) {
-    try {
-      localStorage.setItem(SPLIT_RATIO_STORAGE_KEY, ratio.toFixed(3));
-    } catch {
-      // Ignore storage error
-    }
-  }
 
   function handleToggleSplitView() {
     homeOpen = false;
@@ -443,6 +358,16 @@
     activePane = activePane === 'primary' ? 'secondary' : 'primary';
   }
 
+  function toggleCompare() {
+    pdfDiffEnabled = !pdfDiffEnabled;
+    if (!pdfDiffEnabled) {
+      pdfDiffOverlay = null;
+    } else if (activeTab && secondaryTab && secondaryTab.currentPage !== activeTab.currentPage) {
+      jumpSeq += 1;
+      secondaryJumpTarget = { page: activeTab.currentPage, seq: jumpSeq };
+    }
+  }
+
   function handleCloseSplitView() {
     splitEnabled = false;
     activePane = 'primary';
@@ -477,29 +402,6 @@
     }
   }
 
-  function handleSplitPointerDown(e: PointerEvent) {
-    if (e.button !== 0 || !splitContainerRef) return;
-    e.preventDefault();
-    isDraggingSplit = true;
-    splitDragState = { startX: e.clientX, startRatio: splitRatio };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }
-
-  function handleSplitPointerMove(e: PointerEvent) {
-    if (!isDraggingSplit || !splitContainerRef) return;
-    const width = Math.max(200, splitContainerRef.clientWidth);
-    const deltaPx = isRtl ? -(e.clientX - splitDragState.startX) : e.clientX - splitDragState.startX;
-    splitRatio = Math.max(0.25, Math.min(0.75, splitDragState.startRatio + deltaPx / width));
-  }
-
-  function handleSplitPointerUp(e: PointerEvent) {
-    if (!isDraggingSplit) return;
-    isDraggingSplit = false;
-    if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    }
-    persistSplitRatio(splitRatio);
-  }
   let resolvedDark = $derived(
     settings.theme === 'dark' ? true : settings.theme === 'light' ? false : systemPrefersDark,
   );
@@ -814,75 +716,6 @@
     }
   }
 
-  const FILTER_EXTENSIONS: Record<OpenFilterCategory, string[]> = {
-    all_supported: [
-      'pdf',
-      'pptx',
-      'xlsx',
-      'xlsm',
-      'xlsb',
-      'xls',
-      'ods',
-      'csv',
-      'tsv',
-      'docx',
-      'doc',
-      'ppt',
-      'md',
-      'markdown',
-      'txt',
-      'json',
-      'toml',
-      'yaml',
-      'yml',
-      'log',
-      'ini',
-      'conf',
-      'png',
-      'jpg',
-      'jpeg',
-      'webp',
-      'gif',
-      'bmp',
-    ],
-    pdf: ['pdf'],
-    sheets: ['xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'csv', 'tsv'],
-    text_md: ['md', 'markdown', 'txt', 'json', 'toml', 'yaml', 'yml', 'log', 'ini', 'conf'],
-    office: ['docx', 'pptx', 'doc', 'ppt'],
-    images: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
-    all_files: ['*'],
-  };
-
-  const FILTER_ORDER: OpenFilterCategory[] = [
-    'all_supported',
-    'pdf',
-    'sheets',
-    'text_md',
-    'office',
-    'images',
-    'all_files',
-  ];
-
-  function extractParentDirectory(filePath: string): string {
-    const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
-    if (idx <= 0) return '';
-    const dir = filePath.slice(0, idx);
-    if (/^[A-Za-z]:$/.test(dir)) return `${dir}\\`;
-    return dir;
-  }
-
-  function inferFilterCategory(filePath: string): OpenFilterCategory {
-    const slashIdx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
-    const base = slashIdx >= 0 ? filePath.slice(slashIdx + 1) : filePath;
-    const dotIdx = base.lastIndexOf('.');
-    if (dotIdx <= 0 || dotIdx === base.length - 1) return 'all_files';
-    const ext = base.slice(dotIdx + 1).toLowerCase();
-    for (const cat of ['pdf', 'sheets', 'text_md', 'office', 'images'] as const) {
-      if (FILTER_EXTENSIONS[cat].includes(ext)) return cat;
-    }
-    return 'all_files';
-  }
-
   async function rememberOpenedLocation(openedPaths: string[]) {
     if (openedPaths.length === 0 || !isTauriRuntime() || !settingsLoaded) return;
     const firstDir = extractParentDirectory(openedPaths[0]);
@@ -900,12 +733,6 @@
       lastOpenFilter: nextFilter,
     }).catch(() => null);
     if (updated) settings = updated;
-  }
-
-  function extractFileTitle(filePath: string): string {
-    const normalized = filePath.replaceAll('\\', '/');
-    const parts = normalized.split('/').filter(Boolean);
-    return parts[parts.length - 1] ?? filePath;
   }
 
   function isPdfPasswordRequiredError(err: unknown): boolean {
@@ -1234,7 +1061,7 @@
     } catch (err) {
       const packErr = parsePackError(err);
       if (packErr) {
-        if (packs.find((p) => p.id === packErr.packId)?.kind === 'comingSoon') {
+        if (packs.all.find((p) => p.id === packErr.packId)?.kind === 'comingSoon') {
           showInfoToast(strings.pdfEditUnavailable);
           return;
         }
@@ -1256,7 +1083,7 @@
   const pdfEditHost: PdfEditHost = {
     strings: () => strings,
     asksWhereToSave: () => settings.editSaveMode === 'safeCopyPrompt',
-    capabilities: () => packs.find((p) => p.id === 'pdf-editor')?.capabilities ?? [],
+    capabilities: () => packs.all.find((p) => p.id === 'pdf-editor')?.capabilities ?? [],
     onShown: (meta) => {
       // What an earlier step was refused for is past once a step works.
       if (statusNotice?.tone === 'error') statusNotice = null;
@@ -1341,8 +1168,8 @@
     overlay = await setSettingsFocusOverride(true);
     if (section === 'addons') {
       // Local status first, so "stop" shows up even when the catalog request is slow or offline.
-      packs = await listPacks().catch(() => packs);
-      void handleRefreshPacks();
+      await packs.load();
+      void packs.refresh();
     }
   }
 
@@ -1607,11 +1434,7 @@
     void getAppVersion().then((v) => {
       appVersion = v;
     });
-    void listPacks()
-      .then((list) => {
-        packs = list;
-      })
-      .catch(() => undefined);
+    void packs.load();
     void getSettings().then(async (s) => {
       settings = s;
       settingsLoaded = true;
@@ -1621,7 +1444,7 @@
           await handleCheckForUpdate(true);
           // Without internet the add-ons simply show no update.
           const list = await refreshPackCatalog().catch(() => null);
-          if (list) packs = list;
+          if (list) packs.all = list;
           // A waiting update, or no internet, is worth asking about at the next start too.
           if (updateCheck?.status === 'upToDate' && list && !list.some((p) => p.updateAvailable)) {
             localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
@@ -1715,22 +1538,11 @@
       updateProgress = ev.payload;
     });
     const unlistenPacksChanged = listen<PackStatusInfo[]>('app://packs-changed', (ev) => {
-      packs = ev.payload;
+      packs.all = ev.payload;
     });
-    const unlistenPackProgress = listen<PackProgressEvent>('app://pack-progress', (ev) => {
-      const evPayload = ev.payload;
-      packProgress = {
-        ...packProgress,
-        [evPayload.packId]: evPayload.phase === 'ready' ? null : evPayload,
-      };
-      if (evPayload.phase === 'ready' || evPayload.phase === 'error') {
-        void listPacks()
-          .then((list) => {
-            packs = list;
-          })
-          .catch(() => undefined);
-      }
-    });
+    const unlistenPackProgress = listen<PackProgressEvent>('app://pack-progress', (ev) =>
+      packs.report(ev.payload),
+    );
     const unlistenConfirmClose = listen<string[]>('app://confirm-close-dirty', (ev) => {
       const dirtyTabs = tabs.filter((t) => ev.payload.includes(t.meta.id));
       if (dirtyTabs.length > 0) {
@@ -1868,7 +1680,7 @@
       overlay = await setAlwaysOnTop(!overlay.alwaysOnTop);
     }}
     onOpenUpdates={() => void openSettings('about')}
-    packUpdates={packs.filter((p) => p.updateAvailable).length}
+    packUpdates={packs.updates}
     updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
     onMinimize={() => void windowMinimize()}
     onToggleMaximize={() => void handleToggleMaximize()}
@@ -1885,7 +1697,7 @@
           {from}
           {overlay}
           {windowState}
-          packUpdates={packs.filter((p) => p.updateAvailable).length}
+          packUpdates={packs.updates}
           splitOn={splitEnabled}
           customiseName={paged ? strings.readBar.customise : strings.home.customise}
           {strings}
@@ -1938,8 +1750,8 @@
         <PackPrompt
           {strings}
           prompt={missingPackPrompt}
-          pack={packs.find((p) => p.id === missingPackPrompt?.packId) ?? null}
-          progress={packProgress[missingPackPrompt.packId] ?? null}
+          pack={packs.all.find((p) => p.id === missingPackPrompt?.packId) ?? null}
+          progress={packs.progress[missingPackPrompt.packId] ?? null}
           resolving={resolvingPackPrompt}
           onResolve={() => void handleResolveMissingPackPrompt()}
           onManage={() => void openSettings('addons')}
@@ -1967,61 +1779,7 @@
 
   {#snippet renderDocumentPane(paneTab: OpenTab | null, paneKind: 'primary' | 'secondary')}
     {#if !paneTab}
-      {#if paneKind === 'secondary'}
-        <div class="h-full w-full flex items-center justify-center p-4 overflow-y-auto" style="background-color: var(--pin-canvas);">
-          <div class="max-w-[360px] w-full flex flex-col items-center text-center gap-3">
-            <div
-              class="w-10 h-10 rounded-xl border flex items-center justify-center"
-              style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
-            >
-              <Icon name="splitPane" size={18} />
-            </div>
-            <div class="space-y-1">
-              <div class="text-sm font-semibold">{strings.splitEmptyTitle}</div>
-              <p class="text-[11px] leading-relaxed" style="color: var(--pin-text-muted);">
-                {strings.splitEmptySubtitle}
-              </p>
-            </div>
-            <button
-              type="button"
-              onclick={() => {
-                activePane = 'secondary';
-                void handlePickFile();
-              }}
-              class="h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-            >
-              <Icon name="plus" size={13} />
-              <span>{strings.openFile}</span>
-            </button>
-            {#if recentFiles.length > 0}
-              <div class="w-full text-start pt-1">
-                <div class="text-[10.5px] font-semibold uppercase tracking-wider px-1 mb-1" style="color: var(--pin-text-subtle);">
-                  {strings.recentFiles}
-                </div>
-                <div class="pin-card-group">
-                  {#each recentFiles.slice(0, 5) as recent (recent.path)}
-                    <button
-                      type="button"
-                      onclick={() => {
-                        activePane = 'secondary';
-                        void handleOpenPath(recent.path);
-                      }}
-                      title={recent.path}
-                      class="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-start text-xs cursor-pointer hover:bg-[var(--pin-hover)]"
-                    >
-                      <span class="truncate font-medium" style="color: var(--pin-text);">{recent.title}</span>
-                      <span class="mono-data text-[9.5px] uppercase shrink-0" style="color: var(--pin-text-subtle);">
-                        {recent.format}
-                      </span>
-                    </button>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          </div>
-        </div>
-      {/if}
+      <!-- Nothing open: the start page, or what the split view offers. -->
     {:else if paneTab.hydrated === false}
       <div class="h-full w-full flex flex-col items-center justify-center gap-2 p-4 text-xs" style="background-color: var(--pin-canvas); color: var(--pin-text-subtle);">
         {#if paneTab.error}
@@ -2263,175 +2021,26 @@
   <section class="flex-1 min-w-0 overflow-hidden relative isolate">
     <div class="h-full w-full" inert={homeShown}>
     {#if splitEnabled}
-      <div bind:this={splitContainerRef} class="h-full w-full flex overflow-hidden">
-        <!-- Pane 1 (Primary) -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          onpointerdown={() => {
-            activePane = 'primary';
-          }}
-          class="h-full min-w-0 flex flex-col overflow-hidden"
-          style={`width: ${(splitRatio * 100).toFixed(2)}%; ${
-            activePane === 'primary' ? 'box-shadow: inset 0 2px 0 var(--pin-accent);' : ''
-          }`}
-        >
-          <div
-            class="h-[26px] shrink-0 px-2 border-b flex items-center justify-between gap-2 text-[10.5px] select-none"
-            style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle); color: var(--pin-text-muted);"
-          >
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span
-                class="px-1.5 py-0.5 rounded font-semibold shrink-0"
-                style={activePane === 'primary'
-                  ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
-                  : 'background-color: var(--pin-surface); color: var(--pin-text-subtle);'}
-              >
-                {strings.paneOneLabel}
-              </span>
-              <select
-                aria-label={strings.paneOneLabel}
-                value={activeTabId ?? ''}
-                onchange={(e) => void handleAssignTabToPane('primary', (e.currentTarget as HTMLSelectElement).value)}
-                class="min-w-0 max-w-[200px] truncate bg-transparent text-[11px] font-medium outline-none cursor-pointer"
-                style="color: var(--pin-text);"
-              >
-                {#if !activeTabId}
-                  <option value="">{strings.splitSelectTabPlaceholder}</option>
-                {/if}
-                {#each tabs as t (t.meta.id)}
-                  <option value={t.meta.id} style="background-color: var(--pin-chrome); color: var(--pin-text);">
-                    {t.meta.title}
-                  </option>
-                {/each}
-              </select>
-            </div>
-          </div>
-          <div class="flex-1 min-h-0 overflow-hidden">
-            {@render renderDocumentPane(activeTab, 'primary')}
-          </div>
-        </div>
-
-        <!-- Draggable Resize Splitter (6px hit zone, double-click resets 50/50, RTL-aware) -->
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-valuenow={Math.round(splitRatio * 100)}
-          aria-valuemin={25}
-          aria-valuemax={75}
-          tabindex="0"
-          data-split-divider
-          onpointerdown={handleSplitPointerDown}
-          onpointermove={handleSplitPointerMove}
-          onpointerup={handleSplitPointerUp}
-          onpointercancel={handleSplitPointerUp}
-          ondblclick={() => {
-            splitRatio = 0.5;
-            persistSplitRatio(0.5);
-          }}
-          class="w-[6px] shrink-0 h-full cursor-col-resize flex items-center justify-center transition-colors hover:bg-[var(--pin-accent-soft)]"
-          style="background-color: var(--pin-border-subtle);"
-        >
-          <span
-            class="w-[2px] h-8 rounded-full"
-            style={isDraggingSplit ? 'background-color: var(--pin-accent);' : 'background-color: var(--pin-border-strong);'}
-          ></span>
-        </div>
-
-        <!-- Pane 2 (Secondary) -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          onpointerdown={() => {
-            activePane = 'secondary';
-          }}
-          class="flex-1 h-full min-w-0 flex flex-col overflow-hidden"
-          style={activePane === 'secondary' ? 'box-shadow: inset 0 2px 0 var(--pin-accent);' : ''}
-        >
-          <div
-            class="h-[26px] shrink-0 px-2 border-b flex items-center justify-between gap-2 text-[10.5px] select-none"
-            style="background-color: var(--pin-chrome); border-color: var(--pin-border-subtle); color: var(--pin-text-muted);"
-          >
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span
-                class="px-1.5 py-0.5 rounded font-semibold shrink-0"
-                style={activePane === 'secondary'
-                  ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
-                  : 'background-color: var(--pin-surface); color: var(--pin-text-subtle);'}
-              >
-                {strings.paneTwoLabel}
-              </span>
-              <select
-                aria-label={strings.paneTwoLabel}
-                value={secondaryTabId ?? ''}
-                onchange={(e) => void handleAssignTabToPane('secondary', (e.currentTarget as HTMLSelectElement).value)}
-                class="min-w-0 max-w-[200px] truncate bg-transparent text-[11px] font-medium outline-none cursor-pointer"
-                style="color: var(--pin-text);"
-              >
-                <option value="" style="background-color: var(--pin-chrome); color: var(--pin-text-subtle);">
-                  {strings.splitSelectTabPlaceholder}
-                </option>
-                {#each tabs as t (t.meta.id)}
-                  <option value={t.meta.id} style="background-color: var(--pin-chrome); color: var(--pin-text);">
-                    {t.meta.title}
-                  </option>
-                {/each}
-              </select>
-            </div>
-
-            <div class="flex items-center gap-0.5 shrink-0">
-              {#if canCompareSplitPdfs}
-                <button
-                  type="button"
-                  onclick={() => {
-                    pdfDiffEnabled = !pdfDiffEnabled;
-                    if (!pdfDiffEnabled) {
-                      pdfDiffOverlay = null;
-                    } else if (
-                      activeTab &&
-                      secondaryTab &&
-                      secondaryTab.currentPage !== activeTab.currentPage
-                    ) {
-                      jumpSeq += 1;
-                      secondaryJumpTarget = { page: activeTab.currentPage, seq: jumpSeq };
-                    }
-                  }}
-                  title={strings.pdfDiffToggleBtn}
-                  class="h-5 px-1.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                  style={pdfDiffEnabled
-                    ? 'background-color: var(--pin-accent); color: var(--pin-accent-contrast);'
-                    : 'background-color: var(--pin-surface); color: var(--pin-text-muted); border: 1px solid var(--pin-border);'}
-                >
-                  <Icon name="diff" size={11} />
-                  <span>{strings.pdfDiffToggleBtn}</span>
-                </button>
-              {/if}
-              <button
-                type="button"
-                disabled={!secondaryTabId}
-                onclick={handleSwapPanes}
-                title={strings.swapPanes}
-                aria-label={strings.swapPanes}
-                class="w-5 h-5 pin-btn-ghost disabled:opacity-40"
-              >
-                <Icon name="swap" size={11} />
-              </button>
-              <button
-                type="button"
-                onclick={handleCloseSplitView}
-                title={strings.closeSplitView}
-                aria-label={strings.closeSplitView}
-                class="w-5 h-5 pin-btn-ghost"
-              >
-                <Icon name="close" size={11} />
-              </button>
-            </div>
-          </div>
-          <div class="flex-1 min-h-0 overflow-hidden">
-            {@render renderDocumentPane(secondaryTab, 'secondary')}
-          </div>
-        </div>
-      </div>
+      {#await import('./lib/components/SplitView.svelte') then { default: SplitView }}
+        <SplitView
+          {tabs}
+          first={activeTab}
+          second={secondaryTab}
+          {activePane}
+          {recentFiles}
+          comparing={canCompareSplitPdfs ? pdfDiffEnabled : null}
+          {strings}
+          {isRtl}
+          pane={renderDocumentPane}
+          onFocusPane={(pane) => (activePane = pane)}
+          onChoose={handleAssignTabToPane}
+          onToggleCompare={toggleCompare}
+          onSwap={handleSwapPanes}
+          onClose={handleCloseSplitView}
+          onPickFile={() => void handlePickFile()}
+          onOpenPath={(path) => void handleOpenPath(path)}
+        />
+      {/await}
     {:else}
       {@render renderDocumentPane(activeTab, 'primary')}
     {/if}
@@ -2541,9 +2150,9 @@
           {checkingUpdate}
           {installingUpdate}
           {updateProgress}
-          {packs}
-          {packProgress}
-          {refreshingPacks}
+          packs={packs.all}
+          packProgress={packs.progress}
+          refreshingPacks={packs.refreshing}
           {strings}
           {isRtl}
           onClose={() => void closeSettings()}
@@ -2566,11 +2175,11 @@
           }}
           onCheckForUpdate={() => handleCheckForUpdate(false)}
           onInstallUpdate={handleInstallUpdate}
-          onRefreshPacks={handleRefreshPacks}
+          onRefreshPacks={() => packs.refresh()}
           onInstallPack={handleInstallPack}
-          onUninstallPack={handleUninstallPack}
-          onSetPackEnabled={handleSetPackEnabled}
-          onStopPack={handleStopPackRuntime}
+          onUninstallPack={(id) => packs.uninstall(id)}
+          onSetPackEnabled={(id, on) => packs.enable(id, on)}
+          onStopPack={(id) => packs.stop(id)}
           onOpenFile={async (path) => {
             await closeSettings();
             await handleOpenPath(path);
