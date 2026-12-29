@@ -6,6 +6,8 @@
   import TitleTabBar from './lib/components/TitleTabBar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import Icon from './lib/components/Icon.svelte';
+  import Notices from './lib/components/Notices.svelte';
+  import SearchBox from './lib/components/SearchBox.svelte';
   import type { SettingsTab } from './lib/components/SettingsModal.svelte';
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
@@ -194,12 +196,6 @@
 
   function isPackStoppedError(err: unknown): boolean {
     return String(err).includes('PACK_STOPPED:');
-  }
-
-  function formatCompactMb(bytes: number | null | undefined): string {
-    if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return '0 MB';
-    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   async function handleRefreshPacks() {
@@ -555,13 +551,6 @@
     } catch {
       // Ignore storage error
     }
-  }
-
-  function parentHint(fullPath: string): string {
-    const normalized = fullPath.replaceAll('\\', '/');
-    const parts = normalized.split('/').filter(Boolean);
-    if (parts.length <= 1) return '';
-    return parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join('/');
   }
 
   // The words arrive in their own file, so the old language stays until the new one is here.
@@ -1378,17 +1367,22 @@
     overlay = await setSettingsFocusOverride(false);
   }
 
+  // Plain values: the tab object changes on every page turn, and searching again would jump back
+  // to the first match.
+  let searchedDocId = $derived(activeTab && isPagedTab(activeTab) ? activeTab.meta.id : null);
+  let searchedGeneration = $derived(activeTab?.generation);
+
   // Trigger multi-page search automatically on paged documents when query changes
   $effect(() => {
     const q = searchQuery.trim();
-    const tab = activeTab;
-    if (!searchOpen || !q || !isPagedTab(tab) || !tab) {
+    const docId = searchedDocId;
+    void searchedGeneration;
+    if (!searchOpen || !q || !docId) {
       matchedPages = [];
       matchCursor = 0;
       return;
     }
 
-    const docId = tab.meta.id;
     let cancelled = false;
     searchLoading = true;
     const handle = setTimeout(() => {
@@ -1736,10 +1730,6 @@
     };
   });
 
-  let activeSearchHasMatches = $derived(
-    isPagedTab(activeTab) ? matchedPages.length > 0 : viewerMatches.total > 0,
-  );
-
   let windowFrameStyle = $derived.by(() => {
     const base = 'background-color: var(--pin-canvas); color: var(--pin-text);';
     if (windowState.isFullscreen || windowState.isMaximized) {
@@ -1859,320 +1849,56 @@
     }}
   />
 
-  {#if settingsLoaded && !settings.wheelOfferSeen && !settings.wheelEnabled && isWindowsWebView()}
-    <div
-      class="shrink-0 px-3 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2 border-b"
-      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border);"
-    >
-      <span>{strings.wheelOfferText}</span>
-      <div class="flex items-center gap-1.5">
-        <button
-          type="button"
-          class="h-7 px-2.5 font-medium pin-btn-surface"
-          onclick={() => void answerWheelOffer(true)}
-        >
-          {strings.wheelOfferEnable}
-        </button>
-        <button
-          type="button"
-          class="h-7 px-2.5 pin-btn-surface"
-          onclick={() => void answerWheelOffer(false)}
-        >
-          {strings.wheelOfferDismiss}
-        </button>
-      </div>
-    </div>
-  {/if}
+  <Notices
+    {strings}
+    offerWheel={settingsLoaded && !settings.wheelOfferSeen && !settings.wheelEnabled && isWindowsWebView()}
+    ghostMode={overlay.ghostMode}
+    updateVersion={updateCheck?.status === 'available' && !updateBannerDismissed ? updateCheck.latestVersion : null}
+    {installingUpdate}
+    {updateProgress}
+    notice={statusNotice}
+    onAnswerWheelOffer={(enabled) => void answerWheelOffer(enabled)}
+    onDisableGhost={async () => {
+      overlay = await setGhostMode(false);
+    }}
+    onInstallUpdate={() => void handleInstallUpdate()}
+    onDismissUpdate={() => {
+      updateBannerDismissed = true;
+    }}
+    onDismissNotice={clearStatusNotice}
+  />
 
-  <!-- Ghost Mode Anti-Lockout Banner -->
-  {#if overlay.ghostMode}
-    <div
-      class="shrink-0 px-3 py-1 text-[11px] font-medium flex items-center justify-between gap-2 border-b"
-      style="background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);"
-    >
-      <span class="truncate">{strings.ghostBanner}</span>
-      <button
-        type="button"
-        onclick={async () => {
-          overlay = await setGhostMode(false);
-        }}
-        class="px-2 py-0.5 rounded font-semibold shrink-0 cursor-pointer"
-        style="background-color: var(--pin-amber); color: var(--pin-amber-contrast);"
-      >
-        {strings.disableGhost}
-      </button>
-    </div>
-  {/if}
-
-  <!-- In-App Auto-Update Banner -->
-  {#if updateCheck?.status === 'available' && updateCheck.latestVersion && !updateBannerDismissed}
-    {@const dlPct =
-      updateProgress && updateProgress.totalBytes && updateProgress.totalBytes > 0
-        ? Math.min(100, Math.round((updateProgress.downloadedBytes / updateProgress.totalBytes) * 100))
-        : null}
-    <div
-      class="shrink-0 px-3 py-1.5 text-[11px] font-medium flex flex-wrap items-center justify-between gap-2 border-b"
-      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
-    >
-      <div class="flex items-center gap-2 min-w-0">
-        <Icon name="download" size={13} />
-        <span class="truncate font-semibold">{strings.updateBannerReady(updateCheck.latestVersion)}</span>
-        {#if installingUpdate && dlPct !== null}
-          <span class="mono-data text-[10px]">({dlPct}%)</span>
-        {/if}
-      </div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          disabled={installingUpdate}
-          onclick={() => void handleInstallUpdate()}
-          class="px-2.5 py-0.5 rounded font-semibold cursor-pointer disabled:opacity-50"
-          style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-        >
-          {installingUpdate
-            ? dlPct !== null
-              ? strings.updateDownloadingPct(dlPct)
-              : strings.installingUpdate
-            : strings.updateNow}
-        </button>
-        {#if !installingUpdate}
-          <button
-            type="button"
-            onclick={() => {
-              updateBannerDismissed = true;
-            }}
-            class="px-2 py-0.5 rounded border cursor-pointer"
-            style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text-muted);"
-          >
-            {strings.dismiss}
-          </button>
-        {/if}
-      </div>
-    </div>
-  {/if}
-
-  <!-- Error / Status Toast -->
-  {#if statusNotice}
-    <div
-      class="shrink-0 px-3 py-1.5 border-b text-xs flex items-center justify-between gap-2"
-      style={statusNotice.tone === 'info'
-        ? 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'
-        : 'background-color: var(--pin-danger-soft); border-color: var(--pin-danger); color: var(--pin-danger);'}
-    >
-      <span class="inline-flex items-center gap-1.5 min-w-0">
-        {#if statusNotice.tone === 'info'}
-          <Icon name="check" size={13} class="shrink-0" />
-        {:else}
-          <Icon name="alert" size={13} class="shrink-0" />
-        {/if}
-        <span class="truncate font-medium">{statusNotice.text}</span>
-      </span>
-      <button type="button" onclick={clearStatusNotice} class="cursor-pointer shrink-0">
-        <Icon name="close" size={13} />
-      </button>
-    </div>
-  {/if}
-
-  <!-- 1-Click Missing / Disabled Pack Prompt Card -->
   {#if missingPackPrompt}
-    {@const promptPack = packs.find((p) => p.id === missingPackPrompt?.packId) ?? null}
-    {@const promptInfo = strings.packCatalogInfo(missingPackPrompt.packId)}
-    {@const promptProg = packProgress[missingPackPrompt.packId] ?? null}
-    {@const promptBusy = resolvingPackPrompt || promptPack?.state === 'downloading'}
-    {@const promptPct =
-      promptProg && promptProg.totalBytes && promptProg.totalBytes > 0
-        ? Math.min(100, Math.round((promptProg.downloadedBytes / promptProg.totalBytes) * 100))
-        : null}
-    <div
-      class="shrink-0 px-3 py-2 border-b text-xs flex flex-col gap-2"
-      style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-text);"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2.5">
-        <div class="flex items-start gap-2 min-w-0 flex-1">
-          <span class="mt-0.5 shrink-0" style="color: var(--pin-accent-text);">
-            <Icon name="packs" size={15} />
-          </span>
-          <div class="min-w-0 space-y-0.5">
-            <div class="font-semibold flex flex-wrap items-center gap-1.5" style="color: var(--pin-accent-text);">
-              <span>
-                {missingPackPrompt.mode === 'required'
-                  ? strings.packPromptRequiredTitle(promptInfo.title)
-                  : strings.packPromptDisabledTitle(promptInfo.title)}
-              </span>
-              {#if promptPack?.downloadBytes && missingPackPrompt.mode === 'required'}
-                <span
-                  class="px-1.5 py-0.5 rounded mono-data text-[10px] border"
-                  style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text-muted);"
-                >
-                  {formatCompactMb(promptPack.downloadBytes)}
-                </span>
-              {/if}
-            </div>
-            <p class="text-[11px] leading-snug" style="color: var(--pin-text-muted);">
-              {missingPackPrompt.mode === 'required'
-                ? strings.packPromptRequiredDesc
-                : strings.packPromptDisabledDesc}
-            </p>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={promptBusy}
-            onclick={() => void handleResolveMissingPackPrompt()}
-            class="h-7 px-3 rounded-md inline-flex items-center gap-1.5 font-semibold cursor-pointer disabled:opacity-50"
-            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-          >
-            <Icon name={missingPackPrompt.mode === 'required' ? 'download' : 'check'} size={12} />
-            <span>
-              {promptBusy
-                ? strings.packPromptInstallingBtn
-                : missingPackPrompt.mode === 'required'
-                  ? strings.packPromptInstallBtn
-                  : strings.packPromptEnableBtn}
-            </span>
-          </button>
-          {#if missingPackPrompt.mode === 'disabled'}
-            <button
-              type="button"
-              onclick={() => void openSettingsModal('packs')}
-              class="h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:bg-[var(--pin-hover)]"
-              style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
-            >
-              {strings.packPromptManageBtn}
-            </button>
-          {/if}
-          {#if !promptBusy}
-            <button
-              type="button"
-              onclick={() => {
-                missingPackPrompt = null;
-              }}
-              aria-label={strings.close}
-              class="w-7 h-7 pin-btn-ghost shrink-0"
-            >
-              <Icon name="close" size={13} />
-            </button>
-          {/if}
-        </div>
-      </div>
-
-      {#if promptBusy || (promptProg && promptProg.phase !== 'ready' && promptProg.phase !== 'error')}
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-[10.5px]" style="color: var(--pin-accent-text);">
-            <span>
-              {#if promptProg}
-                {strings.packProgressStatus(
-                  promptProg.phase,
-                  formatCompactMb(promptProg.downloadedBytes),
-                  promptProg.totalBytes ? formatCompactMb(promptProg.totalBytes) : null,
-                )}
-              {:else}
-                {strings.packProgressPhaseLabel('downloading')}
-              {/if}
-            </span>
-            {#if promptPct !== null}
-              <span class="mono-data font-semibold">{promptPct}%</span>
-            {/if}
-          </div>
-          <div class="w-full h-1.5 rounded-full overflow-hidden" style="background-color: var(--pin-canvas);">
-            <div
-              class="h-full transition-all"
-              style={`width: ${promptPct ?? 35}%; background-color: var(--pin-accent);`}
-            ></div>
-          </div>
-        </div>
+    {#await import('./lib/components/PackPrompt.svelte') then { default: PackPrompt }}
+      {#if missingPackPrompt}
+        <PackPrompt
+          {strings}
+          prompt={missingPackPrompt}
+          pack={packs.find((p) => p.id === missingPackPrompt?.packId) ?? null}
+          progress={packProgress[missingPackPrompt.packId] ?? null}
+          resolving={resolvingPackPrompt}
+          onResolve={() => void handleResolveMissingPackPrompt()}
+          onManage={() => void openSettingsModal('packs')}
+          onClose={() => {
+            missingPackPrompt = null;
+          }}
+        />
       {/if}
-
-      {#if missingPackPrompt.errorMessage}
-        <div class="text-[11px] font-medium" style="color: var(--pin-danger);">
-          {missingPackPrompt.errorMessage}
-        </div>
-      {/if}
-    </div>
+    {/await}
   {/if}
 
-  <!-- Floating Find Pill (Never shifts document content) -->
   {#if searchOpen}
-    <div
-      class={`fixed ${isChromeShown ? 'top-[84px]' : 'top-2.5'} end-3 z-30 w-[min(360px,calc(100vw-24px))] rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-xs pin-popover`}
-      role="search"
-      aria-label={strings.search}
-    >
-      <Icon name="search" size={13} class="shrink-0 opacity-70" />
-      <input
-        bind:this={searchInputRef}
-        bind:value={searchQuery}
-        onfocus={() => {
-          void setSearchFocusOverride(true);
-        }}
-        onblur={() => {
-          void setSearchFocusOverride(false);
-        }}
-        onkeydown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            stepSearchMatch(e.shiftKey ? -1 : 1);
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            void closeSearchBox();
-          }
-        }}
-        placeholder={strings.searchPlaceholder}
-        aria-label={strings.searchPlaceholder}
-        class="flex-1 min-w-0 bg-transparent text-xs focus:outline-none"
-        style="color: var(--pin-text);"
-      />
-
-      {#if searchQuery.trim().length > 0}
-        <span class="mono-data text-[10.5px] shrink-0" style="color: var(--pin-text-subtle);">
-          {#if isPagedTab(activeTab)}
-            {#if searchLoading}
-              {strings.searchSearching}
-            {:else if matchedPages.length > 0}
-              {strings.searchMatchOf(matchCursor + 1, matchedPages.length)}
-            {:else}
-              {strings.searchNoResults}
-            {/if}
-          {:else if viewerMatches.total > 0}
-            {strings.searchMatchOf(viewerMatches.current, viewerMatches.total)}
-          {:else}
-            {strings.searchNoResults}
-          {/if}
-        </span>
-      {/if}
-
-      <button
-        type="button"
-        disabled={!activeSearchHasMatches}
-        onclick={() => stepSearchMatch(-1)}
-        aria-label={strings.searchPrevMatch}
-        title={strings.searchPrevMatch}
-        class="w-6 h-6 pin-btn-ghost shrink-0"
-      >
-        <Icon name="chevronUp" size={13} />
-      </button>
-      <button
-        type="button"
-        disabled={!activeSearchHasMatches}
-        onclick={() => stepSearchMatch(1)}
-        aria-label={strings.searchNextMatch}
-        title={strings.searchNextMatch}
-        class="w-6 h-6 pin-btn-ghost shrink-0"
-      >
-        <Icon name="chevronDown" size={13} />
-      </button>
-      <button
-        type="button"
-        onclick={closeSearchBox}
-        aria-label={strings.close}
-        title={`${strings.close} (Esc)`}
-        class="w-6 h-6 pin-btn-ghost shrink-0"
-      >
-        <Icon name="close" size={13} />
-      </button>
-    </div>
+    <SearchBox
+      {strings}
+      belowChrome={isChromeShown}
+      bind:query={searchQuery}
+      bind:input={searchInputRef}
+      loading={isPagedTab(activeTab) && searchLoading}
+      total={isPagedTab(activeTab) ? matchedPages.length : viewerMatches.total}
+      current={isPagedTab(activeTab) ? matchCursor + 1 : viewerMatches.current}
+      onStep={stepSearchMatch}
+      onClose={() => void closeSearchBox()}
+    />
   {/if}
 
   {#snippet renderDocumentPane(paneTab: OpenTab | null, paneKind: 'primary' | 'secondary')}
@@ -2465,94 +2191,15 @@
   <!-- Main Workspace Viewport -->
   <section class="flex-1 min-h-0 overflow-hidden relative">
     {#if !activeTab && !splitEnabled}
-      <div class="h-full w-full flex items-center justify-center p-4 overflow-y-auto" style="background-color: var(--pin-canvas);">
-        <div class="max-w-[440px] w-full flex flex-col items-center text-center gap-4">
-          <div class="flex flex-col items-center gap-1.5">
-            <div
-              class="w-11 h-11 rounded-xl border flex items-center justify-center"
-              style="background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);"
-            >
-              <Icon name="pinpane" size={22} />
-            </div>
-            <h1 class="text-lg font-bold tracking-tight">{strings.appName}</h1>
-            <p class="text-xs leading-snug max-w-[360px]" style="color: var(--pin-text-muted);">
-              {strings.welcomeSubtitle}
-            </p>
-          </div>
-
-          <!-- Primary Drop & Open Card -->
-          <div
-            class="w-full rounded-xl border border-dashed px-4 py-5 flex flex-col items-center gap-2.5"
-            style="background-color: var(--pin-surface); border-color: var(--pin-border);"
-          >
-            <span style="color: var(--pin-accent-text);">
-              <Icon name="upload" size={20} />
-            </span>
-            <div class="text-xs font-semibold">{strings.dropCueTitle}</div>
-            <p class="text-[11px]" style="color: var(--pin-text-subtle);">
-              {strings.dropCueSubtitle}
-            </p>
-            <button
-              type="button"
-              onclick={handlePickFile}
-              class="mt-1 h-8 px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-95"
-              style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-            >
-              <Icon name="plus" size={14} />
-              <span>{strings.openFile}</span>
-              <span class="mono-data text-[10px] opacity-80">Ctrl+O</span>
-            </button>
-            <div class="text-[10.5px] pt-1" style="color: var(--pin-text-subtle);">
-              {strings.supportedSummary}
-            </div>
-          </div>
-
-          <!-- Recent Files (Max 5) -->
-          {#if recentFiles.length > 0}
-            <div class="w-full text-start space-y-1.5">
-              <div class="flex items-center justify-between px-1 text-[11px]">
-                <span class="inline-flex items-center gap-1.5 font-semibold" style="color: var(--pin-text-muted);">
-                  <Icon name="history" size={12} />
-                  <span>{strings.recentFiles}</span>
-                </span>
-                <button
-                  type="button"
-                  onclick={clearRecentFiles}
-                  class="text-[10.5px] cursor-pointer hover:underline"
-                  style="color: var(--pin-text-subtle);"
-                >
-                  {strings.clearRecent}
-                </button>
-              </div>
-              <div class="pin-card-group overflow-hidden">
-                {#each recentFiles as recent (recent.path)}
-                  <button
-                    type="button"
-                    onclick={() => void handleOpenPath(recent.path)}
-                    title={recent.path}
-                    class="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-start text-xs cursor-pointer transition-colors hover:bg-[var(--pin-hover)]"
-                  >
-                    <span class="flex items-center gap-2 min-w-0">
-                      <span
-                        class="mono-data text-[9.5px] font-semibold px-1.5 py-0.5 rounded shrink-0"
-                        style="background-color: var(--pin-control-bg); color: var(--pin-text-muted);"
-                      >
-                        {recent.format.slice(0, 3).toUpperCase()}
-                      </span>
-                      <span class="truncate font-medium" style="color: var(--pin-text);">
-                        {recent.title}
-                      </span>
-                    </span>
-                    <span class="truncate text-[10.5px] mono-data max-w-36" style="color: var(--pin-text-subtle);">
-                      {parentHint(recent.path)}
-                    </span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
-      </div>
+      {#await import('./lib/components/StartPage.svelte') then { default: StartPage }}
+        <StartPage
+          {strings}
+          {recentFiles}
+          onPickFile={() => void handlePickFile()}
+          onOpenPath={(path) => void handleOpenPath(path)}
+          onClearRecent={clearRecentFiles}
+        />
+      {/await}
     {:else if splitEnabled}
       <div bind:this={splitContainerRef} class="h-full w-full flex overflow-hidden">
         <!-- Pane 1 (Primary) -->
@@ -2829,89 +2476,26 @@
   {/if}
 
   {#if pdfPasswordPrompt}
-    <div
-      class="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style="background-color: var(--pin-scrim);"
-      role="dialog"
-      aria-modal="true"
-      aria-label={strings.pdfPasswordPromptTitle}
-    >
-      <form
-        onsubmit={(e) => void handleSubmitPdfPassword(e)}
-        class="w-full max-w-[360px] rounded-xl border p-4 space-y-3 pin-popover"
-        style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2 min-w-0">
-            <span style="color: var(--pin-accent-text);">
-              <Icon name="lock" size={16} />
-            </span>
-            <h2 class="text-xs font-bold truncate">{strings.pdfPasswordPromptTitle}</h2>
-          </div>
-          <button
-            type="button"
-            onclick={() => {
-              pdfPasswordPrompt = null;
-            }}
-            aria-label={strings.close}
-            class="w-6 h-6 pin-btn-ghost shrink-0"
-          >
-            <Icon name="close" size={13} />
-          </button>
-        </div>
-
-        <p class="text-[11px] leading-relaxed" style="color: var(--pin-text-muted);">
-          {strings.pdfPasswordPromptDesc(pdfPasswordPrompt.title)}
-        </p>
-
-        <!-- svelte-ignore a11y_autofocus -->
-        <input
-          type="password"
-          autofocus
-          value={pdfPasswordPrompt.password}
-          oninput={(e) => {
-            if (pdfPasswordPrompt) {
-              pdfPasswordPrompt = {
-                ...pdfPasswordPrompt,
-                password: (e.currentTarget as HTMLInputElement).value,
-                error: null,
-              };
+    {#await import('./lib/components/PasswordDialog.svelte') then { default: PasswordDialog }}
+      {#if pdfPasswordPrompt}
+        <PasswordDialog
+          {strings}
+          title={pdfPasswordPrompt.title}
+          error={pdfPasswordPrompt.error}
+          submitting={pdfPasswordPrompt.submitting}
+          bind:password={
+            () => pdfPasswordPrompt?.password ?? '',
+            (password) => {
+              if (pdfPasswordPrompt) pdfPasswordPrompt = { ...pdfPasswordPrompt, password, error: null };
             }
+          }
+          onSubmit={(e) => void handleSubmitPdfPassword(e)}
+          onClose={() => {
+            pdfPasswordPrompt = null;
           }}
-          placeholder={strings.pdfPasswordPromptPlaceholder}
-          class="w-full h-8 px-2.5 rounded-lg border text-xs outline-none"
-          style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text);"
         />
-
-        {#if pdfPasswordPrompt.error}
-          <div class="text-[11px] font-medium" style="color: var(--pin-danger);">
-            {pdfPasswordPrompt.error}
-          </div>
-        {/if}
-
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onclick={() => {
-              pdfPasswordPrompt = null;
-            }}
-            class="h-7 px-3 rounded-md border text-[11px] font-medium cursor-pointer"
-            style="background-color: var(--pin-canvas); border-color: var(--pin-border); color: var(--pin-text-muted);"
-          >
-            {strings.close}
-          </button>
-          <button
-            type="submit"
-            disabled={pdfPasswordPrompt.submitting}
-            class="h-7 px-3 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
-          >
-            <Icon name="unlock" size={12} />
-            <span>{strings.pdfPasswordPromptSubmit}</span>
-          </button>
-        </div>
-      </form>
-    </div>
+      {/if}
+    {/await}
   {/if}
 
   {#if UnsavedCloseDialogComp && pendingClose}
