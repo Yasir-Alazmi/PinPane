@@ -20,7 +20,6 @@
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
     applyWindowPreset,
-    checkForUpdate,
     clearOfficeCache,
     clearSavedSession,
     closeDocument,
@@ -34,7 +33,6 @@
     takePendingSettingsTab,
     getSettings,
     getWindowState,
-    installUpdate,
     isTauriRuntime,
     openDocument,
     refreshPackCatalog,
@@ -78,11 +76,12 @@
     type PdfEditHost,
   } from './lib/stores/pdfEdit.svelte';
   import { isPackStoppedError, PackList, parsePackError } from './lib/stores/packs.svelte';
+  import { ProgramUpdate } from './lib/stores/update.svelte';
+  import { isPagedTab, isSheetTab, newTab, savedView, sessionOf, waitingTab } from './lib/tabs';
   import {
     DEFAULT_SETTINGS,
     type DocumentFormat,
     type DocumentMeta,
-    type EditSessionMeta,
     type ImageTelemetry,
     type MarkdownTelemetry,
     type OpenFilterCategory,
@@ -94,10 +93,7 @@
     type PdfEditOp,
     type PinPaneSettings,
     type RecentFileEntry,
-    type SavedSessionState,
-    type SavedTabViewState,
     type SheetTelemetry,
-    type UpdateCheckResult,
     type UpdateProgressEvent,
     type WindowPreset,
     type WindowStateInfo,
@@ -138,11 +134,7 @@
   let settingsInitialSection = $state<SettingsSection | null>(null);
   let settingsInitialPackId = $state<string | null>(null);
   let appVersion = $state('0.1.0');
-  let updateCheck = $state<UpdateCheckResult | null>(null);
-  let checkingUpdate = $state(false);
-  let installingUpdate = $state(false);
-  let updateProgress = $state<UpdateProgressEvent | null>(null);
-  let updateBannerDismissed = $state(false);
+  const update = new ProgramUpdate();
 
   let searchOpen = $state(false);
   let searchQuery = $state('');
@@ -518,51 +510,13 @@
     viewerMatches = { total: 0, current: 0 };
   });
 
-  function isPagedTab(tab: OpenTab | null): boolean {
-    if (!tab) return false;
-    return tab.meta.format === 'pdf' || tab.meta.format === 'docx' || tab.meta.format === 'pptx';
-  }
-
-  function isSheetTab(tab: OpenTab | null): boolean {
-    if (!tab) return false;
-    return (
-      tab.meta.format === 'xlsx' ||
-      tab.meta.format === 'xls' ||
-      tab.meta.format === 'ods' ||
-      tab.meta.format === 'csv'
-    );
-  }
-
-  function serializeSession(): SavedSessionState {
-    return {
-      activePath: activeTab?.meta.path ?? null,
-      tabs: tabs
-        .filter((t) => !t.error)
-        .map((t) => ({
-          path: t.meta.path,
-          title: t.meta.title,
-          format: t.meta.format,
-          viewState: {
-            currentPage: t.currentPage,
-            pdfViewMode: t.viewMode,
-            zoomMode: t.zoomMode,
-            zoomPercent: t.zoomPercent,
-            rotationDeg: t.rotationDeg,
-            activeSheet: t.activeSheet,
-            scrollTop: t.scrollTop ?? 0,
-            markdownViewMode: t.markdownViewMode ?? null,
-          },
-        })),
-    };
-  }
-
   function scheduleSessionPersist() {
     if (!sessionReady || !isTauriRuntime()) return;
     if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       sessionSaveTimer = null;
       rememberProgress();
-      void saveSessionState(serializeSession()).catch(() => undefined);
+      void saveSessionState(sessionOf(tabs, activeTab)).catch(() => undefined);
     }, 350);
   }
 
@@ -573,7 +527,7 @@
     }
     if (!sessionReady || !isTauriRuntime()) return undefined;
     rememberProgress();
-    return saveSessionState(serializeSession()).catch(() => undefined);
+    return saveSessionState(sessionOf(tabs, activeTab)).catch(() => undefined);
   }
 
   $effect(() => {
@@ -635,21 +589,6 @@
     }
   });
 
-  function viewStateToTabPatch(vs: SavedTabViewState | null | undefined) {
-    if (!vs) return {};
-    return {
-      currentPage: vs.currentPage ?? 0,
-      viewMode: vs.pdfViewMode ?? settings.pdfViewMode,
-      zoomMode: vs.zoomMode ?? settings.pdfZoomMode,
-      zoomPercent: vs.zoomPercent ?? settings.pdfDefaultZoomPercent,
-      zoomWidthPx: Math.round(840 * ((vs.zoomPercent ?? settings.pdfDefaultZoomPercent) / 100)),
-      rotationDeg: vs.rotationDeg ?? 0,
-      activeSheet: vs.activeSheet ?? '',
-      scrollTop: vs.scrollTop ?? 0,
-      markdownViewMode: vs.markdownViewMode ?? null,
-    };
-  }
-
   async function hydrateTab(target: OpenTab): Promise<string | null> {
     if (target.hydrated !== false) return target.meta.id;
     const oldId = target.meta.id;
@@ -658,14 +597,14 @@
     }
     try {
       const meta = await openDocument(target.meta.path);
-      const vsPatch = viewStateToTabPatch(target.savedViewState);
+      const view = target.savedViewState ? savedView(target.savedViewState) : null;
       tabs = tabs.map((t) =>
         t.meta.id === oldId
           ? {
               ...t,
-              ...vsPatch,
+              ...view,
               meta,
-              activeSheet: vsPatch.activeSheet || meta.sheetNames[0] || '',
+              activeSheet: view?.activeSheet || meta.sheetNames[0] || '',
               hydrated: true,
               error: null,
             }
@@ -673,6 +612,9 @@
       );
       if (activeTabId === oldId) {
         activeTabId = meta.id;
+      }
+      if (secondaryTabId === oldId) {
+        secondaryTabId = meta.id;
       }
       return meta.id;
     } catch (err) {
@@ -771,25 +713,8 @@
         clearStatusNotice();
         return true;
       }
-      const newTab: OpenTab = {
-        meta,
-        currentPage: resume
-          ? Math.min(recentFiles[0]?.page ?? 0, Math.max(0, meta.pageCount - 1))
-          : 0,
-        zoomWidthPx: Math.round(840 * (settings.pdfDefaultZoomPercent / 100)),
-        zoomMode: settings.pdfZoomMode,
-        zoomPercent: settings.pdfDefaultZoomPercent,
-        viewMode: settings.pdfViewMode,
-        rotationDeg: 0,
-        generation: 1,
-        activeSheet: meta.sheetNames[0] ?? '',
-        scrollTop: 0,
-        markdownViewMode: null,
-        hydrated: true,
-        savedViewState: null,
-        error: null,
-      };
-      tabs = [...tabs, newTab];
+      const page = resume ? Math.min(recentFiles[0]?.page ?? 0, Math.max(0, meta.pageCount - 1)) : 0;
+      tabs = [...tabs, newTab(meta, settings, page)];
       if (splitEnabled && activePane === 'secondary') {
         secondaryTabId = meta.id;
       } else {
@@ -1173,44 +1098,14 @@
     }
   }
 
-  async function handleCheckForUpdate(silent = false) {
-    if (checkingUpdate || installingUpdate) return;
-    checkingUpdate = true;
-    try {
-      const res = await checkForUpdate();
-      updateCheck = res;
-      if (res.status === 'available') {
-        updateBannerDismissed = false;
-      }
-    } catch (err) {
-      if (!silent) {
-        updateCheck = {
-          status: 'error',
-          currentVersion: appVersion,
-          latestVersion: null,
-          notes: null,
-          pubDate: null,
-          message: String(err),
-        };
-      }
-    } finally {
-      checkingUpdate = false;
-    }
-  }
-
   async function handleInstallUpdate() {
-    if (installingUpdate) return;
-    installingUpdate = true;
-    updateProgress = { phase: 'downloading', downloadedBytes: 0, totalBytes: null };
     try {
-      await installUpdate();
+      await update.install();
     } catch (err) {
       const message = String(err);
       showErrorStatus(
         message.includes('UPDATE_BLOCKED_DIRTY') ? strings.updateBlockedDirtyNotice : message,
       );
-    } finally {
-      installingUpdate = false;
     }
   }
 
@@ -1441,12 +1336,12 @@
       const lastCheck = Number(localStorage.getItem(LAST_CHECK_KEY));
       if (s.autoCheckUpdates && Math.abs(Date.now() - lastCheck) > ONE_DAY_MS) {
         autoUpdateTimer = setTimeout(async () => {
-          await handleCheckForUpdate(true);
+          await update.check();
           // Without internet the add-ons simply show no update.
           const list = await refreshPackCatalog().catch(() => null);
           if (list) packs.all = list;
           // A waiting update, or no internet, is worth asking about at the next start too.
-          if (updateCheck?.status === 'upToDate' && list && !list.some((p) => p.updateAvailable)) {
+          if (update.found?.status === 'upToDate' && list && !list.some((p) => p.updateAvailable)) {
             localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
           }
         }, 2500);
@@ -1461,35 +1356,7 @@
         if (saved.tabs.length > 0) {
           const restoredTabs: OpenTab[] = saved.tabs
             .filter((st) => !tabs.some((existing) => isSamePath(existing.meta.path, st.path)))
-            .map((st, idx) => {
-              const vs = viewStateToTabPatch(st.viewState);
-              return {
-                meta: {
-                  id: `lazy-${idx}-${st.title}`,
-                  path: st.path,
-                  title: st.title,
-                  format: st.format,
-                  pageCount: 1,
-                  sheetNames: vs.activeSheet ? [vs.activeSheet] : [],
-                  isRtlHint: false,
-                  fileSizeBytes: 0,
-                  pageDimensions: [],
-                },
-                currentPage: vs.currentPage ?? 0,
-                zoomWidthPx: vs.zoomWidthPx ?? 840,
-                zoomMode: vs.zoomMode ?? s.pdfZoomMode,
-                zoomPercent: vs.zoomPercent ?? s.pdfDefaultZoomPercent,
-                viewMode: vs.viewMode ?? s.pdfViewMode,
-                rotationDeg: vs.rotationDeg ?? 0,
-                generation: 1,
-                activeSheet: vs.activeSheet ?? '',
-                scrollTop: vs.scrollTop ?? 0,
-                markdownViewMode: vs.markdownViewMode ?? null,
-                hydrated: false,
-                savedViewState: st.viewState,
-                error: null,
-              };
-            });
+            .map((st, idx) => waitingTab(st, idx, s));
 
           if (restoredTabs.length > 0) {
             if (startupOpenArrival && tabs.length > 0) {
@@ -1535,7 +1402,7 @@
     });
     const unlistenOpen = listen('app://open-path', () => void openPendingPaths());
     const unlistenUpdateProgress = listen<UpdateProgressEvent>('app://update-progress', (ev) => {
-      updateProgress = ev.payload;
+      update.progress = ev.payload;
     });
     const unlistenPacksChanged = listen<PackStatusInfo[]>('app://packs-changed', (ev) => {
       packs.all = ev.payload;
@@ -1681,7 +1548,7 @@
     }}
     onOpenUpdates={() => void openSettings('about')}
     packUpdates={packs.updates}
-    updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
+    updateAvailableVersion={update.version}
     onMinimize={() => void windowMinimize()}
     onToggleMaximize={() => void handleToggleMaximize()}
     onToggleFullscreen={() => void handleToggleFullscreen()}
@@ -1729,9 +1596,9 @@
     {strings}
     offerWheel={settingsLoaded && !settings.wheelOfferSeen && !settings.wheelEnabled && isWindowsWebView()}
     ghostMode={overlay.ghostMode}
-    updateVersion={updateCheck?.status === 'available' && !updateBannerDismissed ? updateCheck.latestVersion : null}
-    {installingUpdate}
-    {updateProgress}
+    updateVersion={update.dismissed ? null : update.version}
+    installingUpdate={update.installing}
+    updateProgress={update.progress}
     notice={statusNotice}
     onAnswerWheelOffer={(enabled) => void answerWheelOffer(enabled)}
     onDisableGhost={async () => {
@@ -1739,7 +1606,7 @@
     }}
     onInstallUpdate={() => void handleInstallUpdate()}
     onDismissUpdate={() => {
-      updateBannerDismissed = true;
+      update.dismissed = true;
     }}
     onDismissNotice={clearStatusNotice}
   />
@@ -2146,10 +2013,10 @@
           {settings}
           {appVersion}
           {windowState}
-          {updateCheck}
-          {checkingUpdate}
-          {installingUpdate}
-          {updateProgress}
+          updateCheck={update.found}
+          checkingUpdate={update.checking}
+          installingUpdate={update.installing}
+          updateProgress={update.progress}
           packs={packs.all}
           packProgress={packs.progress}
           refreshingPacks={packs.refreshing}
@@ -2173,7 +2040,7 @@
             recentFiles = saveRecent([]);
             await clearSavedSession();
           }}
-          onCheckForUpdate={() => handleCheckForUpdate(false)}
+          onCheckForUpdate={() => update.check(appVersion)}
           onInstallUpdate={handleInstallUpdate}
           onRefreshPacks={() => packs.refresh()}
           onInstallPack={handleInstallPack}
