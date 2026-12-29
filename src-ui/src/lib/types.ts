@@ -223,6 +223,9 @@ export interface PinPaneSettings {
   startShowRecent: boolean;
   startShowFolders: boolean;
   startRecentCount: number;
+  readBarPlace: 'top' | 'side' | 'bottom';
+  /** `null` means the usual tools. */
+  readBarTools: string[] | null;
 }
 
 export const DEFAULT_SETTINGS: PinPaneSettings = {
@@ -264,6 +267,8 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   startShowRecent: true,
   startShowFolders: true,
   startRecentCount: 4,
+  readBarPlace: 'top',
+  readBarTools: null,
 };
 
 /** Same names as `Target` in crates/convert. */

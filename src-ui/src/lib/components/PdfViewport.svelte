@@ -6,7 +6,7 @@
     inspectPdfPageText,
   } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import { type PdfFileAction, type PdfPageAction } from '../pdfCommands';
+  import type { PdfFileAction, PdfPageAction, ReadCommands } from '../pdfCommands';
   import { selectedTextRects } from '../pdfPlaces';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
   import {
@@ -26,9 +26,9 @@
     PdfTextBlock,
     PdfViewMode,
     PdfZoomMode,
+    PinPaneSettings,
   } from '../types';
   import EditContextBar from './EditContextBar.svelte';
-  import EditModeToggle from './EditModeToggle.svelte';
   import SaveDecisionDialog from './editors/SaveDecisionDialog.svelte';
   import Icon from './Icon.svelte';
   import PdfEditBar from './PdfEditBar.svelte';
@@ -37,6 +37,7 @@
   import PdfFormLayer from './PdfFormLayer.svelte';
   import PdfPagesDialog from './PdfPagesDialog.svelte';
   import PdfSignDialog from './PdfSignDialog.svelte';
+  import ReadingBar from './ReadingBar.svelte';
   import type { Picture } from '../signaturePicture';
 
   interface Props {
@@ -44,6 +45,11 @@
     strings: UiStrings;
     isRtl: boolean;
     defaultShowThumbnails: boolean;
+    barPlace: PinPaneSettings['readBarPlace'];
+    barTools: string[] | null;
+    splitOn: boolean;
+    onToggleSplit: () => void;
+    onCustomiseTools: () => void;
     matchedPages: number[];
     activeMatchPage: number | null;
     jumpTarget: { page: number; seq: number } | null;
@@ -80,6 +86,11 @@
     strings,
     isRtl,
     defaultShowThumbnails,
+    barPlace,
+    barTools,
+    splitOn,
+    onToggleSplit,
+    onCustomiseTools,
     matchedPages,
     activeMatchPage,
     jumpTarget,
@@ -105,12 +116,10 @@
   }: Props = $props();
 
   const REF_WIDTH_PX = 840;
-  const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200];
 
   let rootRef = $state<HTMLDivElement | null>(null);
   let scrollRef = $state<HTMLDivElement | null>(null);
   let thumbScrollRef = $state<HTMLDivElement | null>(null);
-  let zoomBtnRef = $state<HTMLButtonElement | null>(null);
 
   let rootWidth = $state(900);
   let viewportWidth = $state(860);
@@ -121,11 +130,6 @@
   let userToggledThumbnails = $state(false);
   let lastThumbTabId = $state<string | null>(null);
 
-  let pageInputText = $state('1');
-  let pageInputFocused = $state(false);
-
-  let zoomMenuOpen = $state(false);
-  let zoomMenuPos = $state({ top: 76, left: 16 });
   let paperMode = $state<PaperCareMode>('normal');
   let handPanMode = $state(false);
   let spaceHeld = $state(false);
@@ -357,12 +361,6 @@
   $effect(() => {
     if (rootWidth < 640 && !userToggledThumbnails && thumbnailsOpen) {
       thumbnailsOpen = false;
-    }
-  });
-
-  $effect(() => {
-    if (!pageInputFocused) {
-      pageInputText = String(tab.currentPage + 1);
     }
   });
 
@@ -647,15 +645,6 @@
     }
   }
 
-  function handlePageInputSubmit() {
-    const parsed = Number.parseInt(pageInputText, 10);
-    if (!Number.isNaN(parsed)) {
-      void jumpToPage(parsed - 1);
-    } else {
-      pageInputText = String(tab.currentPage + 1);
-    }
-  }
-
   function applyCustomZoom(nextPercent: number) {
     const clamped = Math.max(50, Math.min(300, Math.round(nextPercent)));
     const nextWidth = Math.round(REF_WIDTH_PX * (clamped / 100));
@@ -670,7 +659,7 @@
   function stepZoom(deltaPercent: number) {
     const base = effectiveZoomPercent;
     const nextPercent = Math.max(50, Math.min(300, Math.round((base + deltaPercent) / 5) * 5));
-    applyCustomZoom(nextPercent);
+    commands.zoom(nextPercent);
   }
 
   function setZoomMode(mode: PdfZoomMode) {
@@ -707,27 +696,24 @@
     return '';
   }
 
-  function getPaperLabel(): string {
-    if (paperMode === 'sepia') return strings.paperModeSepia;
-    if (paperMode === 'night') return strings.paperModeNight;
-    return strings.paperModeNormal;
-  }
-
-  function toggleZoomMenu() {
-    if (!zoomMenuOpen && zoomBtnRef) {
-      const rect = zoomBtnRef.getBoundingClientRect();
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 900;
-      const menuW = 168;
-      const rawLeft = isRtl ? rect.left : rect.right - menuW;
-      zoomMenuPos = {
-        top: Math.round(rect.bottom + 4),
-        left: Math.max(6, Math.min(Math.round(rawLeft), vw - menuW - 6)),
-      };
-      zoomMenuOpen = true;
-    } else {
-      zoomMenuOpen = false;
-    }
-  }
+  let commands = $derived<ReadCommands>({
+    page: (index) => void jumpToPage(index),
+    zoom: applyCustomZoom,
+    find: onOpenSearch,
+    edit: onEnterEdit && (editState?.editMode ? onRequestExitEdit : onEnterEdit),
+    fitWidth: () => setZoomMode('fitWidth'),
+    split: onToggleSplit,
+    fitPage: () => setZoomMode('fitPage'),
+    viewMode: (viewMode) => onViewStateChange({ viewMode }),
+    thumbnails: () => {
+      userToggledThumbnails = true;
+      thumbnailsOpen = !thumbnailsOpen;
+    },
+    hand: () => (handPanMode = !handPanMode),
+    paper: cyclePaperMode,
+    // While editing, the edit bar turns the page itself.
+    rotate: pdfEdit ? undefined : handleRotate90,
+  });
 
   function handleViewportWheel(e: WheelEvent) {
     if (e.ctrlKey && !e.altKey) {
@@ -785,11 +771,7 @@
   function handleWindowKeyDown(e: KeyboardEvent) {
     // Under the start page.
     if (rootRef?.closest('[inert]')) return;
-    if (e.key === 'Escape' && zoomMenuOpen) {
-      zoomMenuOpen = false;
-      return;
-    }
-    if (pageInputFocused || isEditableFocused()) return;
+    if (isEditableFocused()) return;
 
     if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (document.activeElement === scrollRef || rootRef?.contains(document.activeElement)) {
@@ -807,13 +789,13 @@
       stepZoom(-15);
     } else if (e.ctrlKey && e.key === '0') {
       e.preventDefault();
-      setZoomMode('fitWidth');
+      commands.fitWidth();
     } else if (e.key === 'Home') {
       e.preventDefault();
-      void jumpToPage(0);
+      commands.page(0);
     } else if (e.key === 'End') {
       e.preventDefault();
-      void jumpToPage(totalPages - 1);
+      commands.page(totalPages - 1);
     } else if (pdfEdit && e.key === 'Escape') {
       pdfEdit.tool = 'select';
     } else if (pdfEdit && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && !e.repeat) {
@@ -831,17 +813,7 @@
     }
   }
 
-  function handleWindowPointerDown(e: PointerEvent) {
-    if (!zoomMenuOpen) return;
-    const t = e.target;
-    if (t instanceof Element && (t.closest('[data-pdf-zoom-menu]') || t.closest('[data-pdf-zoom-trigger]'))) {
-      return;
-    }
-    zoomMenuOpen = false;
-  }
-
   function handleViewportKeyDown(e: KeyboardEvent) {
-    if (pageInputFocused) return;
     if (tab.viewMode === 'single') {
       if (e.key === 'ArrowRight') {
         e.preventDefault();
@@ -897,7 +869,6 @@
 <svelte:window
   onkeydown={handleWindowKeyDown}
   onkeyup={handleWindowKeyUp}
-  onpointerdown={handleWindowPointerDown}
   onpointermove={handleThumbMove}
   onpointerup={() => {
     handleThumbUp();
@@ -913,260 +884,35 @@
   class="h-full w-full flex flex-col relative overflow-hidden"
   style="background-color: var(--pin-viewport); color: var(--pin-text);"
 >
-  <!-- Unified 36px Document Sub-Toolbar -->
-  <div
-    role="toolbar"
-    aria-label={strings.pdfToolbarLabel}
-    class="h-9 shrink-0 w-full px-2 border-b flex items-center justify-between gap-1.5 text-xs select-none"
-    style="background-color: var(--pin-canvas); border-color: var(--pin-border-subtle);"
-  >
-    <div class="flex items-center justify-between gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
-    <!-- Start Group: Thumbnails Toggle + View Mode Switcher -->
-    <div class="flex items-center gap-1.5 shrink-0" role="group" aria-label={strings.thumbnails}>
-      <button
-        type="button"
-        aria-pressed={thumbnailsOpen}
-        aria-label={strings.thumbnails}
-        title={strings.thumbnails}
-        onclick={() => {
-          userToggledThumbnails = true;
-          thumbnailsOpen = !thumbnailsOpen;
-        }}
-        class={`h-[26px] px-1.5 min-[900px]:px-2 gap-1 text-[11px] font-medium ${
-          thumbnailsOpen ? 'pin-btn-active' : 'pin-btn-ghost'
-        }`}
-      >
-        <Icon name="sidebar" size={14} />
-        <span class="hidden min-[900px]:inline">{strings.thumbnails}</span>
-      </button>
-
-      <div class="pin-segmented h-[26px]" role="group" aria-label={strings.pdfViewModeLabel}>
-        <button
-          type="button"
-          aria-pressed={tab.viewMode === 'continuous'}
-          aria-label={strings.viewContinuous}
-          title={strings.viewContinuous}
-          onclick={() => onViewStateChange({ viewMode: 'continuous' })}
-          class="pin-segmented-item h-[20px] px-1.5 min-[900px]:px-2 text-[11px]"
-        >
-          <Icon name="continuous" size={12} />
-          <span class="hidden min-[900px]:inline">{strings.viewContinuous}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={tab.viewMode === 'single'}
-          aria-label={strings.viewSingle}
-          title={strings.viewSingle}
-          onclick={() => onViewStateChange({ viewMode: 'single' })}
-          class="pin-segmented-item h-[20px] px-1.5 min-[900px]:px-2 text-[11px]"
-        >
-          <Icon name="singlePage" size={12} />
-          <span class="hidden min-[900px]:inline">{strings.viewSingle}</span>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={tab.viewMode === 'grid'}
-          aria-label={strings.viewGrid}
-          title={strings.viewGrid}
-          onclick={() => onViewStateChange({ viewMode: 'grid' })}
-          class="pin-segmented-item h-[20px] px-1.5 min-[900px]:px-2 text-[11px]"
-        >
-          <Icon name="grid" size={12} />
-          <span class="hidden min-[900px]:inline">{strings.viewGrid}</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Center Group: Prev / Page Input / Next -->
-    <div class="flex items-center gap-0.5 mono-data shrink-0" role="group" aria-label={strings.pageJumpLabel}>
-      <button
-        type="button"
-        aria-label={strings.prevPage}
-        title={strings.prevPage}
-        aria-disabled={tab.currentPage <= 0}
-        onclick={() => {
-          if (tab.currentPage > 0) void jumpToPage(tab.currentPage - 1);
-        }}
-        class="w-[26px] h-[26px] pin-btn-ghost"
-      >
-        <Icon name={isRtl ? 'chevronRight' : 'chevronLeft'} size={13} />
-      </button>
-
-      <form
-        onsubmit={(e) => {
-          e.preventDefault();
-          handlePageInputSubmit();
-        }}
-        class="inline-flex items-center gap-1 px-1.5 h-[26px] rounded-[6px] border"
-        style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle);"
-      >
-        <input
-          type="number"
-          min="1"
-          max={totalPages}
-          aria-label={strings.pageJumpLabel}
-          bind:value={pageInputText}
-          onfocus={(e) => {
-            pageInputFocused = true;
-            onTypingFocusChange?.(true);
-            (e.currentTarget as HTMLInputElement).select();
-          }}
-          onblur={() => {
-            pageInputFocused = false;
-            onTypingFocusChange?.(false);
-            handlePageInputSubmit();
-          }}
-          class="w-9 bg-transparent text-center text-[11px] font-semibold focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-          style="color: var(--pin-text);"
-        />
-        <span class="text-[11px]" style="color: var(--pin-text-subtle);">/ {totalPages}</span>
-      </form>
-
-      <button
-        type="button"
-        aria-label={strings.nextPage}
-        title={strings.nextPage}
-        aria-disabled={tab.currentPage + 1 >= totalPages}
-        onclick={() => {
-          if (tab.currentPage + 1 < totalPages) void jumpToPage(tab.currentPage + 1);
-        }}
-        class="w-[26px] h-[26px] pin-btn-ghost"
-      >
-        <Icon name={isRtl ? 'chevronLeft' : 'chevronRight'} size={13} />
-      </button>
-    </div>
-
-    <!-- End Group: Fit Width / Fit Page / Zoom Capsule / Hand Pan / Paper Care / Rotate / Find -->
-    <div class="flex items-center gap-1 shrink-0" role="group" aria-label={strings.zoomPresetsLabel}>
-      <button
-        type="button"
-        aria-pressed={tab.zoomMode === 'fitWidth'}
-        title={strings.fitWidth}
-        onclick={() => setZoomMode('fitWidth')}
-        class={`hidden md:inline-flex h-[26px] px-2 gap-1 text-[11px] font-medium ${
-          tab.zoomMode === 'fitWidth' ? 'pin-btn-active' : 'pin-btn-ghost'
-        }`}
-      >
-        <Icon name="fitWidth" size={13} />
-        <span class="hidden xl:inline">{strings.fitWidth}</span>
-      </button>
-
-      <button
-        type="button"
-        aria-pressed={tab.zoomMode === 'fitPage'}
-        title={strings.fitPage}
-        onclick={() => setZoomMode('fitPage')}
-        class={`hidden md:inline-flex h-[26px] px-2 gap-1 text-[11px] font-medium ${
-          tab.zoomMode === 'fitPage' ? 'pin-btn-active' : 'pin-btn-ghost'
-        }`}
-      >
-        <Icon name="fitPage" size={13} />
-        <span class="hidden xl:inline">{strings.fitPage}</span>
-      </button>
-
-      <!-- Unified Zoom Capsule -->
-      <div
-        class="inline-flex items-center h-[26px] rounded-[6px] border mono-data"
-        style="background-color: var(--pin-control-bg); border-color: var(--pin-border-subtle);"
-      >
-        <button
-          type="button"
-          aria-label={strings.zoomOut}
-          title={`${strings.zoomOut} (Ctrl+-)`}
-          onclick={() => stepZoom(-15)}
-          class="w-[24px] h-full inline-flex items-center justify-center rounded-s-[5px] cursor-pointer hover:bg-[var(--pin-hover)]"
-          style="color: var(--pin-text-muted);"
-        >
-          <Icon name="minus" size={12} />
-        </button>
-        <button
-          bind:this={zoomBtnRef}
-          type="button"
-          data-pdf-zoom-trigger
-          aria-expanded={zoomMenuOpen}
-          aria-label={strings.zoomPresetsLabel}
-          title={strings.zoomPresetsLabel}
-          onclick={toggleZoomMenu}
-          class="px-1.5 h-full inline-flex items-center gap-0.5 text-[11px] font-semibold cursor-pointer hover:bg-[var(--pin-hover)]"
-          style="color: var(--pin-text);"
-        >
-          <span>{effectiveZoomPercent}%</span>
-          <Icon name="chevronDown" size={10} />
-        </button>
-        <button
-          type="button"
-          aria-label={strings.zoomIn}
-          title={`${strings.zoomIn} (Ctrl+=)`}
-          onclick={() => stepZoom(15)}
-          class="w-[24px] h-full inline-flex items-center justify-center rounded-e-[5px] cursor-pointer hover:bg-[var(--pin-hover)]"
-          style="color: var(--pin-text-muted);"
-        >
-          <Icon name="plus" size={12} />
-        </button>
-      </div>
-
-      <button
-        type="button"
-        aria-pressed={handPanMode}
-        aria-label={strings.handPan}
-        title={strings.handPan}
-        onclick={() => (handPanMode = !handPanMode)}
-        class={`w-[26px] h-[26px] ${handPanMode ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-      >
-        <Icon name="hand" size={13} />
-      </button>
-
-      <button
-        type="button"
-        aria-pressed={paperMode !== 'normal'}
-        aria-label={getPaperLabel()}
-        title={getPaperLabel()}
-        onclick={cyclePaperMode}
-        class={`w-[26px] h-[26px] ${paperMode !== 'normal' ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-      >
-        <Icon name={paperMode === 'night' ? 'moon' : paperMode === 'sepia' ? 'eyeCare' : 'sun'} size={13} />
-      </button>
-
-      {#if !pdfEdit}
-      <button
-        type="button"
-        aria-label={strings.rotate90}
-        title={`${strings.rotate90} (${tab.rotationDeg}°)`}
-        onclick={handleRotate90}
-        class={`h-[26px] px-1.5 gap-1 text-[11px] ${tab.rotationDeg !== 0 ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-      >
-        <Icon name="rotate" size={13} />
-        {#if tab.rotationDeg !== 0}
-          <span class="mono-data text-[10px]">{tab.rotationDeg}°</span>
-        {/if}
-      </button>
-      {/if}
-
-      {#if onOpenSearch}
-        <button
-          type="button"
-          aria-label={strings.search}
-          title={`${strings.search} (Ctrl+F)`}
-          onclick={onOpenSearch}
-          class="w-[26px] h-[26px] pin-btn-ghost"
-        >
-          <Icon name="search" size={13} />
-        </button>
-      {/if}
-    </div>
-    </div>
-
-    <EditModeToggle
-      editMode={Boolean(editState?.editMode)}
-      isDirty={Boolean(editState?.isDirty)}
+  {#snippet readingBar()}
+    <ReadingBar
+      place={barPlace}
+      tools={barTools}
+      {commands}
+      {tab}
+      {totalPages}
+      zoomPercent={effectiveZoomPercent}
+      paper={paperMode}
+      on={{
+        edit: Boolean(editState?.editMode),
+        fitWidth: tab.zoomMode === 'fitWidth',
+        split: splitOn,
+        fitPage: tab.zoomMode === 'fitPage',
+        thumbnails: thumbnailsOpen,
+        hand: handPanMode,
+        paper: paperMode !== 'normal',
+        rotate: tab.rotationDeg !== 0,
+      }}
+      dirty={Boolean(editState?.isDirty)}
       busy={editBusy}
       {strings}
-      {onEnterEdit}
-      {onRequestExitEdit}
+      {isRtl}
+      onCustomise={onCustomiseTools}
+      {onTypingFocusChange}
     />
-  </div>
+  {/snippet}
+
+  {#if barPlace === 'top'}{@render readingBar()}{/if}
 
   {#if editState}
     <EditContextBar
@@ -1410,7 +1156,9 @@
       </button>
     </div>
   {/if}
-  <div class="flex-1 min-h-0 flex relative overflow-hidden">
+  <div class="flex-1 min-h-0 flex relative">
+  {#if barPlace === 'side'}{@render readingBar()}{/if}
+  <div class="flex-1 min-w-0 min-h-0 flex relative overflow-hidden">
     {#if thumbnailsOpen}
       {#if isNarrowViewport}
         <button
@@ -1536,6 +1284,7 @@
       onpointerup={handleViewportPointerUp}
       onpointercancel={handleViewportPointerUp}
       class="flex-1 min-w-0 h-full overflow-auto p-2.5 sm:p-4 focus:outline-none"
+      style:padding-bottom={barPlace === 'bottom' ? '76px' : undefined}
       style={`overscroll-behavior: contain; cursor: ${
         isPanning ? 'grabbing' : panReady ? 'grab' : 'auto'
       };`}
@@ -1794,73 +1543,11 @@
       {/if}
     </div>
   </div>
+  {#if barPlace === 'bottom'}{@render readingBar()}{/if}
+  </div>
 </div>
 
 <!-- Zoom & Fit Popover -->
-{#if zoomMenuOpen}
-  <div
-    data-pdf-zoom-menu
-    dir={isRtl ? 'rtl' : 'ltr'}
-    class="fixed z-50 w-42 p-1.5 text-xs flex flex-col gap-0.5 pin-popover"
-    style={`top: ${zoomMenuPos.top}px; left: ${zoomMenuPos.left}px;`}
-  >
-    <button
-      type="button"
-      onclick={() => {
-        zoomMenuOpen = false;
-        setZoomMode('fitWidth');
-      }}
-      class="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
-      style={tab.zoomMode === 'fitWidth' ? 'color: var(--pin-accent-text); font-weight: 600;' : 'color: var(--pin-text);'}
-    >
-      <span class="inline-flex items-center gap-1.5">
-        <Icon name="fitWidth" size={12} />
-        <span>{strings.fitWidth}</span>
-      </span>
-      {#if tab.zoomMode === 'fitWidth'}
-        <Icon name="check" size={12} />
-      {/if}
-    </button>
-
-    <button
-      type="button"
-      onclick={() => {
-        zoomMenuOpen = false;
-        setZoomMode('fitPage');
-      }}
-      class="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
-      style={tab.zoomMode === 'fitPage' ? 'color: var(--pin-accent-text); font-weight: 600;' : 'color: var(--pin-text);'}
-    >
-      <span class="inline-flex items-center gap-1.5">
-        <Icon name="fitPage" size={12} />
-        <span>{strings.fitPage}</span>
-      </span>
-      {#if tab.zoomMode === 'fitPage'}
-        <Icon name="check" size={12} />
-      {/if}
-    </button>
-
-    <div class="my-1 h-px" style="background-color: var(--pin-border-subtle);"></div>
-
-    <div class="grid grid-cols-3 gap-1">
-      {#each ZOOM_PRESETS as pct}
-        <button
-          type="button"
-          onclick={() => {
-            zoomMenuOpen = false;
-            applyCustomZoom(pct);
-          }}
-          class="h-6 rounded text-[11px] mono-data font-medium cursor-pointer border transition-colors hover:bg-[var(--pin-hover)]"
-          style={tab.zoomMode === 'custom' && Math.round(tab.zoomPercent) === pct
-            ? 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'
-            : 'border-color: var(--pin-border-subtle); color: var(--pin-text);'}
-        >
-          {pct}%
-        </button>
-      {/each}
-    </div>
-  </div>
-{/if}
 
 <style>
   .pin-pdf-text-layer :global(::selection) {

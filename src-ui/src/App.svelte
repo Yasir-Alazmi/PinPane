@@ -162,6 +162,7 @@
   let homeOpen = $state(false);
   let searchAsked = $state(0);
   let customiseAsked = $state(false);
+  let customisingTools = $state(false);
   let statusNotice = $state<{ text: string; tone: 'error' | 'info' } | null>(null);
   let statusToastTimer: ReturnType<typeof setTimeout> | null = null;
   let searchInputRef = $state<HTMLInputElement | null>(null);
@@ -552,6 +553,7 @@
     if (searchOpen) void closeSearchBox();
     searchAsked = search ? searchAsked + 1 : 0;
     customiseAsked = false;
+    customisingTools = false;
   }
 
   // The words arrive in their own file, so the old language stays until the new one is here.
@@ -1843,7 +1845,7 @@
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
     {splitEnabled}
-    onToggleSplitView={handleToggleSplitView}
+    onToggleSplitView={!homeShown && isPagedTab(activeTab) ? undefined : handleToggleSplitView}
     onOpenFile={handlePickFile}
     onTogglePin={async () => {
       overlay = await setAlwaysOnTop(!overlay.alwaysOnTop);
@@ -2007,6 +2009,11 @@
             {strings}
             {isRtl}
             defaultShowThumbnails={settings.pdfShowThumbnails}
+            barPlace={settings.readBarPlace}
+            barTools={settings.readBarTools}
+            splitOn={splitEnabled}
+            onToggleSplit={handleToggleSplitView}
+            onCustomiseTools={() => (customisingTools = true)}
             matchedPages={paneTab.meta.id === activeTabId ? matchedPages : []}
             activeMatchPage={paneTab.meta.id === activeTabId ? activeMatchPage : null}
             jumpTarget={paneKind === 'secondary'
@@ -2213,7 +2220,9 @@
   {/if}
 
   <!-- Main Workspace Viewport -->
-  <section class="flex-1 min-h-0 overflow-hidden relative">
+  <div class="flex-1 min-h-0 flex relative">
+  <!-- Its own layer, so that a panel over a small window covers what floats on the page. -->
+  <section class="flex-1 min-w-0 overflow-hidden relative isolate">
     <div class="h-full w-full" inert={homeShown}>
     {#if splitEnabled}
       <div bind:this={splitContainerRef} class="h-full w-full flex overflow-hidden">
@@ -2419,6 +2428,19 @@
       </div>
     {/if}
   </section>
+  {#if customisingTools && (homeShown || isPagedTab(activeTab))}
+    {#await import('./lib/components/CustomiseTools.svelte') then { default: CustomiseTools }}
+      <CustomiseTools
+        {settings}
+        {strings}
+        onChange={async (patch) => {
+          settings = await updateSettings({ ...settings, ...patch });
+        }}
+        onClose={() => (customisingTools = false)}
+      />
+    {/await}
+  {/if}
+  </div>
 
   <!-- Unified 24px Bottom Status Bar -->
   <StatusBar
@@ -2497,10 +2519,13 @@
           onReset={async () => {
             settings = await resetSettings();
           }}
-          onCustomise={() => {
+          onCustomise={(what) => {
             void closeSettings();
-            showHome();
-            customiseAsked = true;
+            // The file itself shows a change to its tools.
+            if (what === 'tools' && isPagedTab(activeTab)) homeOpen = false;
+            else showHome();
+            customiseAsked = what === 'start';
+            customisingTools = what === 'tools';
           }}
           onClearOfficeCache={clearOfficeCache}
           onClearHistory={async () => {

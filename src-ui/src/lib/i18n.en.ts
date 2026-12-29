@@ -130,7 +130,6 @@ export const strings: UiStrings = {
 
 
 
-  pdfViewModeLabel: 'Default Layout',
 
 
 
@@ -698,6 +697,7 @@ export const strings: UiStrings = {
       runInBackground: ['Stay after the window closes', 'The whole interface closes and a small part stays next to the clock. Works with the wheel or with Start with Windows. Choose Quit there to exit.'],
       theme: ['Colours', ''],
       customise: ['Start page', 'Its layout, and what it shows.'],
+      customiseTools: ['Reading bar', 'Where it stands, its tools and their order.'],
       autoHideChrome: ['Hide the top bar while reading', 'It returns when the pointer nears the top of the window.'],
       defaultWindowPreset: ['Window size', ''],
       rememberWindowBounds: ['Remember the last place and size', 'Used in place of the size above.'],
@@ -792,6 +792,35 @@ export const strings: UiStrings = {
       ['F11', 'Full screen'],
       ['Esc', 'Close find, settings or full screen'],
     ],
+  },
+  readBar: {
+    tools: {
+      page: 'Page navigation',
+      zoom: 'Zoom',
+      find: 'Find in file',
+      edit: 'Edit',
+      fitWidth: 'Fit width',
+      split: 'Two files side by side',
+      fitPage: 'Fit page',
+      viewMode: 'Page layout',
+      thumbnails: 'Thumbnails',
+      hand: 'Drag by hand',
+      paper: 'Paper colour',
+      rotate: 'Rotate',
+    },
+    more: 'More',
+    customise: 'Customise tools',
+    place: 'Where the bar stands',
+    places: {
+      top: ['Top', 'The main tool shows its name next to its icon.'],
+      side: ['Side', 'More height for the page.'],
+      bottom: ['Bottom', 'A small bar over the foot of the page. The cleanest.'],
+    },
+    order: 'Tools and their order',
+    orderHint: 'What you hide, and what does not fit, stays under More.',
+    earlier: (name) => `Move ${name} earlier`,
+    later: (name) => `Move ${name} later`,
+    where: 'The bar comes with PDF, Word and PowerPoint files.',
   },
   home: {
     title: 'My files',

@@ -65,7 +65,7 @@
     onCloseWindow: () => void;
     onChange: (patch: Partial<PinPaneSettings>) => Promise<void>;
     onReset: () => Promise<void>;
-    onCustomise: () => void;
+    onCustomise: (what: 'start' | 'tools') => void;
     onClearOfficeCache: () => Promise<number>;
     onClearHistory: () => Promise<void>;
     onCheckForUpdate: () => Promise<void>;
@@ -190,6 +190,7 @@
           rows: [
             pick('theme', [['light', say.light], ['dark', say.dark], ['system', say.system]]),
             row('customise', { control: customiseControl }),
+            row('customiseTools', { control: customiseToolsControl }),
             flag('autoHideChrome'),
           ],
         },
@@ -404,7 +405,8 @@
 {#snippet button(label: string, press: () => void, off = false)}
   <button type="button" class="pin-btn-surface push" disabled={off} onclick={press}>{label}</button>
 {/snippet}
-{#snippet customiseControl()}{@render button(words.openCustomise, onCustomise)}{/snippet}
+{#snippet customiseControl()}{@render button(words.openCustomise, () => onCustomise('start'))}{/snippet}
+{#snippet customiseToolsControl()}{@render button(words.openCustomise, () => onCustomise('tools'))}{/snippet}
 {#snippet addFolderControl()}{@render button(strings.home.addFolder, () => void addFolder())}{/snippet}
 {#snippet cacheControl()}
   {@render button(

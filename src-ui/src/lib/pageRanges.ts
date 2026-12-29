@@ -1,6 +1,9 @@
+export const latinDigits = (text: string) =>
+  text.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660));
+
 /** The pages of "1-3, 5" counting from 0, in the order written; null when something is not a page. */
 export function parsePages(text: string, pageCount: number): number[] | null {
-  const latin = text.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660));
+  const latin = latinDigits(text);
   const pages: number[] = [];
   for (const piece of latin.split(/[,،;؛]/)) {
     if (!piece.trim()) continue;

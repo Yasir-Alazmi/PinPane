@@ -1,5 +1,6 @@
 import type { IconName } from './components/Icon.svelte';
 import type { PdfTool } from './stores/pdfEdit.svelte';
+import type { PdfViewMode } from './types';
 
 export type PdfPageAction = 'rotatePage' | 'pageUp' | 'pageDown' | 'deletePage';
 export type PdfFileAction = 'sign' | 'insertFile' | 'extractPages' | 'toWord';
@@ -42,3 +43,50 @@ export const PDF_PAGE_ACTIONS: PdfCommand<PdfPageAction>[] = [
   { id: 'pageDown', icon: 'chevronDown' },
   { id: 'deletePage', icon: 'trash' },
 ];
+
+/**
+ * What can be done to an open file while reading, and what each command takes.
+ * The bar, its menu and the keys all go through these. One that is missing is not possible now.
+ */
+export interface ReadCommands {
+  /** Counted from 0. */
+  page: (index: number) => void;
+  /** Percent. */
+  zoom: (percent: number) => void;
+  find?: () => void;
+  edit?: () => void;
+  fitWidth: () => void;
+  split?: () => void;
+  fitPage: () => void;
+  viewMode: (mode: PdfViewMode) => void;
+  thumbnails: () => void;
+  hand: () => void;
+  paper: () => void;
+  rotate?: () => void;
+}
+/** Saved in the settings, so a name never changes its meaning. */
+export type ReadToolId = keyof ReadCommands;
+
+export const READ_TOOLS: Array<{ id: ReadToolId; icon: IconName }> = [
+  { id: 'page', icon: 'singlePage' },
+  { id: 'zoom', icon: 'zoomIn' },
+  { id: 'find', icon: 'search' },
+  { id: 'edit', icon: 'edit' },
+  { id: 'fitWidth', icon: 'fitWidth' },
+  { id: 'split', icon: 'splitPane' },
+  { id: 'fitPage', icon: 'fitPage' },
+  { id: 'viewMode', icon: 'continuous' },
+  { id: 'thumbnails', icon: 'sidebar' },
+  { id: 'hand', icon: 'hand' },
+  { id: 'paper', icon: 'sun' },
+  { id: 'rotate', icon: 'rotate' },
+];
+
+const USUAL: ReadToolId[] = ['page', 'zoom', 'find', 'edit', 'fitWidth', 'split'];
+
+/** The tools for the bar, in order, then the ones that wait under More. */
+export function readTools(saved: string[] | null) {
+  const wanted: string[] = saved ?? USUAL;
+  const shown = wanted.flatMap((id) => READ_TOOLS.filter((tool) => tool.id === id));
+  return { shown, hidden: READ_TOOLS.filter((tool) => !shown.includes(tool)) };
+}

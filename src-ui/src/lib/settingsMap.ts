@@ -34,6 +34,7 @@ export type SettingsRow =
   | 'wheelTrigger'
   | 'officeXlsxUiScript'
   | 'customise'
+  | 'customiseTools'
   | 'addFolder'
   | 'memoryApp'
   | 'memoryDisplay'

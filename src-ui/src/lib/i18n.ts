@@ -5,7 +5,7 @@ import type {
   PackRuntimeState,
   WindowPreset,
 } from './types';
-import type { PdfCommandId } from './pdfCommands';
+import type { PdfCommandId, ReadToolId } from './pdfCommands';
 import type { SettingsRow, SettingsSection } from './settingsMap';
 import type { PdfTool } from './stores/pdfEdit.svelte';
 
@@ -167,7 +167,6 @@ export interface UiStrings {
   // Settings Modal
 
 
-  pdfViewModeLabel: string;
 
 
 
@@ -479,6 +478,18 @@ export interface UiStrings {
     /** Keys that work from any program, then keys that work in PinPane's own window. */
     keysAnywhere: Array<[string, string]>;
     keysInWindow: Array<[string, string]>;
+  };
+  readBar: {
+    tools: Record<ReadToolId, string>;
+    more: string;
+    customise: string;
+    place: string;
+    places: Record<'top' | 'side' | 'bottom', [string, string]>;
+    order: string;
+    orderHint: string;
+    earlier: (name: string) => string;
+    later: (name: string) => string;
+    where: string;
   };
   home: {
     title: string;

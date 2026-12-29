@@ -2,6 +2,7 @@
   import type { UiStrings } from '../i18n';
   import type { LibraryFolder } from '../library';
   import type { PinPaneSettings } from '../types';
+  import CustomisePanel from './CustomisePanel.svelte';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -18,14 +19,19 @@
   let words = $derived(strings.home);
 </script>
 
-<aside aria-label={words.customise}>
-  <header>
-    <h2>{words.customise}</h2>
-    <button type="button" class="pin-btn-ghost close" onclick={onClose} aria-label={strings.close} title={strings.close}>
-      <Icon name="close" size={14} />
-    </button>
-  </header>
-
+<CustomisePanel
+  title={words.customise}
+  {strings}
+  {onClose}
+  onReset={() =>
+    onChange({
+      startLayout: 'library',
+      startShowRecent: true,
+      startShowFolders: true,
+      startRecentCount: 4,
+      libraryFolders: null,
+    })}
+>
   <fieldset>
     <legend>{words.layout}</legend>
     {#each [{ id: 'library', name: words.library, hint: words.libraryHint }, { id: 'cover', name: words.cover, hint: words.coverHint }] as const as choice (choice.id)}
@@ -86,95 +92,9 @@
     <button type="button" class="add" onclick={onAddFolder}><Icon name="plus" size={15} />{words.addFolder}</button>
     <p>{words.removeFolderHint}</p>
   </fieldset>
-
-  <button
-    type="button"
-    class="pin-btn-surface reset"
-    onclick={() =>
-      onChange({
-        startLayout: 'library',
-        startShowRecent: true,
-        startShowFolders: true,
-        startRecentCount: 4,
-        libraryFolders: null,
-      })}
-  >
-    {words.original}
-  </button>
-</aside>
+</CustomisePanel>
 
 <style>
-  aside {
-    display: flex;
-    width: 272px;
-    max-width: 100%;
-    flex-shrink: 0;
-    flex-direction: column;
-    gap: 20px;
-    overflow-y: auto;
-    padding: 16px;
-    border-inline-start: 1px solid var(--pin-border);
-    background: var(--pin-chrome);
-    font-size: 13px;
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  h2 {
-    font-size: 14.5px;
-    font-weight: 700;
-  }
-  .close {
-    width: 26px;
-    height: 26px;
-    flex-shrink: 0;
-  }
-  fieldset {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 8px;
-  }
-  legend {
-    margin-bottom: 8px;
-    font-weight: 600;
-  }
-  .layout {
-    display: flex;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--pin-border);
-    border-radius: 8px;
-    background: var(--pin-card);
-    cursor: pointer;
-  }
-  .layout.chosen {
-    border-color: var(--pin-accent);
-    background: var(--pin-accent-soft);
-  }
-  .layout input {
-    margin-top: 4px;
-  }
-  small {
-    display: block;
-    margin-top: 2px;
-    color: var(--pin-text-muted);
-    font-size: 11.5px;
-    line-height: 1.5;
-  }
-  .line {
-    display: flex;
-    min-height: 28px;
-    align-items: center;
-    justify-content: space-between;
-    cursor: pointer;
-  }
-  .line input {
-    width: 17px;
-    height: 17px;
-  }
   select {
     padding: 3px 8px;
     border: 1px solid var(--pin-border);
@@ -200,20 +120,5 @@
     gap: 8px;
     color: var(--pin-accent-text);
     cursor: pointer;
-  }
-  p {
-    color: var(--pin-text-muted);
-    font-size: 11.5px;
-  }
-  .reset {
-    min-height: 32px;
-  }
-  @media (max-width: 720px) {
-    aside {
-      position: absolute;
-      inset: 0;
-      z-index: 5;
-      width: 100%;
-    }
   }
 </style>

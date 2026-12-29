@@ -57,6 +57,10 @@ pub struct PinPaneSettings {
     pub start_show_recent: bool,
     pub start_show_folders: bool,
     pub start_recent_count: u8,
+    /// Where the reading tools stand: `top`, `side` or `bottom`.
+    pub read_bar_place: String,
+    /// The tools in the bar, in order. Nothing chosen yet means the usual ones.
+    pub read_bar_tools: Option<Vec<String>>,
 }
 
 /// Whether an installer put this copy here. A portable copy changes nothing in Windows unasked.
@@ -106,6 +110,8 @@ impl Default for PinPaneSettings {
             start_show_recent: true,
             start_show_folders: true,
             start_recent_count: 4,
+            read_bar_place: "top".to_owned(),
+            read_bar_tools: None,
         }
     }
 }
@@ -174,6 +180,15 @@ impl PinPaneSettings {
             self.start_layout = "library".to_owned();
         }
         self.start_recent_count = self.start_recent_count.clamp(1, 12);
+        if !matches!(self.read_bar_place.as_str(), "top" | "side" | "bottom") {
+            self.read_bar_place = "top".to_owned();
+        }
+        if let Some(tools) = &mut self.read_bar_tools {
+            // The interface skips names it does not know, so only repeats and junk go here.
+            let mut seen = std::collections::HashSet::new();
+            tools.retain(|name| (1..=24).contains(&name.len()) && seen.insert(name.clone()));
+            tools.truncate(32);
+        }
         if !is_usable_trigger(self.wheel_trigger) {
             self.wheel_trigger = DEFAULT_WHEEL_TRIGGER;
         }
@@ -432,6 +447,21 @@ mod tests {
         }
         .sanitized();
         assert_eq!((odd.start_layout.as_str(), odd.start_recent_count), ("library", 1));
+    }
+
+    #[test]
+    fn reading_bar_choices_are_cleaned() {
+        let names = |list: &[&str]| Some(list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let odd = PinPaneSettings {
+            read_bar_place: "left".to_owned(),
+            read_bar_tools: names(&["find", "find", "", "page", &"x".repeat(99)]),
+            ..PinPaneSettings::default()
+        }
+        .sanitized();
+        assert_eq!(odd.read_bar_place, "top");
+        assert_eq!(odd.read_bar_tools, names(&["find", "page"]));
+        // Nothing chosen stays nothing chosen, so a new version may offer a better set.
+        assert_eq!(PinPaneSettings::default().sanitized().read_bar_tools, None);
     }
 
     #[test]
