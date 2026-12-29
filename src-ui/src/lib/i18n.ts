@@ -6,6 +6,7 @@ import type {
   WindowPreset,
 } from './types';
 import type { PdfCommandId } from './pdfCommands';
+import type { SettingsRow, SettingsSection } from './settingsMap';
 import type { PdfTool } from './stores/pdfEdit.svelte';
 
 export type ResolvedLocale = 'ar' | 'en';
@@ -37,17 +38,12 @@ export function resolveLocale(mode: LanguageMode): ResolvedLocale {
 }
 
 export interface UiStrings {
-  appName: string;
-  tagline: string;
   welcomeSubtitle: string;
   openFile: string;
-  openFileShort: string;
   openSettings: string;
   closeTab: string;
   closeOtherTabs: string;
   closeTabsToRight: string;
-  dropCueTitle: string;
-  dropCueSubtitle: string;
   dropOverlayTitle: string;
   supportedSummary: string;
   recentFiles: string;
@@ -65,7 +61,6 @@ export interface UiStrings {
   minimize: string;
   maximize: string;
   restore: string;
-  fullscreen: string;
   exitFullscreen: string;
   alwaysOnTop: string;
   alwaysOnTopShort: string;
@@ -123,8 +118,6 @@ export interface UiStrings {
 
   // Sheet Grid
   sheetTabsLabel: string;
-  rowsCount: (n: number) => string;
-  colsCount: (n: number) => string;
   freezeTopRow: string;
   denseRows: string;
   comfortableRows: string;
@@ -137,7 +130,6 @@ export interface UiStrings {
   copiedCell: string;
   copiedSelection: string;
   loadingSheet: string;
-  selectedCell: string;
   emptySelection: string;
   rangeStats: (count: number, sum: string, avg: string) => string;
 
@@ -173,77 +165,16 @@ export interface UiStrings {
   bgSolid: string;
 
   // Settings Modal
-  settingsTitle: string;
-  tabAppearance: string;
-  tabWindow: string;
-  tabViewers: string;
-  tabPacks: string;
-  tabShortcuts: string;
-  tabStorageUpdates: string;
 
-  themeLabel: string;
-  themeDark: string;
-  themeLight: string;
-  themeSystem: string;
-  languageLabel: string;
-  languageAr: string;
-  languageEn: string;
-  languageAuto: string;
-  defaultPresetLabel: string;
-  defaultAlwaysOnTopLabel: string;
-  defaultAlwaysOnTopDesc: string;
-  defaultNoActivateLabel: string;
-  defaultNoActivateDesc: string;
-  defaultOpacityLabel: string;
-  autoHideChromeLabel: string;
-  autoHideChromeDesc: string;
-  rememberBoundsLabel: string;
-  rememberBoundsDesc: string;
 
-  sectionPdf: string;
-  sectionSheetsMarkdown: string;
-  sectionOffice: string;
   pdfViewModeLabel: string;
-  pdfZoomModeLabel: string;
-  pdfZoomModeCustom: string;
-  pdfDefaultZoomLabel: string;
-  pdfShowThumbnailsLabel: string;
-  pdfShowThumbnailsDesc: string;
-  officeHiddenSlidesLabel: string;
-  officeHiddenSlidesDesc: string;
-  officeXlsxScriptLabel: string;
-  officeXlsxScriptLatin: string;
-  officeXlsxScriptHangul: string;
 
-  sheetAutoRtlLabel: string;
-  sheetAutoRtlDesc: string;
-  sheetDenseRowsLabel: string;
-  sheetDenseRowsDesc: string;
-  markdownFontSizeLabel: string;
-  markdownSamplePreview: string;
 
-  shortcutsGlobalTitle: string;
-  shortcutsWorkspaceTitle: string;
-  globalShortcutItems: Array<{ keys: string; desc: string }>;
-  workspaceShortcutItems: Array<{ keys: string; desc: string }>;
 
-  aboutTitle: string;
-  aboutDesc: string;
-  sourceCodeLabel: string;
-  openLicenses: string;
-  licensesMissing: string;
-  storageTitle: string;
-  officeCacheDesc: string;
-  clearOfficeCache: string;
-  clearingCache: string;
-  cacheClearedMsg: (mb: string) => string;
-  resetAllSettings: string;
   confirmReset: string;
   cancel: string;
 
   // Auto-Updater
-  updatesTitle: string;
-  currentVersionLabel: string;
   quickWheelTitle: string;
   quickPacks: Record<'office-engine' | 'pdf-editor', string>;
   quickLeave: string;
@@ -267,7 +198,6 @@ export interface UiStrings {
   quickErrorToml: string;
   quickErrorCodec: string;
   quickErrorGeneric: string;
-  wheelSectionTitle: string;
   wheelIntro: string;
   wheelStepsTitle: string;
   wheelSteps: (key: string) => string[];
@@ -276,22 +206,8 @@ export interface UiStrings {
   wheelFormats: Array<[string, string]>;
   wheelOfficeNote: string;
   wheelOfficeOpen: string;
-  wheelEnabledLabel: string;
-  wheelEnabledDesc: string;
-  wheelTriggerLabel: string;
-  wheelTriggerDesc: string;
   wheelTriggerPress: string;
   wheelTriggerRefused: string;
-  wheelExtraFormatsLabel: string;
-  wheelExtraFormatsDesc: string;
-  runInBackgroundLabel: string;
-  runInBackgroundDesc: string;
-  explorerMenuLabel: string;
-  explorerMenuDesc: string;
-  explorerThumbnailsLabel: string;
-  explorerThumbnailsDesc: string;
-  startWithSystemLabel: string;
-  startWithSystemDesc: string;
   wheelOfferText: string;
   wheelOfferEnable: string;
   wheelOfferDismiss: string;
@@ -303,24 +219,9 @@ export interface UiStrings {
   quickLettersMissing: string;
   lettersMissing: (count: number) => string;
   wheelMouseButton: (button: number) => string;
-  autoCheckUpdatesLabel: string;
-  autoCheckUpdatesDesc: string;
-  privateTokenDisclosure: string;
-  privateTokenDesc: string;
-  privateTokenPlaceholder: string;
-  saveToken: string;
-  clearToken: string;
-  checkUpdatesNow: string;
-  checkingUpdates: string;
   updateNow: string;
   installingUpdate: string;
   updateDownloadingPct: (pct: number) => string;
-  updateAvailableTitle: (version: string) => string;
-  updateUpToDate: string;
-  updateNoReleases: string;
-  updateAuthRequired: string;
-  updateErrorPrefix: string;
-  updateAuthSource: (source: string) => string;
   updateBannerReady: (version: string) => string;
   dismiss: string;
 
@@ -350,23 +251,6 @@ export interface UiStrings {
   unsavedSubtitle: string;
   saveSelected: string;
   dontSave: string;
-  restoreSessionLabel: string;
-  restoreSessionDesc: string;
-  clearSavedSession: string;
-  sessionClearedMsg: string;
-  sectionEditSafety: string;
-  editCreateBackupLabel: string;
-  editCreateBackupDesc: string;
-  editBackupPolicyLabel: string;
-  editBackupPolicyDesc: string;
-  editBackupPolicyOnce: string;
-  editBackupPolicyEvery: string;
-  editConfirmDiscardLabel: string;
-  editConfirmDiscardDesc: string;
-  editSaveModeLabel: string;
-  editSaveModeDesc: string;
-  editSaveModeSafeCopy: string;
-  editSaveModeDirect: string;
   missingFileNotice: (path: string) => string;
 
   // Phase 1: Markdown & Text Editor
@@ -404,7 +288,6 @@ export interface UiStrings {
   saveExportFormatDesc: string;
   saveReadOnlyWarning: string;
   saveDirectModeHint: string;
-  exportFormatSelectLabel: string;
   recoveryDraftNotice: string;
   recoveryDraftStaleNotice: string;
   draftWriteFailedToast: string;
@@ -428,6 +311,13 @@ export interface UiStrings {
 
   // Modular Pack System (v0.3.0)
   packsMenuTitle: string;
+  addonsInstalled: string;
+  addonsOfficial: string;
+  addonsOfficialDesc: string;
+  addonsCommunity: string;
+  addonsCommunityTitle: string;
+  addonsCommunityDesc: string;
+  addonsCore: string;
   packsUpdatesReady: (count: number) => string;
   packsCoreBannerDesc: string;
   packsUpcomingTitle: string;
@@ -552,6 +442,44 @@ export interface UiStrings {
   splitEmptySubtitle: string;
   splitSelectTabPlaceholder: string;
   splitSameDocEditingHint: string;
+  settings: {
+    title: string;
+    search: string;
+    noResults: (query: string) => string;
+    toPart: (name: string) => string;
+    groups: Record<'app' | 'files' | 'more', string>;
+    sections: Record<SettingsSection, string>;
+    parts: Record<
+      | 'clock' | 'opening' | 'above' | 'folders' | 'explorer' | 'pdf' | 'tables' | 'text' | 'saving' | 'closing'
+      | 'memory' | 'disk' | 'reset' | 'updates' | 'about' | 'office' | 'anywhere' | 'inWindow',
+      string
+    >;
+    /** What a setting is called, then what it does. */
+    rows: Record<SettingsRow, [string, string]>;
+    options: Record<
+      | 'ar' | 'en' | 'auto' | 'light' | 'dark' | 'system' | 'custom' | 'fitWidth' | 'fitPage' | 'ask' | 'direct'
+      | 'once' | 'every' | 'latin' | 'hangul',
+      string
+    >;
+    openCustomise: string;
+    clear: string;
+    cleared: string;
+    clearing: string;
+    readAgain: string;
+    reset: string;
+    checkNow: string;
+    checking: string;
+    version: (version: string) => string;
+    notChecked: string;
+    upToDate: string;
+    updateReady: (version: string) => string;
+    checkFailed: (reason: string) => string;
+    openLicences: string;
+    noLicences: string;
+    /** Keys that work from any program, then keys that work in PinPane's own window. */
+    keysAnywhere: Array<[string, string]>;
+    keysInWindow: Array<[string, string]>;
+  };
   home: {
     title: string;
     start: string;

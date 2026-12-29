@@ -4830,7 +4830,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "url",
  "webview2-com",
  "windows-core",
  "zip",

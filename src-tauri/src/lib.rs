@@ -146,6 +146,7 @@ pub fn run() {
             commands::check_for_update,
             commands::install_update,
             commands::licenses_path,
+            commands::memory_now,
             commands::benchmark_binary_frame,
             edit_commands::probe_edit_capabilities,
             edit_commands::enter_edit_mode,
@@ -325,8 +326,14 @@ fn register_global_hotkeys(app: &AppHandle) {
 
 fn init_local_tracing() {
     let log_dir = std::env::temp_dir().join("pinpane-logs");
-    let _ = std::fs::create_dir_all(&log_dir);
-    let file_appender = tracing_appender::rolling::daily(&log_dir, "pinpane.log");
+    let Ok(file_appender) = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("pinpane.log")
+        .max_log_files(5)
+        .build(&log_dir)
+    else {
+        return;
+    };
 
     let env_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,pinpane=debug"));

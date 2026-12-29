@@ -205,7 +205,6 @@ export interface PinPaneSettings {
   editBackupPolicy: BackupPolicy;
   editConfirmBeforeDiscard: boolean;
   editSaveMode: EditSaveMode;
-  editImageJpegQuality: number;
   autoCheckUpdates: boolean;
   wheelEnabled: boolean;
   /** Windows virtual-key code. */
@@ -216,7 +215,6 @@ export interface PinPaneSettings {
   explorerMenu: boolean;
   explorerThumbnails: boolean;
   startWithSystem: boolean;
-  githubUpdateToken: string;
   lastOpenDirectory: string;
   lastOpenFilter: OpenFilterCategory;
   /** `null` means Documents, Downloads and Desktop. */
@@ -250,7 +248,6 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   editBackupPolicy: 'originalOnce',
   editConfirmBeforeDiscard: true,
   editSaveMode: 'safeCopyPrompt',
-  editImageJpegQuality: 92,
   autoCheckUpdates: true,
   wheelEnabled: false,
   wheelTrigger: 0x12,
@@ -260,7 +257,6 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   explorerMenu: false,
   explorerThumbnails: false,
   startWithSystem: false,
-  githubUpdateToken: '',
   lastOpenDirectory: '',
   lastOpenFilter: 'all_supported',
   libraryFolders: null,
@@ -319,7 +315,7 @@ export interface SavedSessionState {
   tabs: SavedSessionTab[];
 }
 
-export type UpdateStatusKind = 'upToDate' | 'available' | 'authRequired' | 'error';
+export type UpdateStatusKind = 'upToDate' | 'available' | 'error';
 
 export interface UpdateCheckResult {
   status: UpdateStatusKind;
@@ -327,7 +323,6 @@ export interface UpdateCheckResult {
   latestVersion: string | null;
   notes: string | null;
   pubDate: string | null;
-  authSource: string;
   message: string | null;
 }
 

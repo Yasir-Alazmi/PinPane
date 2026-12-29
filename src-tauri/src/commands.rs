@@ -589,6 +589,15 @@ pub async fn install_update(
     updater::install_pending_update(&app, &state).await
 }
 
+/// `None` where the system does not let `PinPane` count it.
+#[tauri::command(async)]
+pub fn memory_now() -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    return serde_json::to_value(overlay_os::memory::memory_now()).ok();
+    #[cfg(not(windows))]
+    None
+}
+
 /// The text file with the licences of `PinPane` and everything built into it.
 #[tauri::command]
 pub fn licenses_path(app: AppHandle) -> Result<String, String> {

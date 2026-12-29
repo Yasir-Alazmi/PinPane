@@ -204,6 +204,22 @@ impl SidecarControl {
     }
 }
 
+/// Where an add-on crashed, for the log. What it printed besides may hold words of the document.
+fn crash_places(output: impl BufRead) -> impl Iterator<Item = String> {
+    output
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(&line).trim().to_owned())
+        .filter(|line| line.starts_with("thread '") && line.contains(" panicked at "))
+}
+
+/// Reads until the add-on ends: a full pipe would stop it.
+fn log_crash_places(pack_id: &str, output: impl BufRead) {
+    for place in crash_places(output) {
+        tracing::error!(pack_id, place, "Add-on crashed");
+    }
+}
+
 struct SidecarRuntime {
     pack_id: &'static str,
     control: SidecarControl,
@@ -234,7 +250,7 @@ impl SidecarRuntime {
         let mut cmd = make_cmd()?;
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::piped());
         configure_background_command(&mut cmd);
         let mut child = cmd.spawn().map_err(|err| {
             format!(
@@ -242,6 +258,9 @@ impl SidecarRuntime {
                 Path::new(cmd.get_program()).display()
             )
         })?;
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || log_crash_places(pack_id, BufReader::new(stderr)));
+        }
         let pipes = child.stdin.take().zip(child.stdout.take());
         let control = SidecarControl {
             pid: child.id(),
@@ -562,7 +581,6 @@ impl PackManager {
     /// Fetch the signed `packs-manifest.json` from GitHub (`v<core>` with fallback to `latest`).
     pub async fn refresh_catalog(
         &self,
-        settings_token: &str,
         app: Option<&AppHandle>,
     ) -> Result<Vec<PackStatusInfo>, String> {
         let client = reqwest::Client::builder()
@@ -579,11 +597,9 @@ impl PackManager {
             "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest/download/packs-manifest.json"
         );
 
-        let (explicit_token, _) = crate::updater::resolve_github_token(settings_token);
         let manifest = pack_catalog::fetch_manifest(
             &client,
             &[version_url.as_str(), latest_url.as_str()],
-            explicit_token.as_deref(),
             &pack_catalog::catalog_public_key()?,
         )
         .await?;
@@ -606,12 +622,11 @@ impl PackManager {
         &self,
         pack_id: &str,
         locale: &str,
-        settings_token: &str,
     ) -> Result<Vec<String>, String> {
         let guide = self.guide(pack_id);
         let mut urls = Vec::new();
         for file in pack_sdk::for_locale(&guide.images, locale).into_iter().flatten() {
-            let path = self.guide_file(file, settings_token).await?;
+            let path = self.guide_file(file).await?;
             urls.push(pack_catalog::webp_data_url(&path)?);
         }
         Ok(urls)
@@ -621,12 +636,11 @@ impl PackManager {
         &self,
         pack_id: &str,
         locale: &str,
-        settings_token: &str,
     ) -> Result<PathBuf, String> {
         let guide = self.guide(pack_id);
         let file = pack_sdk::for_locale(&guide.samples, locale)
             .ok_or_else(|| format!("Add-on '{pack_id}' has no sample file"))?;
-        let original = self.guide_file(file, settings_token).await?;
+        let original = self.guide_file(file).await?;
         pack_catalog::copy_to_try(&original, &self.packs_dir.join("samples"))
     }
 
@@ -642,23 +656,20 @@ impl PackManager {
     async fn guide_file(
         &self,
         file: &RemotePackFile,
-        settings_token: &str,
     ) -> Result<PathBuf, String> {
         let client = reqwest::Client::builder()
             .user_agent(PACKS_HTTP_USER_AGENT)
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| format!("HTTP client initialization failed: {e}"))?;
-        let (token, _) = crate::updater::resolve_github_token(settings_token);
         let dir = self.packs_dir.join("guides");
-        pack_catalog::fetch_file(&client, file, &dir, token.as_deref()).await
+        pack_catalog::fetch_file(&client, file, &dir).await
     }
 
     /// Download, verify SHA-256, safely extract, healthcheck, and register an optional pack.
     pub async fn install_pack(
         &self,
         pack_id: &str,
-        settings_token: &str,
         app: &AppHandle,
     ) -> Result<PackStatusInfo, String> {
         if pack_id == TEXT_EDITOR_PACK_ID {
@@ -676,7 +687,7 @@ impl PackManager {
         self.emit_packs_changed(Some(app));
 
         let res = self
-            .install_sidecar_pack_inner(pack, settings_token, app)
+            .install_sidecar_pack_inner(pack, app)
             .await;
         self.slot(pack).downloading.store(false, Ordering::SeqCst);
 
@@ -704,7 +715,6 @@ impl PackManager {
     async fn install_sidecar_pack_inner(
         &self,
         pack: SidecarPack,
-        settings_token: &str,
         app: &AppHandle,
     ) -> Result<PackStatusInfo, String> {
         let pack_id = pack.pack_id();
@@ -717,7 +727,7 @@ impl PackManager {
             if let Some(found) = existing {
                 found
             } else {
-                let _ = self.refresh_catalog(settings_token, Some(app)).await?;
+                let _ = self.refresh_catalog(Some(app)).await?;
                 self.remote_catalog
                     .read()
                     .ok()
@@ -771,7 +781,6 @@ impl PackManager {
             &artifact.url,
             &part_path,
             artifact.download_bytes,
-            settings_token,
             app,
         )
         .await;
@@ -1624,7 +1633,6 @@ async fn download_pack_zip_to_part(
     url: &str,
     part_path: &Path,
     expected_bytes: u64,
-    settings_token: &str,
     app: &AppHandle,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
@@ -1638,21 +1646,6 @@ async fn download_pack_zip_to_part(
         .send()
         .await
         .map_err(|e| format!("Pack download request failed: {e}"))?;
-
-    if matches!(
-        resp.status(),
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND
-    ) {
-        let (token_opt, _) = crate::updater::resolve_github_token(settings_token);
-        if let Some(tok) = token_opt {
-            resp = client
-                .get(url)
-                .bearer_auth(tok)
-                .send()
-                .await
-                .map_err(|e| format!("Authenticated pack download failed: {e}"))?;
-        }
-    }
 
     if !resp.status().is_success() {
         return Err(format!(
@@ -1860,6 +1853,16 @@ mod tests {
         }
         fs::create_dir_all(&dir)?;
         Ok(dir)
+    }
+
+    #[test]
+    fn the_log_learns_where_an_add_on_crashed_and_nothing_of_the_document() {
+        let output = "opening C:\\Users\\someone\\salary.docx\n\
+            thread 'main' (4120) panicked at src/table.rs:31:9:\n\
+            no cell holds 'secret words'\n\
+            note: run with `RUST_BACKTRACE=1`\n";
+        let places: Vec<_> = crash_places(output.as_bytes()).collect();
+        assert_eq!(places, ["thread 'main' (4120) panicked at src/table.rs:31:9:"]);
     }
 
     #[test]

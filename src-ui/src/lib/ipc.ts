@@ -63,6 +63,18 @@ export async function licensesPath(): Promise<string> {
   return invoke<string>('licenses_path');
 }
 
+/** Bytes in memory right now. */
+export interface MemoryNow {
+  app: number;
+  display: number;
+  addons: number;
+}
+
+/** `null` where the system does not let the program count it. */
+export async function memoryNow(): Promise<MemoryNow | null> {
+  return invoke<MemoryNow | null>('memory_now');
+}
+
 export async function takePendingSettingsTab(): Promise<string | null> {
   return invoke<string | null>('take_pending_settings_tab');
 }

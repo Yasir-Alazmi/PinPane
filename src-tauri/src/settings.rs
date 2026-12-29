@@ -37,7 +37,6 @@ pub struct PinPaneSettings {
     pub edit_backup_policy: String,
     pub edit_save_mode: String,
     pub edit_confirm_before_discard: bool,
-    pub edit_image_jpeg_quality: u8,
     pub auto_check_updates: bool,
     pub wheel_enabled: bool,
     /// Windows virtual-key code of the key or mouse button that opens the quick wheel in a drag.
@@ -50,7 +49,6 @@ pub struct PinPaneSettings {
     /// Pictures of the content on files in Explorer.
     pub explorer_thumbnails: bool,
     pub start_with_system: bool,
-    pub github_update_token: String,
     pub last_open_directory: String,
     pub last_open_filter: String,
     /// Folders on the start page. Nothing chosen yet means the usual ones.
@@ -92,7 +90,6 @@ impl Default for PinPaneSettings {
             edit_backup_policy: "originalOnce".to_owned(),
             edit_save_mode: "safeCopyPrompt".to_owned(),
             edit_confirm_before_discard: true,
-            edit_image_jpeg_quality: 92,
             auto_check_updates: true,
             wheel_enabled: false,
             wheel_trigger: DEFAULT_WHEEL_TRIGGER,
@@ -102,7 +99,6 @@ impl Default for PinPaneSettings {
             explorer_menu: false,
             explorer_thumbnails: is_installed(),
             start_with_system: false,
-            github_update_token: String::new(),
             last_open_directory: String::new(),
             last_open_filter: "all_supported".to_owned(),
             library_folders: None,
@@ -184,8 +180,6 @@ impl PinPaneSettings {
         self.default_opacity = self.default_opacity.clamp(0.20, 1.0);
         self.pdf_default_zoom_percent = self.pdf_default_zoom_percent.clamp(50, 300);
         self.markdown_font_size = self.markdown_font_size.clamp(12, 24);
-        self.edit_image_jpeg_quality = self.edit_image_jpeg_quality.clamp(50, 100);
-        self.github_update_token = self.github_update_token.trim().to_owned();
         self.last_open_directory = self.last_open_directory.trim().to_owned();
         self
     }
@@ -345,9 +339,17 @@ pub fn load_settings(config_dir: &Path) -> PinPaneSettings {
     let Ok(raw) = fs::read_to_string(&path) else {
         return PinPaneSettings::default();
     };
-    serde_json::from_str::<PinPaneSettings>(&raw)
-        .map(PinPaneSettings::sanitized)
-        .unwrap_or_default()
+    let Ok(settings) = serde_json::from_str::<PinPaneSettings>(&raw) else {
+        return PinPaneSettings::default();
+    };
+    let settings = settings.sanitized();
+    // Older versions kept a GitHub token here in plain text; writing the file again drops it.
+    if raw.contains("\"githubUpdateToken\"")
+        && let Err(err) = save_settings(config_dir, &settings)
+    {
+        tracing::warn!(error = %err, "The old update token could not be removed");
+    }
+    settings
 }
 
 /// Persist settings atomically (`tmp -> sync_all -> rename`) so crashes never corrupt JSON.
@@ -430,6 +432,19 @@ mod tests {
         }
         .sanitized();
         assert_eq!((odd.start_layout.as_str(), odd.start_recent_count), ("library", 1));
+    }
+
+    #[test]
+    fn a_token_saved_by_an_older_version_leaves_the_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane-old-token-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        fs::write(settings_path(&dir), r#"{"theme":"light","githubUpdateToken":"ghp_secret","editImageJpegQuality":80}"#)?;
+        let loaded = load_settings(&dir);
+        let kept = fs::read_to_string(settings_path(&dir));
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(loaded.theme, "light");
+        assert!(!kept?.contains("ghp_secret"));
+        Ok(())
     }
 
     #[test]

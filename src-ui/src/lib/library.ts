@@ -41,6 +41,14 @@ const MAX_PEEKS = 2;
 let running = 0;
 const waiting: Array<() => void> = [];
 
+/** The folders with one more, or `null` when nothing new was picked. */
+export async function pickNewFolder(folders: LibraryFolder[]): Promise<string[] | null> {
+  const { open } = await import('@tauri-apps/plugin-dialog');
+  const picked = await open({ directory: true });
+  if (typeof picked !== 'string' || folders.some((folder) => samePath(folder.path, picked))) return null;
+  return [...folders.map((folder) => folder.path), picked];
+}
+
 /** What a file looks like. Two at a time, so a folder of pictures never holds up the program. */
 export async function peek(path: string, signal: AbortSignal): Promise<Look | null> {
   if (running < MAX_PEEKS) running += 1;

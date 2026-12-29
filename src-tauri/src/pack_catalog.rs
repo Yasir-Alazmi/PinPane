@@ -16,14 +16,13 @@ const BAD_SIGNATURE: &str = "PACK_CATALOG_UNTRUSTED";
 pub async fn fetch_manifest(
     client: &Client,
     urls: &[&str],
-    token: Option<&str>,
     public_key: &str,
 ) -> Result<PacksManifest, String> {
     let mut last_err = String::from("No add-on catalog endpoints configured");
     for url in urls {
-        match get(client, url, token).await {
+        match get(client, url).await {
             Ok(bytes) => {
-                let signature = get(client, &format!("{url}.sig"), token)
+                let signature = get(client, &format!("{url}.sig"))
                     .await
                     .map_err(|e| format!("{BAD_SIGNATURE}: {e}"))?;
                 let signature = String::from_utf8_lossy(&signature);
@@ -50,7 +49,6 @@ pub async fn fetch_file(
     client: &Client,
     file: &RemotePackFile,
     dir: &Path,
-    token: Option<&str>,
 ) -> Result<PathBuf, String> {
     let name = file.url.rsplit('/').next().unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
@@ -61,7 +59,7 @@ pub async fn fetch_file(
     if verify_sha256_hex(&path, &file.sha256).is_ok() {
         return Ok(path);
     }
-    let bytes = get(client, &file.url, token).await?;
+    let bytes = get(client, &file.url).await?;
     fs::create_dir_all(dir).map_err(|e| format!("Failed creating add-on guide folder: {e}"))?;
     fs::write(&path, bytes).map_err(|e| format!("Failed saving add-on guide file: {e}"))?;
     if let Err(err) = verify_sha256_hex(&path, &file.sha256) {
@@ -98,12 +96,9 @@ pub fn webp_data_url(path: &Path) -> Result<String, String> {
     Ok(format!("data:image/webp;base64,{}", STANDARD.encode(bytes)))
 }
 
-async fn get(client: &Client, url: &str, token: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut req = client.get(url);
-    if let Some(token) = token {
-        req = req.bearer_auth(token);
-    }
-    let resp = req
+async fn get(client: &Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -214,7 +209,6 @@ mod tests {
         tauri::async_runtime::block_on(fetch_manifest(
             &Client::new(),
             &[&first, &second],
-            None,
             PUBLIC_KEY,
         ))
     }
@@ -246,7 +240,7 @@ mod tests {
                 url: format!("{base}/{name}"),
                 sha256: sha256.clone(),
             };
-            tauri::async_runtime::block_on(fetch_file(&Client::new(), &file, &dir, None))
+            tauri::async_runtime::block_on(fetch_file(&Client::new(), &file, &dir))
         };
         assert_eq!(fs::read(load("full.webp")?)?, b"test");
         assert!(load("cut.webp").is_err());

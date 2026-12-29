@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { open } from '@tauri-apps/plugin-dialog';
   import type { UiStrings } from '../i18n';
   import {
     dayText,
@@ -8,6 +7,7 @@
     folderOf,
     libraryFolders,
     listFolder,
+    pickNewFolder,
     samePath,
     searchable,
     withoutExtension,
@@ -30,6 +30,8 @@
     recentFiles: RecentFileEntry[];
     /** Goes up each time the search key asks for the search box. */
     searchAsked: number;
+    /** Opened from the settings to change how it looks. */
+    customiseAsked: boolean;
     onPickFile: () => void;
     onOpenPath: (path: string) => void;
     onClearRecent: () => void;
@@ -44,6 +46,7 @@
     settings,
     recentFiles,
     searchAsked,
+    customiseAsked,
     onPickFile,
     onOpenPath,
     onClearRecent,
@@ -67,7 +70,8 @@
   let shelf = $state.raw<{ folder: LibraryFolder; listing: FolderListing } | null>(null);
   let onDisk = $state.raw(new Map<string, LibraryFile | null>());
   let view = $state.raw<'start' | 'recent' | LibraryFolder[]>('start');
-  let customising = $state(false);
+  // svelte-ignore state_referenced_locally
+  let customising = $state(customiseAsked);
   let query = $state('');
   let searchInput = $state<HTMLInputElement | null>(null);
   let searchFiles = $state.raw<LibraryFile[] | null>(null);
@@ -145,13 +149,11 @@
 
   async function changeSettings(patch: Partial<PinPaneSettings>) {
     await onUpdateSettings(patch);
-    if ('libraryFolders' in patch) await refresh();
   }
 
   async function addFolder() {
-    const picked = await open({ directory: true });
-    if (typeof picked !== 'string' || folders.some((folder) => samePath(folder.path, picked))) return;
-    await changeSettings({ libraryFolders: [...folders.map((folder) => folder.path), picked] });
+    const next = await pickNewFolder(folders);
+    if (next) await changeSettings({ libraryFolders: next });
   }
 
   function show(next: typeof view) {
@@ -159,9 +161,17 @@
     view = next;
   }
 
-  onMount(() => {
-    void refresh();
-    return () => onTypingFocusChange(false);
+  onMount(() => () => onTypingFocusChange(false));
+
+  // The folders can also change in the settings, which open over this page.
+  let folderKey = $derived(JSON.stringify(settings.libraryFolders));
+  $effect(() => {
+    void folderKey;
+    untrack(() => void refresh());
+  });
+
+  $effect(() => {
+    if (customiseAsked) customising = true;
   });
 
   $effect(() => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, type Snippet } from 'svelte';
   import type { AddonInfo, ResolvedLocale, UiStrings } from '../i18n';
   import type { PackProgressEvent, PackRuntimeState, PackStatusInfo } from '../types';
   import { isTauriRuntime, packGuideImages, packSamplePath } from '../ipc';
@@ -10,8 +11,10 @@
     refreshing: boolean;
     strings: UiStrings;
     locale: ResolvedLocale;
-    /** Opened from a file that needs this add-on, so its page comes first. */
-    initialId: string | null;
+    /** The add-on whose own page is open; a file that needs one opens it first. */
+    openId: string | null;
+    /** The add-on's own settings, once it is installed. */
+    options: Snippet<[string]>;
     onRefresh?: () => Promise<void>;
     onInstall?: (packId: string) => Promise<void>;
     onUninstall?: (packId: string) => Promise<void>;
@@ -26,7 +29,8 @@
     refreshing,
     strings,
     locale,
-    initialId,
+    openId = $bindable(),
+    options,
     onRefresh,
     onInstall,
     onUninstall,
@@ -35,13 +39,13 @@
     onOpenFile,
   }: Props = $props();
 
-  // svelte-ignore state_referenced_locally
-  let openId = $state<string | null>(initialId);
+  let tab = $state<'installed' | 'official' | 'community'>('installed');
   let busy = $state<Record<string, boolean>>({});
   let sampleFailed = $state(false);
   let heading = $state<HTMLElement | null>(null);
 
-  const ready = $derived(packs.filter((p) => p.kind !== 'comingSoon'));
+  const installed = $derived(packs.filter((p) => p.installed || p.state === 'downloading'));
+  const official = $derived(packs.filter((p) => p.kind === 'sidecarBinary'));
   const upcoming = $derived(packs.filter((p) => p.kind === 'comingSoon'));
   const pack = $derived(packs.find((p) => p.id === openId) ?? null);
   const inCatalog = $derived(Boolean(pack?.remoteVersion));
@@ -51,14 +55,8 @@
       : Promise.resolve<string[]>([]),
   );
 
-  function show(id: string | null) {
-    openId = id;
-    sampleFailed = false;
-  }
-
-  $effect(() => {
-    if (openId) heading?.focus();
-  });
+  // The settings page starts this one afresh for each add-on.
+  onMount(() => heading?.focus());
 
   function size(bytes: number): string {
     return `${(bytes / 1_000_000).toFixed(1)} MB`;
@@ -111,23 +109,23 @@
   {@const info = strings.packCatalogInfo(p.id)}
   <button
     type="button"
-    onclick={() => show(p.id)}
-    class="w-full px-3.5 py-2.5 flex items-center gap-3 text-start cursor-pointer hover:bg-[var(--pin-hover)]"
+    onclick={() => (openId = p.id)}
+    class="w-full px-1 py-2.5 flex items-center gap-3 text-start cursor-pointer hover:bg-[var(--pin-hover)]"
   >
     <span class="min-w-0 flex-1">
-      <span class="block font-semibold text-[13px]">{info.title}</span>
-      <span class="block text-[11px]" style="color: var(--pin-text-muted);">{info.summary}</span>
+      <span class="block font-semibold">{info.title}</span>
+      <span class="block text-[13px]" style="color: var(--pin-text-muted);">{info.summary}</span>
     </span>
     {#if p.updateAvailable}
       <span
-        class="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
+        class="px-2 py-0.5 rounded-full text-xs font-semibold shrink-0"
         style="background-color: var(--pin-accent); color: var(--pin-accent-contrast);"
       >
         {strings.packUpdateBtn}
       </span>
     {/if}
     <span
-      class="px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0"
+      class="px-2 py-0.5 rounded-full border text-xs font-semibold shrink-0"
       style={badge(p.state)}
     >
       {p.kind === 'comingSoon' ? strings.packComingSoonBadge : strings.packStateLabel(p.state)}
@@ -138,6 +136,7 @@
 
 {#if pack}
   {@const info = strings.packCatalogInfo(pack.id)}
+  {@const rows = facts(pack, info)}
   {@const prog = progress[pack.id] ?? null}
   {@const installing = pack.state === 'downloading'}
   {@const working = Boolean(busy[pack.id]) || installing}
@@ -145,10 +144,11 @@
     ? Math.min(100, Math.round((prog.downloadedBytes / prog.totalBytes) * 100))
     : null}
 
+  <div class="detail">
   <button
     type="button"
-    onclick={() => show(null)}
-    class="h-7 px-2.5 gap-1 text-[11px] font-medium pin-btn-surface"
+    onclick={() => (openId = null)}
+    class="own-back h-7 px-2.5 gap-1 text-[13px] font-medium pin-btn-surface"
   >
     <Icon name={locale === 'ar' ? 'chevronRight' : 'chevronLeft'} size={12} />
     <span>{strings.addonBack}</span>
@@ -156,12 +156,12 @@
 
   <header class="flex flex-wrap items-start justify-between gap-3">
     <div class="min-w-0 flex-1 basis-60 space-y-1">
-      <h2 bind:this={heading} tabindex="-1" class="text-base font-semibold" style="outline: none;">{info.title}</h2>
+      <h1 bind:this={heading} tabindex="-1">{info.title}</h1>
       <p class="leading-relaxed" style="color: var(--pin-text-muted);">{info.desc}</p>
     </div>
     <div class="flex flex-wrap items-center gap-1.5 shrink-0">
       {#if pack.kind === 'comingSoon'}
-        <span class="px-2 py-0.5 rounded-full border text-[10px] font-semibold" style={badge(pack.state)}>
+        <span class="px-2 py-0.5 rounded-full border text-xs font-semibold" style={badge(pack.state)}>
           {strings.packComingSoonBadge}
         </span>
       {:else}
@@ -185,7 +185,7 @@
               type="button"
               disabled={working}
               onclick={() => void run(pack.id, onStop?.(pack.id))}
-              class="h-8 px-2.5 text-[11px] font-medium pin-btn-surface disabled:opacity-50"
+              class="h-8 px-2.5 text-[13px] font-medium pin-btn-surface disabled:opacity-50"
             >
               {strings.packStopBtn}
             </button>
@@ -195,7 +195,7 @@
               type="button"
               disabled={working}
               onclick={() => void run(pack.id, onUninstall?.(pack.id))}
-              class="h-8 px-2.5 text-[11px] font-medium pin-btn-surface disabled:opacity-50"
+              class="h-8 px-2.5 text-[13px] font-medium pin-btn-surface disabled:opacity-50"
               style="color: var(--pin-danger);"
             >
               {strings.packUninstallBtn}
@@ -219,7 +219,7 @@
 
   {#if installing}
     <div class="space-y-1.5" role="status">
-      <div class="flex justify-between text-[11px] font-medium" style="color: var(--pin-accent-text);">
+      <div class="flex justify-between text-[13px] font-medium" style="color: var(--pin-accent-text);">
         <span>
           {prog
             ? strings.packProgressStatus(
@@ -262,6 +262,8 @@
       {/if}
     </div>
   {/if}
+
+  {#if pack.installed}<div>{@render options(pack.id)}</div>{/if}
 
   {#if pack.kind === 'comingSoon'}
     <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
@@ -311,7 +313,7 @@
             <dd>
               <kbd
                 dir="ltr"
-                class="px-2 py-0.5 rounded-md border text-[11px] mono-data shrink-0"
+                class="px-2 py-0.5 rounded-md border text-[13px] mono-data shrink-0"
                 style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
               >{keys}</kbd>
             </dd>
@@ -321,7 +323,6 @@
     </section>
   {/if}
 
-  {@const rows = facts(pack, info)}
   <dl class="pin-card-group">
     {#each rows as [name, value] (name)}
       <div class="px-3.5 py-2 flex justify-between gap-4">
@@ -347,11 +348,10 @@
       </ul>
     </section>
   {/if}
+  </div>
 {:else}
   <div class="flex flex-wrap items-center justify-between gap-3">
-    <p class="flex-1 basis-60 leading-relaxed" style="color: var(--pin-text-muted);">
-      {strings.packsCoreBannerDesc}
-    </p>
+    <h1 bind:this={heading} tabindex="-1">{strings.settings.sections.addons}</h1>
     <button
       type="button"
       disabled={refreshing}
@@ -362,15 +362,88 @@
       <span>{refreshing ? strings.packsRefreshing : strings.packsRefreshBtn}</span>
     </button>
   </div>
-  <div class="pin-card-group">
-    {#each ready as p (p.id)}{@render row(p)}{/each}
+  <div class="tabs" role="group" aria-label={strings.settings.sections.addons}>
+    {#each [['installed', strings.addonsInstalled], ['official', strings.addonsOfficial], ['community', strings.addonsCommunity]] as const as [id, name] (id)}
+      <button type="button" aria-pressed={tab === id} onclick={() => (tab = id)}>{name}</button>
+    {/each}
   </div>
-  {#if upcoming.length > 0}
-    <section class="space-y-2">
-      <h2 class="font-semibold px-1" style="color: var(--pin-text-subtle);">{strings.packsUpcomingTitle}</h2>
-      <div class="pin-card-group">
+  {#if tab === 'installed'}
+    <div class="list">
+      <div class="px-1 py-2.5 flex items-center gap-3">
+        <span class="min-w-0 flex-1">
+          <span class="block font-semibold">{strings.addonsCore}</span>
+          <span class="block text-[13px]" style="color: var(--pin-text-muted);">{strings.packsCoreBannerDesc}</span>
+        </span>
+        <Icon name="lock" size={14} class="shrink-0" />
+      </div>
+      {#each installed as p (p.id)}{@render row(p)}{/each}
+    </div>
+  {:else if tab === 'official'}
+    <p class="note">{strings.addonsOfficialDesc}</p>
+    <div class="list">
+      {#each official as p (p.id)}{@render row(p)}{/each}
+    </div>
+    {#if upcoming.length > 0}
+      <h2>{strings.packsUpcomingTitle}</h2>
+      <div class="list">
         {#each upcoming as p (p.id)}{@render row(p)}{/each}
       </div>
-    </section>
+    {/if}
+  {:else}
+    <h2>{strings.addonsCommunityTitle}</h2>
+    <p class="note">{strings.addonsCommunityDesc}</p>
   {/if}
 {/if}
+
+<style>
+  h1 {
+    font-size: 22px;
+    font-weight: 650;
+    outline: none;
+  }
+  h2 {
+    margin: 26px 0 4px;
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--pin-border);
+    margin: 10px 0 6px;
+  }
+  .tabs button {
+    height: 40px;
+    border-bottom: 2px solid transparent;
+    padding: 0 14px;
+    cursor: pointer;
+  }
+  .tabs button[aria-pressed='true'] {
+    border-color: var(--pin-accent);
+    font-weight: 600;
+  }
+  .list > :global(*:not(:last-child)) {
+    border-bottom: 1px solid var(--pin-border);
+  }
+  .note {
+    max-width: 62ch;
+    margin: 10px 0;
+    color: var(--pin-text-muted);
+    line-height: 1.6;
+  }
+  .detail > :global(* + *) {
+    margin-top: 16px;
+  }
+  @media (max-width: 639px) {
+    h1 {
+      font-size: 19px;
+    }
+    .tabs button {
+      padding: 0 10px;
+    }
+    /* The arrow in the window's own bar goes back one level. */
+    .own-back {
+      display: none;
+    }
+  }
+</style>

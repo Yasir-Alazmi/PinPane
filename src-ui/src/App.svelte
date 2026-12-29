@@ -8,7 +8,7 @@
   import Icon from './lib/components/Icon.svelte';
   import Notices from './lib/components/Notices.svelte';
   import SearchBox from './lib/components/SearchBox.svelte';
-  import type { SettingsTab } from './lib/components/SettingsModal.svelte';
+  import { sectionAskedFor, type SettingsSection } from './lib/settingsMap';
   import { loadRecent, samePath as isSamePath, saveRecent } from './lib/library';
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
@@ -130,7 +130,7 @@
   let menuOpen = $state(false);
   let isDragOver = $state(false);
   let settingsOpen = $state(false);
-  let settingsInitialTab = $state<SettingsTab>('appearance');
+  let settingsInitialSection = $state<SettingsSection | null>(null);
   let settingsInitialPackId = $state<string | null>(null);
   let appVersion = $state('0.1.0');
   let updateCheck = $state<UpdateCheckResult | null>(null);
@@ -161,6 +161,7 @@
   /** The start page lies over the open documents, which keep their place and unsaved work. */
   let homeOpen = $state(false);
   let searchAsked = $state(0);
+  let customiseAsked = $state(false);
   let statusNotice = $state<{ text: string; tone: 'error' | 'info' } | null>(null);
   let statusToastTimer: ReturnType<typeof setTimeout> | null = null;
   let searchInputRef = $state<HTMLInputElement | null>(null);
@@ -218,7 +219,7 @@
       upsertPackStatus(updated);
       const waiting = missingPackPrompt;
       if (waiting?.packId === packId && updated.enabled) {
-        await closeSettingsModal();
+        await closeSettings();
         await resumeAfterPack(waiting.retryAction);
       }
     } catch (err) {
@@ -267,7 +268,7 @@
     if (!prompt || resolvingPackPrompt) return;
     if (prompt.mode === 'required') {
       // Nothing is installed before its page has been seen.
-      await openSettingsModal('packs', prompt.packId);
+      await openSettings('addons', prompt.packId);
       return;
     }
     resolvingPackPrompt = true;
@@ -329,7 +330,6 @@
   let VirtualSheetGridComp = $state<Component<any> | null>(null);
   let MarkdownViewerComp = $state<Component<any> | null>(null);
   let ImageViewerComp = $state<Component<any> | null>(null);
-  let SettingsModalComp = $state<Component<any> | null>(null);
   let UnsavedCloseDialogComp = $state<Component<any> | null>(null);
   let PdfVisualDiffBarComp = $state<Component<any> | null>(null);
 
@@ -551,6 +551,7 @@
     homeOpen = true;
     if (searchOpen) void closeSearchBox();
     searchAsked = search ? searchAsked + 1 : 0;
+    customiseAsked = false;
   }
 
   // The words arrive in their own file, so the old language stays until the new one is here.
@@ -688,14 +689,6 @@
           MarkdownViewerComp = m.default;
         });
       }
-    }
-  });
-
-  $effect(() => {
-    if (settingsOpen && !SettingsModalComp) {
-      void import('./lib/components/SettingsModal.svelte').then((m) => {
-        SettingsModalComp = m.default;
-      });
     }
   });
 
@@ -1312,21 +1305,21 @@
 
   async function answerWheelOffer(wheelEnabled: boolean) {
     settings = await updateSettings({ ...settings, wheelEnabled, wheelOfferSeen: true });
-    if (wheelEnabled) await openSettingsModal('wheel');
+    if (wheelEnabled) await openSettings('wheel');
   }
 
   /** `asked` is a settings page, or one add-on's own page as `packs/<add-on>`. */
   function openAskedSettings(asked: string) {
     const [tab, packId] = asked.split('/');
-    return openSettingsModal(tab as SettingsTab, packId ?? null);
+    return openSettings(sectionAskedFor(tab), packId ?? null);
   }
 
-  async function openSettingsModal(tab: SettingsTab = 'appearance', packId: string | null = null) {
-    settingsInitialTab = tab;
+  async function openSettings(section: SettingsSection | null = null, packId: string | null = null) {
+    settingsInitialSection = section;
     settingsInitialPackId = packId;
     settingsOpen = true;
     overlay = await setSettingsFocusOverride(true);
-    if (tab === 'packs') {
+    if (section === 'addons') {
       // Local status first, so "stop" shows up even when the catalog request is slow or offline.
       packs = await listPacks().catch(() => packs);
       void handleRefreshPacks();
@@ -1350,7 +1343,6 @@
           latestVersion: null,
           notes: null,
           pubDate: null,
-          authSource: 'none',
           message: String(err),
         };
       }
@@ -1375,7 +1367,29 @@
     }
   }
 
-  async function closeSettingsModal() {
+  async function handleToggleMaximize() {
+    windowState = (await windowToggleMaximize()) ?? windowState;
+  }
+
+  async function handleToggleFullscreen() {
+    windowState = (await windowToggleFullscreen()) ?? windowState;
+  }
+
+  async function handleCloseWindow() {
+    await flushSessionPersist();
+    await windowClose();
+  }
+
+  /** Settings about the window itself are also applied to the open one. */
+  async function handleSettingsChange(patch: Partial<PinPaneSettings>) {
+    settings = await updateSettings({ ...settings, ...patch });
+    if (patch.restoreLastSession === false) await clearSavedSession().catch(() => undefined);
+    if (patch.defaultAlwaysOnTop !== undefined) overlay = await setAlwaysOnTop(patch.defaultAlwaysOnTop);
+    if (patch.defaultNoActivate !== undefined) overlay = await setNoActivate(patch.defaultNoActivate);
+    if (patch.defaultOpacity !== undefined) overlay = await setOpacity(patch.defaultOpacity);
+  }
+
+  async function closeSettings() {
     settingsOpen = false;
     overlay = await setSettingsFocusOverride(false);
   }
@@ -1451,6 +1465,8 @@
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    // The settings cover the document, so its keys must not reach it.
+    if (settingsOpen && e.key !== 'F11') return;
     const targetTabId = homeShown ? null : focusedTabId;
     const activeCtrl = targetTabId ? getTabEditorController(targetTabId) : undefined;
     const activeEditingWithEditor = Boolean(
@@ -1462,9 +1478,7 @@
 
     if (e.key === 'F11') {
       e.preventDefault();
-      void windowToggleFullscreen().then((ws) => {
-        if (ws) windowState = ws;
-      });
+      void handleToggleFullscreen();
     } else if (e.ctrlKey && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
       e.preventDefault();
       handleToggleSplitView();
@@ -1508,7 +1522,7 @@
       void handlePickFile();
     } else if (e.ctrlKey && e.key === ',') {
       e.preventDefault();
-      void openSettingsModal('appearance');
+      void openSettings();
     } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && targetTabId) {
       e.preventDefault();
       void handleCloseTab(targetTabId);
@@ -1528,9 +1542,6 @@
       } else if (targetTabId && getTabEdit(targetTabId).dirtyConfirmOpen) {
         e.preventDefault();
         patchTabEdit(targetTabId, { dirtyConfirmOpen: false });
-      } else if (settingsOpen) {
-        e.preventDefault();
-        void closeSettingsModal();
       } else if (searchOpen) {
         e.preventDefault();
         void closeSearchBox();
@@ -1847,25 +1858,16 @@
       overlay = await setOpacity(v);
     }}
     onToggleLanguage={handleToggleLanguage}
-    onOpenSettings={() => void openSettingsModal('appearance')}
-    onOpenPacks={() => void openSettingsModal('packs')}
-    onOpenUpdates={() => void openSettingsModal('storage')}
+    onOpenSettings={() => void openSettings()}
+    onOpenPacks={() => void openSettings('addons')}
+    onOpenUpdates={() => void openSettings('about')}
     packUpdates={packs.filter((p) => p.updateAvailable).length}
     updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
     onApplyPreset={handleApplyPreset}
     onMinimize={() => void windowMinimize()}
-    onToggleMaximize={async () => {
-      const ws = await windowToggleMaximize();
-      if (ws) windowState = ws;
-    }}
-    onToggleFullscreen={async () => {
-      const ws = await windowToggleFullscreen();
-      if (ws) windowState = ws;
-    }}
-    onCloseWindow={async () => {
-      await flushSessionPersist();
-      await windowClose();
-    }}
+    onToggleMaximize={() => void handleToggleMaximize()}
+    onToggleFullscreen={() => void handleToggleFullscreen()}
+    onCloseWindow={() => void handleCloseWindow()}
     onMenuOpenChange={(open) => {
       menuOpen = open;
     }}
@@ -1900,7 +1902,7 @@
           progress={packProgress[missingPackPrompt.packId] ?? null}
           resolving={resolvingPackPrompt}
           onResolve={() => void handleResolveMissingPackPrompt()}
-          onManage={() => void openSettingsModal('packs')}
+          onManage={() => void openSettings('addons')}
           onClose={() => {
             missingPackPrompt = null;
           }}
@@ -2397,6 +2399,7 @@
             {settings}
             {recentFiles}
             {searchAsked}
+            {customiseAsked}
             onPickFile={() => void handlePickFile()}
             onOpenPath={(path) => void handleOpenPath(path, null, true)}
             onClearRecent={() => {
@@ -2405,7 +2408,7 @@
             onUpdateSettings={async (patch) => {
               settings = await updateSettings({ ...settings, ...patch });
             }}
-            onOpenPacks={() => void openSettingsModal('packs')}
+            onOpenPacks={() => void openSettings('addons')}
             onTypingFocusChange={(focused) => {
               void setSearchFocusOverride(focused).then((next) => {
                 overlay = next;
@@ -2466,55 +2469,58 @@
     </div>
   {/if}
 
-  {#if SettingsModalComp}
-    <SettingsModalComp
-      open={settingsOpen}
-      initialTab={settingsInitialTab}
-      initialPackId={settingsInitialPackId}
-      {settings}
-      {appVersion}
-      {updateCheck}
-      {checkingUpdate}
-      {installingUpdate}
-      {updateProgress}
-      {packs}
-      {packProgress}
-      {refreshingPacks}
-      {strings}
-      {isRtl}
-      onClose={closeSettingsModal}
-      onUpdateSettings={async (next: PinPaneSettings) => {
-        const wasRestoring = settings.restoreLastSession;
-        const saved = await updateSettings(next);
-        settings = saved;
-        if (wasRestoring && !saved.restoreLastSession) {
-          await clearSavedSession().catch(() => undefined);
-        }
-      }}
-      onResetSettings={async () => {
-        const saved = await resetSettings();
-        settings = saved;
-      }}
-      onClearOfficeCache={clearOfficeCache}
-      onClearSavedSession={clearSavedSession}
-      onToggleAlwaysOnTopLive={async (enabled: boolean) => {
-        overlay = await setAlwaysOnTop(enabled);
-      }}
-      onToggleNoActivateLive={async (enabled: boolean) => {
-        overlay = await setNoActivate(enabled);
-      }}
-      onCheckForUpdate={() => handleCheckForUpdate(false)}
-      onInstallUpdate={handleInstallUpdate}
-      onRefreshPacks={handleRefreshPacks}
-      onInstallPack={handleInstallPack}
-      onUninstallPack={handleUninstallPack}
-      onSetPackEnabled={handleSetPackEnabled}
-      onStopPackRuntime={handleStopPackRuntime}
-      onOpenPackSample={async (path: string) => {
-        await closeSettingsModal();
-        await handleOpenPath(path);
-      }}
-    />
+  {#if settingsOpen}
+    {#await import('./lib/components/SettingsPage.svelte') then { default: SettingsPage }}
+      <!-- Asked for again from the wheel while open: go to that page. -->
+      {#key `${settingsInitialSection}/${settingsInitialPackId}`}
+        <SettingsPage
+          initialSection={settingsInitialSection}
+          initialPackId={settingsInitialPackId}
+          {settings}
+          {appVersion}
+          {windowState}
+          {updateCheck}
+          {checkingUpdate}
+          {installingUpdate}
+          {updateProgress}
+          {packs}
+          {packProgress}
+          {refreshingPacks}
+          {strings}
+          {isRtl}
+          onClose={() => void closeSettings()}
+          onMinimize={() => void windowMinimize()}
+          onToggleMaximize={() => void handleToggleMaximize()}
+          onToggleFullscreen={() => void handleToggleFullscreen()}
+          onCloseWindow={() => void handleCloseWindow()}
+          onChange={handleSettingsChange}
+          onReset={async () => {
+            settings = await resetSettings();
+          }}
+          onCustomise={() => {
+            void closeSettings();
+            showHome();
+            customiseAsked = true;
+          }}
+          onClearOfficeCache={clearOfficeCache}
+          onClearHistory={async () => {
+            recentFiles = saveRecent([]);
+            await clearSavedSession();
+          }}
+          onCheckForUpdate={() => handleCheckForUpdate(false)}
+          onInstallUpdate={handleInstallUpdate}
+          onRefreshPacks={handleRefreshPacks}
+          onInstallPack={handleInstallPack}
+          onUninstallPack={handleUninstallPack}
+          onSetPackEnabled={handleSetPackEnabled}
+          onStopPack={handleStopPackRuntime}
+          onOpenFile={async (path) => {
+            await closeSettings();
+            await handleOpenPath(path);
+          }}
+        />
+      {/key}
+    {/await}
   {/if}
 
   {#if pdfPasswordPrompt}

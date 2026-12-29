@@ -16,11 +16,7 @@ pub async fn refresh_pack_catalog(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<PackStatusInfo>, String> {
-    let token = state
-        .read_settings()
-        .map(|s| s.github_update_token)
-        .unwrap_or_default();
-    state.packs.refresh_catalog(&token, Some(&app)).await
+    state.packs.refresh_catalog(Some(&app)).await
 }
 
 #[tauri::command]
@@ -29,11 +25,7 @@ pub async fn pack_guide_images(
     locale: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    let token = state
-        .read_settings()
-        .map(|s| s.github_update_token)
-        .unwrap_or_default();
-    state.packs.guide_images(&pack_id, &locale, &token).await
+    state.packs.guide_images(&pack_id, &locale).await
 }
 
 #[tauri::command]
@@ -42,11 +34,7 @@ pub async fn pack_sample_path(
     locale: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let token = state
-        .read_settings()
-        .map(|s| s.github_update_token)
-        .unwrap_or_default();
-    let path = state.packs.sample_path(&pack_id, &locale, &token).await?;
+    let path = state.packs.sample_path(&pack_id, &locale).await?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -56,11 +44,7 @@ pub async fn install_pack(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PackStatusInfo, String> {
-    let token = state
-        .read_settings()
-        .map(|s| s.github_update_token)
-        .unwrap_or_default();
-    state.packs.install_pack(&pack_id, &token, &app).await
+    state.packs.install_pack(&pack_id, &app).await
 }
 
 #[tauri::command]

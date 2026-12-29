@@ -384,7 +384,8 @@ impl PdfiumLocator {
             if candidate.is_file()
                 && let Ok(bindings) = Pdfium::bind_to_library(&candidate)
             {
-                tracing::info!(path = %candidate.display(), "Loaded bundled PDFium library");
+                // The folder may hold the name of the user.
+                tracing::info!(file = Self::library_filename(), "Loaded bundled PDFium library");
                 return Ok(bindings);
             }
         }
