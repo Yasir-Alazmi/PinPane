@@ -26,6 +26,27 @@ By signing off, you certify under **DCO 1.1** (`https://developercertificate.org
 - For larger architectural changes or new features, please open an Issue or Discussion first so we can align on design before you invest time implementing it.
 - Keep core viewing fast and lightweight — heavy editing or optional workflows should stay lazily loaded or modular.
 
+## Building from Source
+
+1. Install **Rust `>= 1.92`**, **Node.js LTS**, **pnpm**, and the platform prerequisites (on Windows: Visual Studio C++ Build Tools and WebView2).
+2. Fetch PDFium (the build without V8):
+   - Windows: `pwsh ./scripts/fetch-pdfium.ps1`
+   - macOS / Linux: `./scripts/fetch-pdfium.sh`
+3. Build the interface, then the installers:
+
+```bash
+pnpm --dir src-ui install
+pnpm --dir src-ui build
+pnpm --dir src-ui exec tauri build
+```
+
+## How It Is Put Together
+
+- **`src-ui/`** is the interface, in Svelte 5. The start code stays small; editors and settings load when they are opened.
+- **`src-tauri/`** is the desktop shell, in Rust and Tauri v2: windows, shortcuts, tray, updates, saving files, and the `pinpane://` protocol that carries page pictures as raw bytes.
+- **`crates/`** holds the engines. PDFium runs on one thread of its own, without PDF JavaScript, and rendered pages are kept in a cache with a size limit.
+- **Add-ons** are separate programs that PinPane starts when needed and talks to over JSON-RPC. Downloads are checked against a signed catalog and a SHA-256 hash.
+
 ## Local Development Setup & Checks
 
 Before opening a Pull Request, please run the relevant checks locally:
@@ -46,6 +67,7 @@ cargo test --workspace
 - Every author has signed the [CLA](./CLA.md).
 - Commits are signed off with `git commit -s` (DCO 1.1).
 - Focused, minimal diff targeting one bug or feature.
+- `README.md` and `README.ar.md` changed together, so both languages say the same.
 - Bilingual strings updated in `src-ui/src/lib/i18n.ts`, `i18n.ar.ts` and `i18n.en.ts` when adding or changing UI text (English LTR & Arabic RTL).
 - `pnpm --dir src-ui check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass cleanly.
 - No personal paths, credentials, tokens, or proprietary assets added.
