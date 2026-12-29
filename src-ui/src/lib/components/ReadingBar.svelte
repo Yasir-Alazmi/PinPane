@@ -3,6 +3,7 @@
   import { latinDigits } from '../pageRanges';
   import { readTools, type ReadCommands, type ReadToolId } from '../pdfCommands';
   import type { OpenTab, PaperCareMode, PinPaneSettings } from '../types';
+  import BarMenu from './BarMenu.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
   interface Props {
@@ -15,8 +16,9 @@
     paper: PaperCareMode;
     /** The tools that are switched on now. */
     on: Partial<Record<ReadToolId, boolean>>;
-    dirty: boolean;
     busy: boolean;
+    /** Only moving in the file; the edit bar has the rest. */
+    editing: boolean;
     strings: UiStrings;
     isRtl: boolean;
     onCustomise?: () => void;
@@ -32,8 +34,8 @@
     zoomPercent,
     paper,
     on,
-    dirty,
     busy,
+    editing,
     strings,
     isRtl,
     onCustomise,
@@ -47,23 +49,23 @@
   let width = $state(0);
   let height = $state(0);
   let typedPage = $state<string | null>(null);
-  let menu = $state.raw<{ kind: 'zoom' | 'more'; at: string; from: HTMLElement } | null>(null);
-  let menuRef = $state<HTMLElement | null>(null);
+  let menu = $state.raw<{ kind: 'zoom' | 'more'; from: HTMLElement } | null>(null);
 
   let words = $derived(strings.readBar);
   let side = $derived(place === 'side');
   let named = $derived(!side && width >= 620);
   let shown = $derived.by(() => {
-    const all = readTools(tools);
+    const all = readTools(editing ? ['page', 'zoom'] : tools);
     const possible = all.shown.filter((tool) => commands[tool.id]);
     // The first tool without room takes everything after it to More, so the order stays the chosen one.
-    let room = (side ? height : width) - (place === 'bottom' ? 38 : 18) - STEP;
+    let room = (side ? height : width) - (place === 'bottom' ? 24 : 18) - STEP;
     const cut = possible.findIndex((tool) => (room -= length(tool.id)) < 0);
     return cut < 0 ? possible : possible.slice(0, cut);
   });
   let waiting = $derived.by(() => {
     const all = readTools(tools);
-    return [...all.shown, ...all.hidden].filter((tool) => commands[tool.id] && !shown.includes(tool));
+    const wanted = editing ? readTools(['page', 'zoom']).shown : [...all.shown, ...all.hidden];
+    return wanted.filter((tool) => commands[tool.id] && !shown.includes(tool));
   });
 
   function length(id: ReadToolId): number {
@@ -74,7 +76,7 @@
   }
 
   function label(id: ReadToolId): string {
-    if (id === 'edit') return on.edit ? strings.returnToReadMode : strings.switchToEditMode;
+    if (id === 'edit') return strings.switchToEditMode;
     if (id === 'find') return `${words.tools.find} (Ctrl+F)`;
     if (id === 'split') return strings.splitViewTooltip;
     if (id === 'hand') return strings.handPan;
@@ -111,37 +113,9 @@
   }
 
   function toggleMenu(kind: 'zoom' | 'more', from: HTMLElement) {
-    if (menu?.kind === kind) {
-      menu = null;
-      return;
-    }
-    const box = from.getBoundingClientRect();
-    const wide = kind === 'zoom' ? 168 : 264;
-    const wanted = side ? (isRtl ? box.left - wide - 6 : box.right + 6) : isRtl ? box.left : box.right - wide;
-    const left = Math.max(6, Math.min(wanted, window.innerWidth - wide - 6));
-    const up = box.top > window.innerHeight / 2;
-    const near = side ? (up ? box.bottom : box.top) : up ? box.top - 6 : box.bottom + 6;
-    const vertical = up
-      ? `bottom: ${window.innerHeight - near}px; max-height: ${near - 6}px`
-      : `top: ${near}px; max-height: ${window.innerHeight - near - 6}px`;
-    menu = { kind, from, at: `left: ${left}px; width: ${wide}px; ${vertical};` };
-  }
-
-  function closeOnEscape(event: KeyboardEvent) {
-    if (!menu || event.key !== 'Escape') return;
-    event.preventDefault();
-    event.stopPropagation();
-    menu.from.focus();
-    menu = null;
-  }
-
-  function closeOutside(event: PointerEvent) {
-    if (!menu || !(event.target instanceof Node)) return;
-    if (!menuRef?.contains(event.target) && !menu.from.contains(event.target)) menu = null;
+    menu = menu?.kind === kind ? null : { kind, from };
   }
 </script>
-
-<svelte:window onkeydowncapture={closeOnEscape} onpointerdowncapture={closeOutside} onresize={() => (menu = null)} />
 
 {#snippet plain(icon: IconName, name: string, act: () => void, pressed?: boolean, off = false)}
   <button
@@ -240,25 +214,26 @@
         >
           <Icon name={picture(tool)} size={16} />
           {#if named && tool.id === 'edit'}<span>{words.tools.edit}</span>{/if}
-          {#if tool.id === 'edit' && dirty}<i class="dirty"></i>{/if}
         </button>
       {/if}
     {/each}
-    <button
-      type="button"
-      class={['tool more', menu?.kind === 'more' ? 'pin-btn-active' : 'pin-btn-ghost']}
-      data-bar-more
-      aria-label={words.more}
-      title={words.more}
-      aria-expanded={menu?.kind === 'more'}
-      onclick={(event) => toggleMenu('more', event.currentTarget)}
-    >
-      <Icon name="more" size={16} />
-    </button>
+    {#if !editing || waiting.length > 0}
+      <button
+        type="button"
+        class={['tool more', menu?.kind === 'more' ? 'pin-btn-active' : 'pin-btn-ghost']}
+        data-bar-more
+        aria-label={words.more}
+        title={words.more}
+        aria-expanded={menu?.kind === 'more'}
+        onclick={(event) => toggleMenu('more', event.currentTarget)}
+      >
+        <Icon name="more" size={16} />
+      </button>
+    {/if}
   </div>
 
   {#if menu?.kind === 'more'}
-    <div bind:this={menuRef} class="menu pin-popover" role="group" aria-label={words.more} style={menu.at} data-bar-menu>
+    <BarMenu from={menu.from} wide={264} beside={side} {isRtl} onClose={() => (menu = null)} aria-label={words.more} data-bar-menu>
       {#each waiting as tool (tool.id)}
         {#if tool.id === 'page' || tool.id === 'zoom' || tool.id === 'viewMode'}
           <div class="row" data-tool={tool.id} role="group" aria-label={words.tools[tool.id]}>
@@ -282,7 +257,7 @@
           </button>
         {/if}
       {/each}
-      {#if onCustomise}
+      {#if onCustomise && !editing}
         <button
           type="button"
           class="row press last"
@@ -295,9 +270,17 @@
           <Icon name="settings" size={16} /><span>{words.customise}</span>
         </button>
       {/if}
-    </div>
+    </BarMenu>
   {:else if menu}
-    <div bind:this={menuRef} class="menu pin-popover" role="group" aria-label={strings.zoomPresetsLabel} style={menu.at} data-pdf-zoom-menu>
+    <BarMenu
+      from={menu.from}
+      wide={168}
+      beside={side}
+      {isRtl}
+      onClose={() => (menu = null)}
+      aria-label={strings.zoomPresetsLabel}
+      data-pdf-zoom-menu
+    >
       {#each ['fitWidth', 'fitPage'] as const as fit (fit)}
         <button type="button" class="row press" aria-pressed={tab.zoomMode === fit} onclick={() => press(fit)}>
           <Icon name={fit} size={14} /><span>{words.tools[fit]}</span>
@@ -318,7 +301,7 @@
           </button>
         {/each}
       </div>
-    </div>
+    </BarMenu>
   {/if}
 </div>
 
@@ -436,60 +419,10 @@
     min-width: 44px;
     height: 24px;
   }
-  .dirty {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--pin-amber);
-  }
-  .tool:not(.named) .dirty {
-    position: absolute;
-    inset-block-start: 5px;
-    inset-inline-end: 5px;
-  }
-  .menu {
-    position: fixed;
-    z-index: 50;
-    overflow-y: auto;
-    padding: 6px;
-    font-size: 13px;
-    pointer-events: auto;
-  }
-  .row {
-    display: flex;
-    width: 100%;
-    min-height: 36px;
-    align-items: center;
-    gap: 2px;
-    padding: 0 10px;
-    border-radius: 7px;
-    text-align: start;
-  }
-  .name,
-  .press > span {
+  .name {
     min-width: 0;
     flex: 1;
-  }
-  .name {
     margin-inline-start: 8px;
-  }
-  .press {
-    gap: 10px;
-    cursor: pointer;
-  }
-  .press:hover {
-    background: var(--pin-hover);
-  }
-  .press[aria-pressed='true'] {
-    color: var(--pin-accent-text);
-  }
-  .press:disabled {
-    opacity: 0.5;
-  }
-  .last {
-    margin-top: 4px;
-    border-top: 1px solid var(--pin-border-subtle);
-    border-radius: 0 0 7px 7px;
   }
   .presets {
     display: grid;

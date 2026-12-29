@@ -149,6 +149,8 @@
 
   let isPdfFormat = $derived(tab.meta.format === 'pdf');
   let pdfEdit = $derived(getPdfEdit(tab.meta.id));
+  /** The edit bar takes the top; the reading bar shrinks to a small one at the bottom. */
+  let standing = $derived(pdfEdit ? 'bottom' : barPlace);
 
   let rawTotalPages = $derived(Math.max(1, tab.meta.pageCount || tab.meta.pageDimensions?.length || 1));
   let activePageSlots = $derived<PdfPageSlot[]>(
@@ -167,6 +169,10 @@
   let readModeBlocks = $state<Record<string, PdfTextBlock[]>>({});
   let fetchingReadBlocks = new Set<string>();
   let readSelectionText = $state('');
+
+  $effect(() => {
+    if (pdfEdit) pdfEdit.withoutText = readModeBlocks[readNoteCacheKey(tab.currentPage)]?.length === 0;
+  });
 
   let measureCtx: CanvasRenderingContext2D | null = null;
   function measureTextWidthPx(
@@ -886,7 +892,7 @@
 >
   {#snippet readingBar()}
     <ReadingBar
-      place={barPlace}
+      place={standing}
       tools={barTools}
       {commands}
       {tab}
@@ -894,7 +900,6 @@
       zoomPercent={effectiveZoomPercent}
       paper={paperMode}
       on={{
-        edit: Boolean(editState?.editMode),
         fitWidth: tab.zoomMode === 'fitWidth',
         split: splitOn,
         fitPage: tab.zoomMode === 'fitPage',
@@ -903,8 +908,8 @@
         paper: paperMode !== 'normal',
         rotate: tab.rotationDeg !== 0,
       }}
-      dirty={Boolean(editState?.isDirty)}
       busy={editBusy}
+      editing={Boolean(pdfEdit)}
       {strings}
       {isRtl}
       onCustomise={onCustomiseTools}
@@ -912,19 +917,33 @@
     />
   {/snippet}
 
-  {#if barPlace === 'top'}{@render readingBar()}{/if}
+  {#if standing === 'top'}{@render readingBar()}{/if}
 
-  {#if editState}
+  {#if pdfEdit && !editState?.dirtyConfirmOpen}
+    <PdfEditBar
+      session={pdfEdit}
+      {editState}
+      {strings}
+      {isRtl}
+      currentPage={tab.currentPage}
+      {totalPages}
+      {thumbnailsOpen}
+      onTool={chooseTool}
+      onPageAction={(action) => void handlePageAction(action)}
+      onFileAction={(action) => void handleFileAction(action)}
+      onThumbnails={commands.thumbnails}
+      onUndo={() => getTabEditorController(tab.meta.id)?.undo()}
+      onRedo={() => getTabEditorController(tab.meta.id)?.redo()}
+      onSave={() => void getTabEditorController(tab.meta.id)?.save({ exitAfter: false })}
+      onSaveAs={() => void getTabEditorController(tab.meta.id)?.saveAs()}
+      onDone={() => onRequestExitEdit?.()}
+    />
+  {:else if pdfEdit && editState}
     <EditContextBar
       format={tab.meta.format}
       {editState}
       {strings}
       {isRtl}
-      hasEditor={false}
-      onUndo={() => getTabEditorController(tab.meta.id)?.undo()}
-      onRedo={() => getTabEditorController(tab.meta.id)?.redo()}
-      onSave={() => void getTabEditorController(tab.meta.id)?.save({ exitAfter: false })}
-      onSaveAs={() => void getTabEditorController(tab.meta.id)?.saveAs()}
       onSaveAndExit={() =>
         void getTabEditorController(tab.meta.id)?.save({ exitAfter: true, forcePrompt: false })}
       onExitEdit={() => onRequestExitEdit?.()}
@@ -933,17 +952,6 @@
     />
   {/if}
   {#if pdfEdit}
-    <PdfEditBar
-      session={pdfEdit}
-      {strings}
-      {isRtl}
-      currentPage={tab.currentPage}
-      {totalPages}
-      withoutText={readModeBlocks[readNoteCacheKey(tab.currentPage)]?.length === 0}
-      onTool={chooseTool}
-      onPageAction={(action) => void handlePageAction(action)}
-      onFileAction={(action) => void handleFileAction(action)}
-    />
     {#if pagesDialog !== 'closed'}
       <PdfPagesDialog
         currentPage={tab.currentPage}
@@ -1157,7 +1165,7 @@
     </div>
   {/if}
   <div class="flex-1 min-h-0 flex relative">
-  {#if barPlace === 'side'}{@render readingBar()}{/if}
+  {#if standing === 'side'}{@render readingBar()}{/if}
   <div class="flex-1 min-w-0 min-h-0 flex relative overflow-hidden">
     {#if thumbnailsOpen}
       {#if isNarrowViewport}
@@ -1284,7 +1292,7 @@
       onpointerup={handleViewportPointerUp}
       onpointercancel={handleViewportPointerUp}
       class="flex-1 min-w-0 h-full overflow-auto p-2.5 sm:p-4 focus:outline-none"
-      style:padding-bottom={barPlace === 'bottom' ? '76px' : undefined}
+      style:padding-bottom={standing === 'bottom' ? '76px' : undefined}
       style={`overscroll-behavior: contain; cursor: ${
         isPanning ? 'grabbing' : panReady ? 'grab' : 'auto'
       };`}
@@ -1543,7 +1551,7 @@
       {/if}
     </div>
   </div>
-  {#if barPlace === 'bottom'}{@render readingBar()}{/if}
+  {#if standing === 'bottom'}{@render readingBar()}{/if}
   </div>
 </div>
 

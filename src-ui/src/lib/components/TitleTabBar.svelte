@@ -1,8 +1,9 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { isTauriRuntime } from '../ipc';
   import type { UiStrings } from '../i18n';
-  import type { OpenTab, OverlayState, WindowPreset, WindowStateInfo } from '../types';
+  import type { OpenTab, OverlayState, WindowStateInfo } from '../types';
   import FileBadge from './FileBadge.svelte';
   import Icon from './Icon.svelte';
   import WindowButtons from './WindowButtons.svelte';
@@ -27,21 +28,15 @@
     onOpenInSplitView?: (id: string) => void;
     isTabEditing?: (id: string) => boolean;
     isTabDirty?: (id: string) => boolean;
-    splitEnabled?: boolean;
-    onToggleSplitView?: () => void;
     onOpenFile: () => void;
     onTogglePin: () => void;
-    onToggleNoActivate: () => void;
-    onToggleGhost: () => void;
-    onOpacityChange: (value: number) => void;
-    onToggleLanguage: () => void;
-    onOpenSettings: () => void;
-    onOpenPacks?: () => void;
+    onSearch: () => void;
+    /** What the settings button opens. */
+    menu: Snippet<[from: HTMLElement, close: () => void]>;
     onOpenUpdates?: () => void;
     updateAvailableVersion?: string | null;
     /** Installed add-ons that have a newer version. */
     packUpdates?: number;
-    onApplyPreset: (preset: WindowPreset) => void;
     onMinimize: () => void;
     onToggleMaximize: () => void;
     onToggleFullscreen: () => void;
@@ -69,20 +64,13 @@
     onOpenInSplitView,
     isTabEditing,
     isTabDirty,
-    splitEnabled = false,
-    onToggleSplitView,
     onOpenFile,
     onTogglePin,
-    onToggleNoActivate,
-    onToggleGhost,
-    onOpacityChange,
-    onToggleLanguage,
-    onOpenSettings,
-    onOpenPacks,
+    onSearch,
+    menu,
     onOpenUpdates,
     updateAvailableVersion = null,
     packUpdates = 0,
-    onApplyPreset,
     onMinimize,
     onToggleMaximize,
     onToggleFullscreen,
@@ -90,112 +78,26 @@
     onMenuOpenChange,
   }: Props = $props();
 
-  const packsLabel = $derived(
-    packUpdates > 0
-      ? `${strings.packsMenuTitle}: ${strings.packsUpdatesReady(packUpdates)}`
-      : strings.packsMenuTitle,
-  );
-
-  const PRESET_ORDER: WindowPreset[] = [
-    'compact',
-    'sideRight',
-    'sideLeft',
-    'standard',
-    'maximized',
-    'fullscreen',
-  ];
-
-  const OPACITY_CHIPS = [100, 85, 65, 40];
-
-  let presetOpen = $state(false);
-  let overlayMenuOpen = $state(false);
-  let moreOpen = $state(false);
+  let menuFrom = $state.raw<HTMLElement | null>(null);
   let tabContextMenu = $state<{ tabId: string; index: number; left: number; top: number } | null>(
     null,
   );
 
-  let presetBtnRef = $state<HTMLButtonElement | null>(null);
-  let overlayBtnRef = $state<HTMLButtonElement | null>(null);
-  let moreBtnRef = $state<HTMLButtonElement | null>(null);
   let tabScrollRef = $state<HTMLDivElement | null>(null);
-
-  let presetMenuPos = $state({ top: 42, left: 8 });
-  let overlayMenuPos = $state({ top: 42, left: 8 });
-  let moreMenuPos = $state({ top: 42, left: 8 });
 
   let dragStartPoint = $state<{ x: number; y: number } | null>(null);
 
-  let opacityPct = $derived(Math.round(overlay.opacity * 100));
-
   $effect(() => {
-    onMenuOpenChange?.(presetOpen || overlayMenuOpen || moreOpen || tabContextMenu !== null);
+    onMenuOpenChange?.(menuFrom !== null || tabContextMenu !== null);
   });
-
-  function computeAnchoredPos(trigger: HTMLButtonElement | null, menuWidth: number) {
-    if (!trigger) return { top: 42, left: 8 };
-    const rect = trigger.getBoundingClientRect();
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 980;
-    const rawLeft = isRtl ? rect.left : rect.right - menuWidth;
-    const clampedLeft = Math.max(6, Math.min(rawLeft, vw - menuWidth - 6));
-    return {
-      top: Math.round(rect.bottom + 4),
-      left: Math.round(clampedLeft),
-    };
-  }
-
-  function closeMenus() {
-    presetOpen = false;
-    overlayMenuOpen = false;
-    moreOpen = false;
-    tabContextMenu = null;
-  }
-
-  function toggleOverlayMenu() {
-    presetOpen = false;
-    moreOpen = false;
-    tabContextMenu = null;
-    if (!overlayMenuOpen) {
-      overlayMenuPos = computeAnchoredPos(overlayBtnRef, 256);
-      overlayMenuOpen = true;
-    } else {
-      overlayMenuOpen = false;
-    }
-  }
-
-  function togglePresetMenu() {
-    overlayMenuOpen = false;
-    moreOpen = false;
-    tabContextMenu = null;
-    if (!presetOpen) {
-      presetMenuPos = computeAnchoredPos(presetBtnRef, 232);
-      presetOpen = true;
-    } else {
-      presetOpen = false;
-    }
-  }
-
-  function toggleMoreMenu() {
-    presetOpen = false;
-    overlayMenuOpen = false;
-    tabContextMenu = null;
-    if (!moreOpen) {
-      moreMenuPos = computeAnchoredPos(moreBtnRef, 210);
-      moreOpen = true;
-    } else {
-      moreOpen = false;
-    }
-  }
 
   function openTabContextMenu(e: MouseEvent, tabId: string, index: number) {
     e.preventDefault();
     e.stopPropagation();
-    presetOpen = false;
-    overlayMenuOpen = false;
-    moreOpen = false;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 980;
     const menuW = 176;
     const left = Math.max(6, Math.min(e.clientX, vw - menuW - 6));
-    const top = Math.max(40, Math.round(e.clientY));
+    const top = Math.max(46, Math.round(e.clientY));
     tabContextMenu = { tabId, index, left, top };
   }
 
@@ -206,11 +108,6 @@
       e.preventDefault();
       el.scrollLeft += e.deltaY;
     }
-  }
-
-  function stepOpacity(deltaPct: number) {
-    const next = Math.min(100, Math.max(20, opacityPct + deltaPct)) / 100;
-    onOpacityChange(next);
   }
 
   function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -256,27 +153,15 @@
   }
 
   function handleWindowPointerDown(e: PointerEvent) {
-    if (!presetOpen && !overlayMenuOpen && !moreOpen && !tabContextMenu) return;
-    const target = e.target;
-    if (target instanceof Element && target.closest('[data-titlebar-popover]')) {
-      return;
-    }
-    if (
-      target instanceof Element &&
-      (target.closest('[data-preset-trigger]') ||
-        target.closest('[data-overlay-trigger]') ||
-        target.closest('[data-more-trigger]'))
-    ) {
-      return;
-    }
-    closeMenus();
+    if (!tabContextMenu) return;
+    if (e.target instanceof Element && e.target.closest('[data-titlebar-popover]')) return;
+    tabContextMenu = null;
   }
 
   function handleWindowKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && (presetOpen || overlayMenuOpen || moreOpen || tabContextMenu)) {
-      e.stopPropagation();
-      closeMenus();
-    }
+    if (e.key !== 'Escape' || !tabContextMenu) return;
+    e.stopPropagation();
+    tabContextMenu = null;
   }
 </script>
 
@@ -290,7 +175,7 @@
   onmousemove={handleHeaderMouseMove}
   onmouseup={handleHeaderMouseUp}
   ondblclick={handleHeaderDblClick}
-  class={`h-[38px] w-full shrink-0 flex items-center justify-between gap-1 ps-2 pe-0 border-b select-none transition-all duration-150 ${
+  class={`h-11 w-full shrink-0 flex items-center justify-between gap-1 ps-2 pe-0 border-b select-none transition-all duration-150 ${
     autoHide && !visible
       ? 'opacity-0 -translate-y-full pointer-events-none'
       : 'opacity-100 translate-y-0'
@@ -306,10 +191,10 @@
       aria-pressed={homeShown}
       aria-label={strings.home.title}
       title={`${strings.home.title} (Ctrl+K)`}
-      class={`h-7 px-2 gap-1.5 text-xs font-semibold shrink-0 ${homeShown ? 'pin-btn-active' : 'pin-btn-ghost'}`}
+      class={`h-[34px] px-2.5 gap-2 text-[13px] font-semibold shrink-0 ${homeShown ? 'pin-btn-active' : 'pin-btn-ghost'}`}
     >
-      <Icon name="grid" size={14} />
-      <span class="hidden min-[720px]:inline">{strings.home.title}</span>
+      <Icon name="grid" size={16} />
+      <span class="hidden min-[900px]:inline">{strings.home.title}</span>
     </button>
 
     {#if tabs.length > 0}
@@ -340,10 +225,10 @@
                 onCloseTab(tab.meta.id);
               }
             }}
-            class={`group flex items-center gap-1 ps-2 pe-1 max-w-44 sm:max-w-52 shrink-0 transition-colors ${
+            class={`group flex items-center gap-1 ps-2 pe-1 min-w-28 max-w-44 sm:max-w-52 transition-colors ${
               isActive
-                ? 'h-[33px] rounded-t-[7px] -mb-px z-10 border-t border-x'
-                : 'h-[30px] mb-[3px] rounded-[6px] hover:bg-[var(--pin-hover)]'
+                ? 'h-[38px] rounded-t-[8px] -mb-px z-10 border-t border-x'
+                : 'h-[34px] mb-[4px] rounded-[7px] hover:bg-[var(--pin-hover)]'
             } ${unhydrated ? 'opacity-75' : ''}`}
             style={isActive
               ? 'background-color: var(--pin-canvas); border-color: var(--pin-border); box-shadow: inset 0 2px 0 var(--pin-accent); color: var(--pin-text);'
@@ -356,7 +241,7 @@
               onclick={() => onSelectTab(tab.meta.id)}
               title={tabDirty ? `${tab.meta.title} • ${strings.unsavedChanges}` : tab.meta.title}
               aria-label={tabDirty ? `${tab.meta.title} — ${strings.unsavedChanges}` : tab.meta.title}
-              class="flex items-center gap-1.5 min-w-0 flex-1 h-full text-start text-xs font-medium cursor-pointer"
+              class="flex items-center gap-1.5 min-w-0 flex-1 h-full text-start text-[13px] font-medium cursor-pointer"
             >
               {#if tabEditing}
                 <span class="shrink-0" style="color: var(--pin-accent-text);" aria-hidden="true">
@@ -403,139 +288,39 @@
       onclick={onOpenFile}
       aria-label={strings.openFile}
       title={`${strings.openFile} (Ctrl+O)`}
-      class="w-7 h-7 pin-btn-ghost shrink-0"
+      class="hidden min-[480px]:inline-flex w-[34px] h-[34px] pin-btn-ghost shrink-0"
     >
-      <Icon name="plus" size={14} />
+      <Icon name="plus" size={16} />
     </button>
 
     <!-- Guaranteed empty drag handle -->
-    <div class="flex-1 min-w-[28px] h-full" data-tauri-drag-region></div>
+    <div class="flex-1 min-w-[12px] sm:min-w-[28px] h-full" data-tauri-drag-region></div>
   </div>
 
-  <!-- End: Overlay Quick Controls, Presets, Language, Settings & Native Flush Caption Cluster -->
+  <!-- End: search, pin, settings and the window's own buttons -->
   <div class="flex items-center gap-0.5 shrink-0 h-full" data-no-drag>
-    <!-- Always-on-Top Pin toggle (always visible) -->
     <button
       type="button"
+      data-frame="search"
+      onclick={onSearch}
+      aria-label={strings.home.searchHint}
+      title={`${strings.home.searchHint} (Ctrl+K)`}
+      class="h-[34px] w-[34px] min-[900px]:w-52 min-[900px]:px-3 gap-2 text-[13px] pin-btn-ghost min-[900px]:border-[var(--pin-border-subtle)] min-[900px]:bg-[var(--pin-control-bg)]"
+    >
+      <Icon name="search" size={16} />
+      <span class="hidden min-[900px]:inline flex-1 truncate text-start">{strings.home.search}</span>
+      <span class="hidden min-[900px]:inline shrink-0 mono-data text-[11px]" aria-hidden="true">Ctrl K</span>
+    </button>
+    <button
+      type="button"
+      data-frame="pin"
       onclick={onTogglePin}
       aria-pressed={overlay.alwaysOnTop}
       aria-label={strings.alwaysOnTop}
       title={strings.alwaysOnTop}
-      class={`h-7 px-1.5 min-[900px]:px-2 gap-1 text-xs font-medium ${
-        overlay.alwaysOnTop ? 'pin-btn-active' : 'pin-btn-ghost'
-      }`}
+      class={`w-[34px] h-[34px] ${overlay.alwaysOnTop ? 'pin-btn-active' : 'pin-btn-ghost'}`}
     >
-      <Icon name={overlay.alwaysOnTop ? 'pinFilled' : 'pin'} size={13} />
-      <span class="hidden min-[900px]:inline">{overlay.alwaysOnTop ? strings.pinned : strings.pin}</span>
-    </button>
-
-    <!-- Ghost Click-Through toggle (shown >= 520px) -->
-    <button
-      type="button"
-      onclick={onToggleGhost}
-      aria-pressed={overlay.ghostMode}
-      aria-label={strings.ghostMode}
-      title={strings.ghostMode}
-      class={`hidden min-[520px]:inline-flex h-7 px-1.5 min-[900px]:px-2 gap-1 text-xs font-medium rounded-md border cursor-pointer transition-colors items-center justify-center ${
-        overlay.ghostMode ? '' : 'pin-btn-ghost'
-      }`}
-      style={overlay.ghostMode
-        ? 'background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);'
-        : ''}
-    >
-      <Icon name="ghost" size={13} />
-      <span class="hidden min-[900px]:inline">{strings.ghost}</span>
-    </button>
-
-    <!-- No-Activate Focus Lock (shown >= 1024px) -->
-    <button
-      type="button"
-      onclick={onToggleNoActivate}
-      aria-pressed={overlay.noActivate}
-      aria-label={strings.noActivate}
-      title={strings.noActivateHint}
-      class={`hidden lg:inline-flex w-7 h-7 ${overlay.noActivate ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-    >
-      <Icon name="focusLock" size={14} />
-    </button>
-
-    <!-- Compact Overlay & Opacity Popover Trigger -->
-    <button
-      bind:this={overlayBtnRef}
-      type="button"
-      data-overlay-trigger
-      onclick={toggleOverlayMenu}
-      aria-expanded={overlayMenuOpen}
-      aria-label={strings.overlayPopoverTitle}
-      title={`${strings.overlayPopoverTitle} (${opacityPct}%)`}
-      class={`relative h-7 px-1.5 gap-1 text-[11px] mono-data font-medium ${
-        overlayMenuOpen || opacityPct < 100 ? 'pin-btn-active' : 'pin-btn-ghost'
-      }`}
-    >
-      <Icon name="opacity" size={13} />
-      <span>{opacityPct}%</span>
-      {#if overlay.noActivate}
-        <span
-          class="lg:hidden absolute top-1 end-1 w-1.5 h-1.5 rounded-full"
-          style="background-color: var(--pin-accent);"
-          aria-hidden="true"
-        ></span>
-      {/if}
-    </button>
-
-    {#if onToggleSplitView}
-      <!-- Split-Screen Dual-Document View toggle -->
-      <button
-        type="button"
-        onclick={onToggleSplitView}
-        aria-pressed={splitEnabled}
-        aria-label={strings.splitViewToggle}
-        title={strings.splitViewTooltip}
-        class={`hidden min-[460px]:inline-flex w-7 h-7 ${splitEnabled ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-      >
-        <Icon name="splitPane" size={14} />
-      </button>
-    {/if}
-
-    <!-- Window Size Presets dropdown trigger -->
-    <button
-      bind:this={presetBtnRef}
-      type="button"
-      data-preset-trigger
-      onclick={togglePresetMenu}
-      aria-expanded={presetOpen}
-      aria-label={strings.windowPresets}
-      title={strings.windowPresets}
-      class={`h-7 px-1.5 gap-0.5 ${presetOpen ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-    >
-      <Icon name="windowLayout" size={14} />
-      <Icon name="chevronDown" size={11} class="hidden sm:inline" />
-    </button>
-
-    <!-- Direct Language Switch (>= 720px) -->
-    <button
-      type="button"
-      onclick={onToggleLanguage}
-      aria-label={strings.languageSwitch}
-      title={strings.languageSwitch}
-      class="hidden min-[720px]:inline-flex h-7 px-1.5 gap-1 text-[11px] font-semibold pin-btn-ghost"
-    >
-      <Icon name="language" size={13} />
-      <span>{strings.languageSwitchShort}</span>
-    </button>
-
-    <!-- Overflow menu trigger for compact windows (< 720px) -->
-    <button
-      bind:this={moreBtnRef}
-      type="button"
-      data-more-trigger
-      onclick={toggleMoreMenu}
-      aria-expanded={moreOpen}
-      aria-label={strings.moreActions}
-      title={strings.moreActions}
-      class={`min-[720px]:hidden w-7 h-7 ${moreOpen ? 'pin-btn-active' : 'pin-btn-ghost'}`}
-    >
-      <Icon name="more" size={14} />
+      <Icon name={overlay.alwaysOnTop ? 'pinFilled' : 'pin'} size={16} />
     </button>
 
     <!-- Update Available Pill -->
@@ -553,35 +338,20 @@
       </button>
     {/if}
 
-    <!-- Settings trigger -->
     <button
       type="button"
-      onclick={onOpenSettings}
+      data-frame="settings"
+      onclick={(event) => (menuFrom = menuFrom ? null : event.currentTarget)}
+      aria-expanded={menuFrom !== null}
       aria-label={strings.openSettings}
-      title={`${strings.openSettings} (Ctrl+,)`}
-      class="w-7 h-7 pin-btn-ghost"
+      title={packUpdates > 0 ? strings.packsUpdatesReady(packUpdates) : strings.openSettings}
+      class={`relative w-[34px] h-[34px] ${menuFrom ? 'pin-btn-active' : 'pin-btn-ghost'}`}
     >
-      <Icon name="settings" size={14} />
+      <Icon name="settings" size={16} />
+      {#if packUpdates > 0}
+        <span class="absolute top-1 end-1 w-2 h-2 rounded-full" style="background-color: var(--pin-accent);"></span>
+      {/if}
     </button>
-
-    {#if onOpenPacks}
-      <!-- Packs & Add-ons trigger -->
-      <button
-        type="button"
-        onclick={onOpenPacks}
-        aria-label={packsLabel}
-        title={packsLabel}
-        class="relative hidden min-[520px]:inline-flex w-7 h-7 pin-btn-ghost"
-      >
-        <Icon name="packs" size={14} />
-        {#if packUpdates > 0}
-          <span
-            class="absolute top-0.5 end-0.5 w-2 h-2 rounded-full"
-            style="background-color: var(--pin-accent);"
-          ></span>
-        {/if}
-      </button>
-    {/if}
 
     <!-- Subtle hairline before native caption buttons -->
     <span
@@ -594,246 +364,7 @@
   </div>
 </header>
 
-<!-- Overlay & Opacity Popover (256px) -->
-{#if overlayMenuOpen}
-  <div
-    data-titlebar-popover
-    dir={isRtl ? 'rtl' : 'ltr'}
-    class="fixed z-50 w-64 p-3 text-xs flex flex-col gap-3 pin-popover"
-    style={`top: ${overlayMenuPos.top}px; left: ${overlayMenuPos.left}px;`}
-  >
-    <div class="flex flex-col gap-2">
-      <div class="flex items-center justify-between">
-        <span class="font-semibold text-[11px]" style="color: var(--pin-text);">{strings.opacity}</span>
-        <span class="mono-data text-[11px] font-semibold" style="color: var(--pin-accent-text);">
-          {opacityPct}%
-        </span>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          aria-label={strings.zoomOut}
-          onclick={() => stepOpacity(-5)}
-          class="w-6 h-6 pin-btn-surface shrink-0"
-        >
-          <Icon name="minus" size={12} />
-        </button>
-        <input
-          type="range"
-          min="20"
-          max="100"
-          step="1"
-          value={opacityPct}
-          aria-label={strings.opacity}
-          oninput={(e) => onOpacityChange(Number((e.currentTarget as HTMLInputElement).value) / 100)}
-          class="flex-1 pin-slider"
-        />
-        <button
-          type="button"
-          aria-label={strings.zoomIn}
-          onclick={() => stepOpacity(5)}
-          class="w-6 h-6 pin-btn-surface shrink-0"
-        >
-          <Icon name="plus" size={12} />
-        </button>
-      </div>
-
-      <div class="grid grid-cols-4 gap-1">
-        {#each OPACITY_CHIPS as chip}
-          <button
-            type="button"
-            onclick={() => onOpacityChange(chip / 100)}
-            class={`h-6 rounded text-[11px] mono-data font-medium cursor-pointer border transition-colors ${
-              opacityPct === chip ? '' : 'pin-btn-ghost'
-            }`}
-            style={opacityPct === chip
-              ? 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'
-              : 'border-color: var(--pin-border-subtle);'}
-          >
-            {chip}%
-          </button>
-        {/each}
-      </div>
-    </div>
-
-    <div class="h-px" style="background-color: var(--pin-border-subtle);"></div>
-
-    <div class="flex flex-col gap-2">
-      <div class="flex items-center justify-between gap-2">
-        <span class="flex items-center gap-2 text-xs" style="color: var(--pin-text);">
-          <Icon name="pin" size={13} />
-          <span>{strings.alwaysOnTopShort}</span>
-        </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={overlay.alwaysOnTop}
-          aria-label={strings.alwaysOnTopShort}
-          onclick={onTogglePin}
-          class="pin-switch"
-        >
-          <span class="pin-switch-thumb"></span>
-        </button>
-      </div>
-
-      <div class="flex items-center justify-between gap-2">
-        <span class="flex items-center gap-2 text-xs" style="color: var(--pin-text);">
-          <Icon name="focusLock" size={13} />
-          <span>{strings.noActivate}</span>
-        </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={overlay.noActivate}
-          aria-label={strings.noActivate}
-          onclick={onToggleNoActivate}
-          class="pin-switch"
-        >
-          <span class="pin-switch-thumb"></span>
-        </button>
-      </div>
-
-      <div class="flex items-center justify-between gap-2">
-        <span class="flex items-center gap-2 text-xs" style="color: var(--pin-text);">
-          <Icon name="ghost" size={13} />
-          <span>{strings.ghost}</span>
-        </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={overlay.ghostMode}
-          aria-label={strings.ghost}
-          onclick={onToggleGhost}
-          class="pin-switch"
-        >
-          <span class="pin-switch-thumb"></span>
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-<!-- Window Presets Popover -->
-{#if presetOpen}
-  <div
-    data-titlebar-popover
-    dir={isRtl ? 'rtl' : 'ltr'}
-    class="fixed z-50 w-58 p-1.5 text-xs pin-popover"
-    style={`top: ${presetMenuPos.top}px; left: ${presetMenuPos.left}px;`}
-  >
-    <div
-      class="px-2 py-1 text-[10.5px] font-semibold border-b mb-1"
-      style="color: var(--pin-text-subtle); border-color: var(--pin-border-subtle);"
-    >
-      {strings.windowPresets}
-    </div>
-    <div class="flex flex-col gap-0.5">
-      {#each PRESET_ORDER as preset}
-        {@const active = windowState.activePreset === preset}
-        {@const info = strings.presets[preset]}
-        <button
-          type="button"
-          onclick={() => {
-            closeMenus();
-            onApplyPreset(preset);
-          }}
-          class="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-start cursor-pointer transition-colors hover:bg-[var(--pin-hover)]"
-          style={active
-            ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
-            : 'color: var(--pin-text);'}
-        >
-          <span class="flex items-center gap-2 min-w-0">
-            <!-- Mini layout glyph -->
-            <svg width="16" height="12" viewBox="0 0 16 12" fill="none" class="shrink-0 opacity-85" aria-hidden="true">
-              <rect x="0.75" y="0.75" width="14.5" height="10.5" rx="1.5" stroke="currentColor" stroke-width="1" opacity="0.45" />
-              {#if preset === 'compact'}
-                <rect x="8.5" y="2" width="5.5" height="7" rx="1" fill="currentColor" />
-              {:else if preset === 'sideRight'}
-                <rect x="8" y="1.5" width="6.5" height="9" rx="0.8" fill="currentColor" />
-              {:else if preset === 'sideLeft'}
-                <rect x="1.5" y="1.5" width="6.5" height="9" rx="0.8" fill="currentColor" />
-              {:else if preset === 'standard'}
-                <rect x="3" y="2.2" width="10" height="7.6" rx="1" fill="currentColor" />
-              {:else if preset === 'maximized'}
-                <rect x="1.5" y="1.5" width="13" height="9" rx="0.8" fill="currentColor" />
-              {:else}
-                <rect x="0.5" y="0.5" width="15" height="11" rx="1.2" fill="currentColor" />
-              {/if}
-            </svg>
-            <span class="font-medium truncate">{info.label}</span>
-          </span>
-          <span class="flex items-center gap-1 shrink-0 mono-data text-[10px]" style="color: var(--pin-text-subtle);">
-            <span>{info.hint}</span>
-            {#if active}
-              <Icon name="check" size={12} />
-            {/if}
-          </span>
-        </button>
-      {/each}
-    </div>
-  </div>
-{/if}
-
-<!-- Compact Overflow Menu (< 720px) -->
-{#if moreOpen}
-  <div
-    data-titlebar-popover
-    dir={isRtl ? 'rtl' : 'ltr'}
-    class="fixed z-50 w-52 p-1.5 text-xs flex flex-col gap-1 pin-popover"
-    style={`top: ${moreMenuPos.top}px; left: ${moreMenuPos.left}px;`}
-  >
-    <button
-      type="button"
-      onclick={() => {
-        onToggleGhost();
-        closeMenus();
-      }}
-      aria-pressed={overlay.ghostMode}
-      class="min-[520px]:hidden w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
-      style={overlay.ghostMode ? 'color: var(--pin-amber);' : 'color: var(--pin-text);'}
-    >
-      <span class="inline-flex items-center gap-2">
-        <Icon name="ghost" size={13} />
-        <span>{strings.ghost}</span>
-      </span>
-      <span class="mono-data text-[10px]">{overlay.ghostMode ? 'ON' : 'OFF'}</span>
-    </button>
-
-    <button
-      type="button"
-      onclick={() => {
-        onToggleLanguage();
-        closeMenus();
-      }}
-      class="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
-      style="color: var(--pin-text);"
-    >
-      <span class="inline-flex items-center gap-2">
-        <Icon name="language" size={13} />
-        <span>{strings.languageSwitch}</span>
-      </span>
-      <span class="mono-data text-[10px]" style="color: var(--pin-text-subtle);">{strings.languageChip}</span>
-    </button>
-
-    {#if onOpenPacks}
-      <button
-        type="button"
-        onclick={() => {
-          closeMenus();
-          onOpenPacks();
-        }}
-        class="min-[520px]:hidden w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-[var(--pin-hover)]"
-        style="color: var(--pin-text);"
-      >
-        <span class="inline-flex items-center gap-2">
-          <Icon name="packs" size={13} />
-          <span>{packsLabel}</span>
-        </span>
-      </button>
-    {/if}
-  </div>
-{/if}
+{#if menuFrom}{@render menu(menuFrom, () => (menuFrom = null))}{/if}
 
 <!-- Tab Right-Click Context Menu -->
 {#if tabContextMenu}
@@ -852,7 +383,7 @@
         type="button"
         role="menuitem"
         onclick={() => {
-          closeMenus();
+          tabContextMenu = null;
           onToggleEditMode?.(ctx.tabId);
         }}
         class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
@@ -867,7 +398,7 @@
         type="button"
         role="menuitem"
         onclick={() => {
-          closeMenus();
+          tabContextMenu = null;
           onOpenInSplitView(ctx.tabId);
         }}
         class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] flex items-center gap-2 font-medium"
@@ -884,7 +415,7 @@
       type="button"
       role="menuitem"
       onclick={() => {
-        closeMenus();
+        tabContextMenu = null;
         onCloseTab(ctx.tabId);
       }}
       class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)]"
@@ -897,7 +428,7 @@
       role="menuitem"
       disabled={tabs.length <= 1}
       onclick={() => {
-        closeMenus();
+        tabContextMenu = null;
         onCloseOtherTabs?.(ctx.tabId);
       }}
       class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] disabled:opacity-40 disabled:cursor-not-allowed"
@@ -910,7 +441,7 @@
       role="menuitem"
       disabled={ctx.index >= tabs.length - 1}
       onclick={() => {
-        closeMenus();
+        tabContextMenu = null;
         onCloseTabsToRight?.(ctx.tabId);
       }}
       class="w-full px-2.5 py-1.5 rounded-md text-start cursor-pointer hover:bg-[var(--pin-hover)] disabled:opacity-40 disabled:cursor-not-allowed"

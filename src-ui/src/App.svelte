@@ -9,7 +9,7 @@
   import Notices from './lib/components/Notices.svelte';
   import SearchBox from './lib/components/SearchBox.svelte';
   import { sectionAskedFor, type SettingsSection } from './lib/settingsMap';
-  import { loadRecent, samePath as isSamePath, saveRecent } from './lib/library';
+  import { libraryFolders, loadRecent, pickNewFolder, samePath as isSamePath, saveRecent } from './lib/library';
   import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
     applyWindowPreset,
@@ -68,6 +68,7 @@
     insertPdfFiles,
     openPdfEdit,
     pdfEditErrorText,
+    pdfEditHint,
     writePdf,
     writePdfParts,
     writePdfAsWord,
@@ -516,6 +517,8 @@
     matchedPages.length > 0 ? (matchedPages[matchCursor] ?? matchedPages[0] ?? null) : null,
   );
 
+  let editSession = $derived(!homeShown && focusedTabId ? getPdfEdit(focusedTabId) : undefined);
+
   let statusTab = $derived.by(() => {
     const target = focusedTab;
     if (!target) return null;
@@ -554,6 +557,21 @@
     searchAsked = search ? searchAsked + 1 : 0;
     customiseAsked = false;
     customisingTools = false;
+  }
+
+  /** Opens the panel over what it changes. */
+  function customise(what: 'start' | 'tools') {
+    if (what === 'tools' && isPagedTab(activeTab)) homeOpen = false;
+    else showHome();
+    customiseAsked = what === 'start';
+    customisingTools = what === 'tools';
+  }
+
+  async function addLibraryFolder() {
+    const next = await pickNewFolder(await libraryFolders());
+    if (!next) return;
+    settings = await updateSettings({ ...settings, libraryFolders: next });
+    showHome();
   }
 
   // The words arrive in their own file, so the old language stays until the new one is here.
@@ -1844,28 +1862,14 @@
     onOpenInSplitView={(id) => void handleOpenInSplitView(id)}
     isTabEditing={(id) => getTabEdit(id).editMode}
     isTabDirty={(id) => getTabEdit(id).isDirty}
-    {splitEnabled}
-    onToggleSplitView={!homeShown && isPagedTab(activeTab) ? undefined : handleToggleSplitView}
     onOpenFile={handlePickFile}
+    onSearch={() => showHome(true)}
     onTogglePin={async () => {
       overlay = await setAlwaysOnTop(!overlay.alwaysOnTop);
     }}
-    onToggleNoActivate={async () => {
-      overlay = await setNoActivate(!overlay.noActivate);
-    }}
-    onToggleGhost={async () => {
-      overlay = await setGhostMode(!overlay.ghostMode);
-    }}
-    onOpacityChange={async (v) => {
-      overlay = await setOpacity(v);
-    }}
-    onToggleLanguage={handleToggleLanguage}
-    onOpenSettings={() => void openSettings()}
-    onOpenPacks={() => void openSettings('addons')}
     onOpenUpdates={() => void openSettings('about')}
     packUpdates={packs.filter((p) => p.updateAvailable).length}
     updateAvailableVersion={updateCheck?.status === 'available' ? updateCheck.latestVersion : null}
-    onApplyPreset={handleApplyPreset}
     onMinimize={() => void windowMinimize()}
     onToggleMaximize={() => void handleToggleMaximize()}
     onToggleFullscreen={() => void handleToggleFullscreen()}
@@ -1873,7 +1877,41 @@
     onMenuOpenChange={(open) => {
       menuOpen = open;
     }}
-  />
+  >
+    {#snippet menu(from, close)}
+      {@const paged = !homeShown && isPagedTab(activeTab)}
+      {#await import('./lib/components/FrameMenu.svelte') then { default: FrameMenu }}
+        <FrameMenu
+          {from}
+          {overlay}
+          {windowState}
+          packUpdates={packs.filter((p) => p.updateAvailable).length}
+          splitOn={splitEnabled}
+          customiseName={paged ? strings.readBar.customise : strings.home.customise}
+          {strings}
+          {isRtl}
+          onClose={close}
+          onCustomise={paged && activeTabEdit.editMode ? undefined : () => customise(paged ? 'tools' : 'start')}
+          onOpenFile={() => void handlePickFile()}
+          onAddFolder={() => void addLibraryFolder()}
+          onToggleSplit={homeShown || paged ? undefined : handleToggleSplitView}
+          onAddons={() => void openSettings('addons')}
+          onPreset={handleApplyPreset}
+          onOpacity={async (value) => {
+            overlay = await setOpacity(value);
+          }}
+          onToggleGhost={async () => {
+            overlay = await setGhostMode(!overlay.ghostMode);
+          }}
+          onToggleNoActivate={async () => {
+            overlay = await setNoActivate(!overlay.noActivate);
+          }}
+          onToggleLanguage={handleToggleLanguage}
+          onSettings={() => void openSettings()}
+        />
+      {/await}
+    {/snippet}
+  </TitleTabBar>
 
   <Notices
     {strings}
@@ -2446,12 +2484,12 @@
   <StatusBar
     activeTab={homeShown ? null : statusTab}
     {overlay}
-    {windowState}
     visible={!windowState.isFullscreen && isChromeShown}
     {isRtl}
     {strings}
     editMode={!homeShown && activeTabEdit.editMode}
     editDirty={activeTabEdit.isDirty}
+    editHint={editSession && pdfEditHint(editSession, strings)}
     {sheetTelemetry}
     {markdownTelemetry}
     {imageTelemetry}
@@ -2467,8 +2505,6 @@
     onResetOpacity={async () => {
       overlay = await setOpacity(1.0);
     }}
-    onApplyPreset={handleApplyPreset}
-    onToggleLanguage={handleToggleLanguage}
   />
 
   <!-- Global Drag-Drop Hover Overlay -->
@@ -2521,11 +2557,7 @@
           }}
           onCustomise={(what) => {
             void closeSettings();
-            // The file itself shows a change to its tools.
-            if (what === 'tools' && isPagedTab(activeTab)) homeOpen = false;
-            else showHome();
-            customiseAsked = what === 'start';
-            customisingTools = what === 'tools';
+            customise(what);
           }}
           onClearOfficeCache={clearOfficeCache}
           onClearHistory={async () => {

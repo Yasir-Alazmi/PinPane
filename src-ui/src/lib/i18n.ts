@@ -63,20 +63,16 @@ export interface UiStrings {
   restore: string;
   exitFullscreen: string;
   alwaysOnTop: string;
-  alwaysOnTopShort: string;
-  pinned: string;
   pin: string;
   noActivate: string;
   noActivateHint: string;
   ghostMode: string;
   ghost: string;
   opacity: string;
-  overlayPopoverTitle: string;
   windowPresets: string;
-  moreActions: string;
-  languageSwitch: string;
+  /** The other language, in its own words. */
   languageSwitchShort: string;
-  languageChip: string;
+  allSettings: string;
   windowControlsLabel: string;
   revealChrome: string;
   ghostBanner: string;
@@ -370,6 +366,11 @@ export interface UiStrings {
     hints: Record<PdfTool, string>;
     noText: string;
     formPrograms: string;
+    originalSafe: string;
+    thisPage: (page: number) => string;
+    done: string;
+    tools: string;
+    file: string;
     placeholder: string;
     add: string;
     eraseThis: string;
@@ -430,7 +431,6 @@ export interface UiStrings {
   pdfDiffPagePct: (pct: number) => string;
 
   // Split-Screen Dual-Document View (v0.4.0)
-  splitViewToggle: string;
   splitViewTooltip: string;
   openInSplitView: string;
   swapPanes: string;
@@ -502,6 +502,7 @@ export interface UiStrings {
     places: Record<'documents' | 'downloads' | 'desktop', string>;
     whatToday: string;
     searchHint: string;
+    search: string;
     searchScope: string;
     found: (count: number) => string;
     continueTitle: string;

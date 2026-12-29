@@ -29,7 +29,7 @@
 </script>
 
 <div
-  class={`fixed ${belowChrome ? 'top-[84px]' : 'top-2.5'} end-3 z-30 w-[min(360px,calc(100vw-24px))] rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-xs pin-popover`}
+  class={`fixed ${belowChrome ? 'top-[96px]' : 'top-2.5'} end-3 z-30 w-[min(360px,calc(100vw-24px))] rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 text-xs pin-popover`}
   role="search"
   aria-label={strings.search}
 >

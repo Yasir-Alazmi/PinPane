@@ -6,20 +6,19 @@
     OpenTab,
     OverlayState,
     SheetTelemetry,
-    WindowPreset,
-    WindowStateInfo,
   } from '../types';
   import Icon from './Icon.svelte';
 
   interface Props {
     activeTab: OpenTab | null;
     overlay: OverlayState;
-    windowState: WindowStateInfo;
     visible: boolean;
     isRtl: boolean;
     strings: UiStrings;
     editMode?: boolean;
     editDirty?: boolean;
+    /** How the chosen editing tool is used. */
+    editHint?: string | null;
     sheetTelemetry: SheetTelemetry | null;
     markdownTelemetry: MarkdownTelemetry | null;
     imageTelemetry: ImageTelemetry | null;
@@ -27,19 +26,17 @@
     onToggleNoActivate: () => void;
     onDisableGhost: () => void;
     onResetOpacity: () => void;
-    onApplyPreset: (preset: WindowPreset) => void;
-    onToggleLanguage: () => void;
   }
 
   let {
     activeTab,
     overlay,
-    windowState,
     visible,
     isRtl,
     strings,
     editMode = false,
     editDirty = false,
+    editHint = null,
     sheetTelemetry,
     markdownTelemetry,
     imageTelemetry,
@@ -47,22 +44,7 @@
     onToggleNoActivate,
     onDisableGhost,
     onResetOpacity,
-    onApplyPreset,
-    onToggleLanguage,
   }: Props = $props();
-
-  const PRESETS: WindowPreset[] = [
-    'compact',
-    'sideRight',
-    'sideLeft',
-    'standard',
-    'maximized',
-    'fullscreen',
-  ];
-
-  let presetMenuOpen = $state(false);
-  let presetBtnRef = $state<HTMLButtonElement | null>(null);
-  let menuPos = $state({ bottom: 28, right: 12, left: 12 });
 
   function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -135,31 +117,7 @@
     parts.push(sizeText);
     return parts;
   });
-
-  function togglePresetMenu() {
-    if (!presetMenuOpen && presetBtnRef) {
-      const rect = presetBtnRef.getBoundingClientRect();
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 900;
-      const menuW = 204;
-      const left = Math.max(8, Math.min(rect.left, vw - menuW - 8));
-      menuPos = { bottom: 28, left: Math.round(left), right: 8 };
-      presetMenuOpen = true;
-    } else {
-      presetMenuOpen = false;
-    }
-  }
-
-  function handleWindowPointerDown(e: PointerEvent) {
-    if (!presetMenuOpen) return;
-    const t = e.target;
-    if (t instanceof Element && (t.closest('[data-status-preset-menu]') || t.closest('[data-status-preset-trigger]'))) {
-      return;
-    }
-    presetMenuOpen = false;
-  }
 </script>
-
-<svelte:window onpointerdown={handleWindowPointerDown} />
 
 {#if visible}
   <footer
@@ -169,33 +127,38 @@
   >
     <!-- Start: Contextual Document Telemetry -->
     <div class="flex items-center gap-1.5 min-w-0 truncate mono-data">
-      {#if editMode}
-        <button
-          type="button"
-          onclick={() => onToggleEditMode?.()}
-          title={strings.editToggleFromStatusHint}
-          aria-label={strings.returnToReadMode}
-          class="h-[18px] px-1.5 rounded inline-flex items-center gap-1 text-[9.5px] font-semibold shrink-0 cursor-pointer border transition-opacity hover:opacity-85"
-          style={editDirty
-            ? 'background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);'
-            : 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'}
-        >
-          <Icon name="edit" size={9} />
-          <span>{editDirty ? strings.unsavedBadge : strings.editBadge}</span>
-        </button>
-      {/if}
-      {#each leftTelemetry as seg, idx}
-        {#if idx > 0}
-          <span aria-hidden="true" style="color: var(--pin-text-disabled);">·</span>
+      {#if editHint}
+        <span class="truncate font-sans" title={editHint}>{editHint}</span>
+      {:else}
+        {#if editMode}
+          <button
+            type="button"
+            onclick={() => onToggleEditMode?.()}
+            title={strings.editToggleFromStatusHint}
+            aria-label={strings.returnToReadMode}
+            class="h-[18px] px-1.5 rounded inline-flex items-center gap-1 text-[9.5px] font-semibold shrink-0 cursor-pointer border transition-opacity hover:opacity-85"
+            style={editDirty
+              ? 'background-color: var(--pin-amber-soft); border-color: var(--pin-amber-border); color: var(--pin-amber);'
+              : 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'}
+          >
+            <Icon name="edit" size={9} />
+            <span>{editDirty ? strings.unsavedBadge : strings.editBadge}</span>
+          </button>
         {/if}
-        <span class={idx === 0 && activeTab ? 'font-semibold' : ''} style={idx === 0 && activeTab ? 'color: var(--pin-text-muted);' : ''}>
-          {seg}
-        </span>
-      {/each}
+        {#each leftTelemetry as seg, idx}
+          {#if idx > 0}
+            <span aria-hidden="true" style="color: var(--pin-text-disabled);">·</span>
+          {/if}
+          <span class={idx === 0 && activeTab ? 'font-semibold' : ''} style={idx === 0 && activeTab ? 'color: var(--pin-text-muted);' : ''}>
+            {seg}
+          </span>
+        {/each}
+      {/if}
     </div>
 
     <!-- End: Quick Interactive Status Chips -->
     <div class="flex items-center gap-1 shrink-0 mono-data">
+      {#if editHint}<span class="font-sans">{strings.pdfEdit.originalSafe}</span>{/if}
       {#if overlay.noActivate && overlay.editFocusOverride}
         <span
           class="h-[18px] px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium"
@@ -242,59 +205,6 @@
           <span>{opacityPct}%</span>
         </button>
       {/if}
-
-      <button
-        bind:this={presetBtnRef}
-        type="button"
-        data-status-preset-trigger
-        onclick={togglePresetMenu}
-        title={strings.windowPresets}
-        class="hidden min-[440px]:inline-flex h-[18px] px-1.5 rounded pin-btn-ghost text-[10px] gap-1"
-      >
-        <Icon name="windowLayout" size={11} />
-        <span class="truncate max-w-28">{strings.presets[windowState.activePreset].label}</span>
-      </button>
-
-      <button
-        type="button"
-        onclick={onToggleLanguage}
-        title={strings.languageSwitch}
-        class="h-[18px] px-1.5 rounded pin-btn-ghost text-[10px] font-medium"
-      >
-        {strings.languageChip}
-      </button>
     </div>
   </footer>
-{/if}
-
-{#if presetMenuOpen}
-  <div
-    data-status-preset-menu
-    dir={isRtl ? 'rtl' : 'ltr'}
-    class="fixed z-50 w-52 p-1 text-xs pin-popover"
-    style={`bottom: ${menuPos.bottom}px; left: ${menuPos.left}px;`}
-  >
-    {#each PRESETS as preset}
-      {@const active = windowState.activePreset === preset}
-      <button
-        type="button"
-        onclick={() => {
-          presetMenuOpen = false;
-          onApplyPreset(preset);
-        }}
-        class="w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-start cursor-pointer transition-colors"
-        style={active
-          ? 'background-color: var(--pin-accent-soft); color: var(--pin-accent-text);'
-          : 'color: var(--pin-text);'}
-      >
-        <span class="truncate font-medium">{strings.presets[preset].label}</span>
-        <span class="mono-data text-[10px] shrink-0 flex items-center gap-1" style="color: var(--pin-text-subtle);">
-          <span>{strings.presets[preset].hint}</span>
-          {#if active}
-            <Icon name="check" size={11} />
-          {/if}
-        </span>
-      </button>
-    {/each}
-  </div>
 {/if}

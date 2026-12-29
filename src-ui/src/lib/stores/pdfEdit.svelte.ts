@@ -48,6 +48,8 @@ export class PdfEditSession {
   fields = $state.raw<PdfField[]>([]);
   /** The form works out some fields in a way that is not done here. */
   hasFormPrograms = $state(false);
+  /** The shown page has no text the marking tools could use. */
+  withoutText = $state(false);
   /** Fonts the user was already told about. */
   standInFonts: string[] = [];
 
@@ -65,6 +67,15 @@ export class PdfEditSession {
 /** The commands of a list that the installed add-on knows. */
 export function offered<T extends { needs?: string }>(session: PdfEditSession, commands: T[]): T[] {
   return commands.filter(({ needs }) => !needs || session.capabilities.includes(needs));
+}
+
+/** How the chosen tool is used. */
+export function pdfEditHint(session: PdfEditSession, { pdfEdit }: UiStrings): string {
+  const { tool } = session;
+  if (session.withoutText && (tool === 'highlight' || tool === 'underline' || tool === 'strikeOut')) {
+    return pdfEdit.noText;
+  }
+  return tool === 'form' && session.hasFormPrograms ? pdfEdit.formPrograms : pdfEdit.hints[tool];
 }
 
 export function pdfEditTools(session: PdfEditSession) {
