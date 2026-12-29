@@ -591,7 +591,7 @@ fn unload_when_idle(app: &AppHandle) {
             // Started by the right-click menu alone: nothing is left to wait for.
             let stay =
                 app.state::<AppState>().read_settings().is_ok_and(|s| s.stays_in_background());
-            if !stay && app.get_webview_window("main").is_none() {
+            if !stay && !crate::started_to_wait() && app.get_webview_window("main").is_none() {
                 app.exit(0);
             }
         }

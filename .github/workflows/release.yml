@@ -178,8 +178,8 @@ jobs:
 
           if [ "${{ matrix.updater_key }}" = "windows-x86_64" ]; then
             for f in "$BUNDLE_DIR"/nsis/*.exe; do
-              if [ "$(stat -c %s "$f")" -gt 11500000 ]; then
-                echo "$(basename "$f") is over the agreed 11.5 MB. Make it smaller, or agree on a new limit." >&2
+              if [ "$(stat -c %s "$f")" -gt 10000000 ]; then
+                echo "$(basename "$f") is over the agreed 10.0 MB. Make it smaller, or agree on a new limit." >&2
                 exit 1
               fi
             done

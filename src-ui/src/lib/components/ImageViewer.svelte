@@ -62,6 +62,7 @@
   let flipV = $state(false);
   let bgMode = $state<ImageBgMode>('dark');
 
+  let failedSrc = $state<string | null>(null);
   let isPanning = $state(false);
   let panOrigin = { x: 0, y: 0, left: 0, top: 0 };
 
@@ -377,10 +378,15 @@
           frameW > 0 && frameH > 0 ? `width: ${frameW}px; height: ${frameH}px;` : ''
         } ${bgMode === 'solid' ? 'background-color: var(--pin-canvas);' : ''} box-shadow: var(--pin-page-shadow);`}
       >
+        {#if failedSrc === src}
+          <p role="alert" class="p-6 text-sm text-center text-[var(--pin-text)]">{strings.imageLoadError}</p>
+        {/if}
         <img
           src={src}
           alt={tab.meta.title}
           draggable="false"
+          hidden={failedSrc === src}
+          onerror={() => (failedSrc = src)}
           onload={(e) => {
             const img = e.currentTarget as HTMLImageElement;
             naturalW = img.naturalWidth;

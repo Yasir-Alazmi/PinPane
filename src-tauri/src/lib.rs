@@ -239,6 +239,13 @@ fn launch_mode<S: AsRef<OsStr>>(args: &[S]) -> LaunchMode {
     }
 }
 
+/// Windows started this process to wait in the tray, so it may not leave before it was used.
+#[cfg(windows)]
+fn started_to_wait() -> bool {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    launch_mode(&args) == LaunchMode::Background
+}
+
 fn collect_cli_file_paths<I, S>(args: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,

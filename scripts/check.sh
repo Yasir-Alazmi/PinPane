@@ -11,6 +11,7 @@ done
 
 pnpm --dir src-ui check
 pnpm --dir src-ui build
+node scripts/check-start-size.mjs
 # The Explorer library stands outside the workspace. The one that ships is the one tested.
 if [ "${OS:-}" = "Windows_NT" ]; then
   thumbs=(--locked --manifest-path crates/thumbs/Cargo.toml --target-dir target/thumbs)

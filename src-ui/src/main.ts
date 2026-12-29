@@ -1,6 +1,7 @@
 import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
+import { loadFirstLanguage } from './lib/i18n';
 
 // Apply cached theme preference immediately before first Svelte mount to prevent FOUC
 try {
@@ -19,5 +20,5 @@ try {
 
 const target = document.getElementById('app');
 if (target) {
-  mount(App, { target });
+  void loadFirstLanguage().then((firstLanguage) => mount(App, { target, props: { firstLanguage } }));
 }

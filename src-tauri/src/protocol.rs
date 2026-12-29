@@ -99,9 +99,9 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
     };
 
     if entry.meta.format == DocumentFormat::Image {
-        return match fs::read(&entry.original_path) {
+        return match read_image(&entry.original_path, MAX_IMAGE_BYTES) {
             Ok(bytes) => ok_binary_response(guess_image_mime(&entry.original_path), bytes),
-            Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+            Err((status, detail)) => error_response(status, &detail),
         };
     }
 
@@ -124,6 +124,17 @@ fn build_frame_response(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Respo
         }
         Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
+}
+
+/// A picture is held whole on its way to the page. `imageLoadError` in the interface names this size.
+const MAX_IMAGE_BYTES: u64 = 64 << 20;
+
+fn read_image(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, (StatusCode, String)> {
+    let failed = |err: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    if fs::metadata(path).map_err(failed)?.len() > limit {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "picture is too large".to_owned()));
+    }
+    fs::read(path).map_err(failed)
 }
 
 fn parse_frame_route(uri: &tauri::http::Uri) -> Option<(String, usize, u32, u64, u16, bool)> {
@@ -208,6 +219,17 @@ fn error_response(status: StatusCode, msg: &str) -> Response<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_over_the_limit_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("pinpane-image-limit-{}", std::process::id()));
+        fs::write(&path, [0u8; 10])?;
+        let (fits, over) = (read_image(&path, 10), read_image(&path, 9));
+        fs::remove_file(&path)?;
+        assert_eq!(fits.map(|bytes| bytes.len()), Ok(10));
+        assert_eq!(over.map_err(|(status, _)| status), Err(StatusCode::PAYLOAD_TOO_LARGE));
+        Ok(())
+    }
 
     #[test]
     fn parses_both_windows_localhost_and_custom_scheme_routes()

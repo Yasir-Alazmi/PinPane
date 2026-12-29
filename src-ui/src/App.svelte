@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type Component } from 'svelte';
+  import { onMount, untrack, type Component } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import { listen } from '@tauri-apps/api/event';
@@ -7,7 +7,7 @@
   import StatusBar from './lib/components/StatusBar.svelte';
   import Icon from './lib/components/Icon.svelte';
   import type { SettingsTab } from './lib/components/SettingsModal.svelte';
-  import { getStrings, resolveLocale } from './lib/i18n';
+  import { loadLanguage, rememberLanguage, resolveLocale, type Language } from './lib/i18n';
   import {
     applyWindowPreset,
     checkForUpdate,
@@ -98,6 +98,12 @@
   const RECENT_STORAGE_KEY = 'pinpane-recent-files';
   const MAX_RECENT_FILES = 5;
 
+  const LAST_CHECK_KEY = 'pinpane-last-check';
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  let { firstLanguage }: { firstLanguage: Language } = $props();
+
+  let language = $state.raw(untrack(() => firstLanguage));
   let tabs = $state<OpenTab[]>([]);
   let activeTabId = $state<string | null>(null);
   let settings = $state<PinPaneSettings>({ ...DEFAULT_SETTINGS });
@@ -496,9 +502,10 @@
   let resolvedDark = $derived(
     settings.theme === 'dark' ? true : settings.theme === 'light' ? false : systemPrefersDark,
   );
-  let locale = $derived(resolveLocale(settings.language));
+  let wantedLocale = $derived(resolveLocale(settings.language));
+  let locale = $derived(language.locale);
   let isRtl = $derived(locale === 'ar');
-  let strings = $derived(getStrings(locale));
+  let strings = $derived(language.strings);
   let isChromeShown = $derived(
     chromeVisible || !settings.autoHideChrome || activeTabEdit.editMode || hasDirtyTabs,
   );
@@ -556,6 +563,17 @@
     if (parts.length <= 1) return '';
     return parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join('/');
   }
+
+  // The words arrive in their own file, so the old language stays until the new one is here.
+  $effect(() => {
+    if (!settingsLoaded && isTauriRuntime()) return;
+    const wanted = wantedLocale;
+    rememberLanguage(wanted);
+    if (wanted === locale) return;
+    void loadLanguage(wanted).then((next) => {
+      if (wanted === wantedLocale) language = next;
+    });
+  });
 
   // Sync DOM theme (`dark` / `light` + `localStorage`) whenever settings or OS scheme changes
   $effect(() => {
@@ -1556,11 +1574,17 @@
     void getSettings().then(async (s) => {
       settings = s;
       settingsLoaded = true;
-      if (s.autoCheckUpdates) {
-        autoUpdateTimer = setTimeout(() => {
-          void handleCheckForUpdate(true);
+      const lastCheck = Number(localStorage.getItem(LAST_CHECK_KEY));
+      if (s.autoCheckUpdates && Math.abs(Date.now() - lastCheck) > ONE_DAY_MS) {
+        autoUpdateTimer = setTimeout(async () => {
+          await handleCheckForUpdate(true);
           // Without internet the add-ons simply show no update.
-          void refreshPackCatalog().then((list) => (packs = list)).catch(() => undefined);
+          const list = await refreshPackCatalog().catch(() => null);
+          if (list) packs = list;
+          // A waiting update, or no internet, is worth asking about at the next start too.
+          if (updateCheck?.status === 'upToDate' && list && !list.some((p) => p.updateAvailable)) {
+            localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+          }
         }, 2500);
       }
       // Serialize cold-launch CLI arguments BEFORE session restore so opened files stay active.

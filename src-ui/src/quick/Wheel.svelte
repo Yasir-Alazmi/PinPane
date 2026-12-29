@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { getStrings, resolveLocale } from '../lib/i18n';
+  import { loadLanguage, resolveLocale, type Language } from '../lib/i18n';
   import { quickPreviewUrl } from '../lib/ipc';
   import type { QuickTarget, QuickView } from '../lib/types';
 
@@ -50,6 +50,9 @@
     wmv: 'WMV',
   };
 
+  let { firstLanguage }: { firstLanguage: Language } = $props();
+
+  let language = $state.raw(untrack(() => firstLanguage));
   let view = $state<QuickView | null>(null);
   let previewing = $state(false);
   let pointerInside = $state(false);
@@ -77,8 +80,9 @@
     width: number;
   }
 
-  const locale = $derived(resolveLocale(view?.language ?? 'ar'));
-  const t = $derived(getStrings(locale));
+  const wantedLocale = $derived(view ? resolveLocale(view.language) : null);
+  const locale = $derived(language.locale);
+  const t = $derived(language.strings);
   const choosing = $derived(view?.phase.kind === 'choose');
   const viewId = $derived(view?.id);
 
@@ -228,6 +232,14 @@
     const segment = view?.segments[Number(ev.key) - 1];
     if (segment) convert(segment.target);
   }
+
+  $effect(() => {
+    const wanted = wantedLocale;
+    if (!wanted || wanted === locale) return;
+    void loadLanguage(wanted).then((next) => {
+      if (wanted === wantedLocale) language = next;
+    });
+  });
 
   $effect(() => {
     document.documentElement.lang = locale;

@@ -124,10 +124,13 @@ impl PinPaneSettings {
         self.theme != "light"
     }
 
-    /// Whether closing the window leaves PinPane waiting in the tray for the wheel.
+    /// Whether closing the window leaves PinPane in the tray: for the wheel, or because it starts
+    /// with Windows to open files quickly.
     #[must_use]
     pub const fn stays_in_background(&self) -> bool {
-        cfg!(windows) && self.wheel_enabled && self.run_in_background
+        cfg!(windows)
+            && self.run_in_background
+            && (self.wheel_enabled || self.start_with_system)
     }
 
     /// Normalize any out-of-range user inputs safely.
@@ -383,6 +386,24 @@ mod tests {
         assert_eq!(trigger(5), 5);
         // The middle button makes Windows cancel the drag.
         assert_eq!(trigger(4), DEFAULT_WHEEL_TRIGGER);
+    }
+
+    #[test]
+    fn closing_the_window_leaves_only_what_was_asked_to_wait() {
+        let stays = |run_in_background, wheel_enabled, start_with_system| {
+            PinPaneSettings {
+                run_in_background,
+                wheel_enabled,
+                start_with_system,
+                ..PinPaneSettings::default()
+            }
+            .stays_in_background()
+        };
+        assert_eq!(stays(true, true, false), cfg!(windows));
+        // Started with Windows, so it goes back to waiting without the wheel too.
+        assert_eq!(stays(true, false, true), cfg!(windows));
+        assert!(!stays(true, false, false));
+        assert!(!stays(false, true, true));
     }
 
     #[test]

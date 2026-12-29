@@ -46,7 +46,7 @@ cargo test --workspace
 - Every author has signed the [CLA](./CLA.md).
 - Commits are signed off with `git commit -s` (DCO 1.1).
 - Focused, minimal diff targeting one bug or feature.
-- Bilingual strings updated in `src-ui/src/lib/i18n.ts` when adding or changing UI text (English LTR & Arabic RTL).
+- Bilingual strings updated in `src-ui/src/lib/i18n.ts`, `i18n.ar.ts` and `i18n.en.ts` when adding or changing UI text (English LTR & Arabic RTL).
 - `pnpm --dir src-ui check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` pass cleanly.
 - No personal paths, credentials, tokens, or proprietary assets added.
 - Note that brand assets are covered separately under [`TRADEMARK.md`](./TRADEMARK.md).
