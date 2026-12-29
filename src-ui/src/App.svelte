@@ -175,6 +175,7 @@
   } | null>(null);
 
   async function handleInstallPack(packId: string) {
+    clearStatusNotice();
     const updated = await packs.install(packId);
     const waiting = missingPackPrompt;
     if (!updated?.enabled || waiting?.packId !== packId) return;
@@ -644,9 +645,19 @@
     }
   }
 
+  /** A file that already shows in the second half is marked there. Moving it would empty that half. */
+  function focusTab(id: string) {
+    if (splitEnabled && id === secondaryTab?.meta.id) {
+      activePane = 'secondary';
+    } else {
+      activeTabId = id;
+      activePane = 'primary';
+    }
+  }
+
   async function handleSelectTab(id: string) {
     homeOpen = false;
-    activeTabId = id;
+    focusTab(id);
     const chosen = tabs.find((t) => t.meta.id === id);
     let effectiveId = id;
     if (chosen && chosen.hydrated === false) {
@@ -961,9 +972,7 @@
         if (!hydratedId) return;
         resolvedId = hydratedId;
       }
-      if (activeTabId !== resolvedId) {
-        activeTabId = resolvedId;
-      }
+      focusTab(resolvedId);
       if (
         searchOpen &&
         (target.meta.format === 'markdown' || target.meta.format === 'plaintext')
@@ -1033,9 +1042,7 @@
     const state = getTabEdit(docId);
     if (!state.editMode) return;
     if (state.isDirty && settings.editConfirmBeforeDiscard) {
-      if (activeTabId !== docId) {
-        activeTabId = docId;
-      }
+      focusTab(docId);
       patchTabEdit(docId, { dirtyConfirmOpen: true });
       return;
     }
@@ -1099,6 +1106,7 @@
   }
 
   async function handleInstallUpdate() {
+    clearStatusNotice();
     try {
       await update.install();
     } catch (err) {
@@ -1268,9 +1276,9 @@
     } else if (e.ctrlKey && e.key.toLowerCase() === 'w' && targetTabId) {
       e.preventDefault();
       void handleCloseTab(targetTabId);
-    } else if (e.ctrlKey && e.key === 'Tab' && tabs.length > 1 && activeTabId) {
+    } else if (e.ctrlKey && e.key === 'Tab' && tabs.length > 1 && focusedTabId) {
       e.preventDefault();
-      const idx = tabs.findIndex((t) => t.meta.id === activeTabId);
+      const idx = tabs.findIndex((t) => t.meta.id === focusedTabId);
       const step = e.shiftKey ? -1 : 1;
       const nextIdx = (idx + step + tabs.length) % tabs.length;
       void handleSelectTab(tabs[nextIdx].meta.id);
@@ -1520,10 +1528,10 @@
 
   <TitleTabBar
     {tabs}
-    activeTabId={homeShown ? null : activeTabId}
+    activeTabId={homeShown ? null : focusedTabId}
     {homeShown}
     onHome={() => {
-      if (homeOpen && activeTabId) void handleSelectTab(activeTabId);
+      if (homeOpen && focusedTabId) void handleSelectTab(focusedTabId);
       else showHome();
     }}
     {overlay}
@@ -1970,7 +1978,7 @@
     {markdownTelemetry}
     {imageTelemetry}
     onToggleEditMode={() => {
-      if (activeTabId) void handleToggleEditMode(activeTabId);
+      if (focusedTabId) void handleToggleEditMode(focusedTabId);
     }}
     onToggleNoActivate={async () => {
       overlay = await setNoActivate(!overlay.noActivate);
@@ -2020,6 +2028,8 @@
           packs={packs.all}
           packProgress={packs.progress}
           refreshingPacks={packs.refreshing}
+          notice={statusNotice}
+          onDismissNotice={clearStatusNotice}
           {strings}
           {isRtl}
           onClose={() => void closeSettings()}
@@ -2042,7 +2052,10 @@
           }}
           onCheckForUpdate={() => update.check(appVersion)}
           onInstallUpdate={handleInstallUpdate}
-          onRefreshPacks={() => packs.refresh()}
+          onRefreshPacks={() => {
+            clearStatusNotice();
+            return packs.refresh();
+          }}
           onInstallPack={handleInstallPack}
           onUninstallPack={(id) => packs.uninstall(id)}
           onSetPackEnabled={(id, on) => packs.enable(id, on)}

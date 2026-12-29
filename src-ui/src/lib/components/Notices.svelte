@@ -2,6 +2,7 @@
   import type { UiStrings } from '../i18n';
   import type { UpdateProgressEvent } from '../types';
   import Icon from './Icon.svelte';
+  import NoticeLine from './NoticeLine.svelte';
 
   interface Props {
     strings: UiStrings;
@@ -123,24 +124,6 @@
   </div>
 {/if}
 
-<!-- Error / Status Toast -->
 {#if notice}
-  <div
-    class="shrink-0 px-3 py-1.5 border-b text-xs flex items-center justify-between gap-2"
-    style={notice.tone === 'info'
-      ? 'background-color: var(--pin-accent-soft); border-color: var(--pin-accent-border); color: var(--pin-accent-text);'
-      : 'background-color: var(--pin-danger-soft); border-color: var(--pin-danger); color: var(--pin-danger);'}
-  >
-    <span class="inline-flex items-center gap-1.5 min-w-0">
-      {#if notice.tone === 'info'}
-        <Icon name="check" size={13} class="shrink-0" />
-      {:else}
-        <Icon name="alert" size={13} class="shrink-0" />
-      {/if}
-      <span class="truncate font-medium">{notice.text}</span>
-    </span>
-    <button type="button" onclick={onDismissNotice} class="cursor-pointer shrink-0">
-      <Icon name="close" size={13} />
-    </button>
-  </div>
+  <NoticeLine {strings} {notice} onDismiss={onDismissNotice} />
 {/if}

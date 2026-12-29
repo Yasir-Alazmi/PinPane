@@ -134,7 +134,7 @@ export function fileColor(name: string, format: DocumentFormat): string {
   if (format === 'docx' || format === 'doc') return 'var(--pin-type-word)';
   if (format === 'pptx' || format === 'ppt') return 'var(--pin-type-slides)';
   if (format === 'image') return 'var(--pin-type-image)';
-  if (/\.(json|toml|ya?ml)$/i.test(name)) return 'var(--pin-type-data)';
+  if (/\.(json|toml|ya?ml|ini|conf)$/i.test(name)) return 'var(--pin-type-data)';
   return 'var(--pin-type-text)';
 }
 

@@ -15,6 +15,7 @@
   } from '../types';
   import AddonsPage from './AddonsPage.svelte';
   import Icon from './Icon.svelte';
+  import NoticeLine from './NoticeLine.svelte';
   import SettingRow from './SettingRow.svelte';
   import WheelGuide from './WheelGuide.svelte';
   import WheelKey from './WheelKey.svelte';
@@ -56,6 +57,9 @@
     packs: PackStatusInfo[];
     packProgress: Record<string, PackProgressEvent | null>;
     refreshingPacks: boolean;
+    /** The window's own message line is behind this page. */
+    notice: { text: string; tone: 'error' | 'info' } | null;
+    onDismissNotice: () => void;
     strings: UiStrings;
     isRtl: boolean;
     onClose: () => void;
@@ -91,6 +95,8 @@
     packs,
     packProgress,
     refreshingPacks,
+    notice,
+    onDismissNotice,
     strings,
     isRtl,
     onClose,
@@ -594,6 +600,10 @@
     </div>
     <WindowButtons {strings} {windowState} {onMinimize} {onToggleMaximize} {onToggleFullscreen} {onCloseWindow} />
   </header>
+
+  {#if notice}
+    <NoticeLine {strings} {notice} onDismiss={onDismissNotice} />
+  {/if}
 
   <div class="body">
     {#if !small}<aside>{@render sectionList()}</aside>{/if}

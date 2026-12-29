@@ -158,6 +158,8 @@
 
   function show(next: typeof view) {
     query = '';
+    // While a folder is open, only that folder is read again.
+    if (Array.isArray(view) && !Array.isArray(next)) void refresh();
     view = next;
   }
 
@@ -177,12 +179,14 @@
   $effect(() => {
     if (searchAsked === 0) return;
     // A folder has no search box.
-    if (untrack(() => Array.isArray(view))) view = 'start';
+    untrack(() => {
+      if (Array.isArray(view)) show('start');
+    });
     void tick().then(() => searchInput?.focus());
   });
 </script>
 
-<svelte:window onfocus={() => void refresh()} />
+<svelte:window onfocus={() => !Array.isArray(view) && void refresh()} />
 
 {#snippet searchBox()}
   <div class="search" role="search">
