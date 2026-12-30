@@ -13,16 +13,18 @@
 
 ## What it does
 
-- **Opens your files fast.** PDF, Excel, CSV, Markdown, JSON, text and pictures open right away, with no large office suite behind them.
+- **Opens your files fast.** PDF, Excel, CSV, Markdown, JSON, text and pictures open right away, with no large office suite behind them. The Windows installer is under 10 MB. On our test PC, version 0.8.0 shows the first page of a PDF about 0.7 seconds after you start it, and uses about 90 MB of memory with no file open.
 - **Shows your files, not a list of names.** The start page has your folders and recent files with a picture of what is inside, and takes you back to the page you reached.
 - **Stays above your work.** Pin the window over any program, make it see-through, or let clicks pass through it.
 - **Puts two files side by side**, of any type, in the same window.
 - **Speaks Arabic properly.** The whole program is in Arabic and English, right to left where it should be, including tables and editing.
 - **Keeps your files on your computer.** No account, no tracking. It goes online only to look for updates and to list and download add-ons.
 
+<img src="docs/images/split-en.webp" width="860" alt="A table and a PDF side by side in one window">
+
 ## Edit a PDF
 
-<img src="docs/images/edit-en.webp" width="860" alt="Editing a PDF, with the tools in one bar above the page">
+<img src="docs/images/edit-en.webp" width="860" alt="Editing a PDF: a highlighted line, a note in the margin and a signature, with the tools in one bar above the page">
 
 Change words and pictures on the page, highlight, draw, add notes, fill in forms, sign, hide private details for good, and reorder pages. The original stays as it is until you save.
 
@@ -94,4 +96,4 @@ Found a security problem? Please report it privately, as described in [SECURITY.
 
 ## License
 
-PinPane is open source under [AGPL-3.0-only](LICENSE). The PDF editor add-on is not part of this licence. The name and logo have [their own rules](TRADEMARK.md), and the libraries it uses are listed in [NOTICE](NOTICE).
+PinPane is open source under [AGPL-3.0-only](LICENSE). The PDF editor add-on is not part of this license. The name and logo have [their own rules](TRADEMARK.md), and the libraries it uses are listed in [NOTICE](NOTICE).
