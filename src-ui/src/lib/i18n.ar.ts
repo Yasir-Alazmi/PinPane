@@ -848,6 +848,8 @@ export const strings: UiStrings = {
     otherFiles: (count) => `هنا أيضًا ${countFiles(count)} من أنواع لا يفتحها PinPane.`,
     allFolders: (count) => `عرض كل المجلدات (${count})`,
     openFolder: 'فتح المجلد',
+    shelfFolder: 'المجلد الذي تظهر ملفاته هنا',
+    shelfAuto: 'اختيار تلقائي',
     back: 'رجوع',
     newestFirst: 'الأحدث',
     byName: 'الاسم',

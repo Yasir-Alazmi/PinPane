@@ -846,6 +846,8 @@ export const strings: UiStrings = {
         : `${count} more files here are of types PinPane does not open.`,
     allFolders: (count) => `Show all ${count} folders`,
     openFolder: 'Open folder',
+    shelfFolder: 'The folder whose files show here',
+    shelfAuto: 'Chosen for me',
     back: 'Back',
     newestFirst: 'Newest',
     byName: 'Name',

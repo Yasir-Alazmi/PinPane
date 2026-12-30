@@ -56,6 +56,10 @@
   }: Props = $props();
 
   const MAX_FOUND = 50;
+  const MIN_CARD = 124;
+  const CARD_GAP = 20;
+  const SHELF_ROWS = 2;
+  const ANOTHER_FOLDER = '+';
 
   interface Found {
     name: string;
@@ -66,8 +70,9 @@
   let words = $derived(strings.home);
   let folders = $state.raw<LibraryFolder[]>([]);
   let foldersLoaded = $state(false);
-  /** The first folder that has something to show, under the recent files. */
-  let shelf = $state.raw<{ folder: LibraryFolder; listing: FolderListing } | null>(null);
+  /** The folder under the recent files: the chosen one, or the first that has something to show. */
+  let shelf = $state.raw<{ folder: LibraryFolder; listing: FolderListing | null } | null>(null);
+  let shelfWidth = $state(0);
   let onDisk = $state.raw(new Map<string, LibraryFile | null>());
   let view = $state.raw<'start' | 'recent' | LibraryFolder[]>('start');
   // svelte-ignore state_referenced_locally
@@ -79,8 +84,9 @@
   let present = $derived(recentFiles.filter((file) => onDisk.get(file.path) !== null));
   let latest = $derived(settings.startShowRecent ? present.slice(0, settings.startRecentCount) : []);
   let hero = $derived(settings.startLayout === 'library' ? latest[0] : undefined);
+  let shelfColumns = $derived(Math.max(3, Math.floor((shelfWidth + CARD_GAP) / (MIN_CARD + CARD_GAP))));
   let shelfFiles = $derived(
-    [...(shelf?.listing.files ?? [])].sort((a, b) => b.modifiedMs - a.modifiedMs).slice(0, 6),
+    [...(shelf?.listing?.files ?? [])].sort((a, b) => b.modifiedMs - a.modifiedMs).slice(0, shelfColumns * SHELF_ROWS),
   );
   let openFolder = $derived(Array.isArray(view) ? view.at(-1) : undefined);
   let found = $derived.by<Found[]>(() => {
@@ -122,24 +128,39 @@
       : note(file);
   }
 
+  /** A slow folder must not replace a newer choice. */
+  let refreshes = 0;
+
   async function refresh() {
+    const mine = ++refreshes;
     const paths = recentFiles.map((file) => file.path);
     void describeFiles(paths).then((files) => {
       onDisk = new Map(paths.map((path, at) => [path, files[at]]));
     });
-    folders = await libraryFolders().catch(() => []);
+    const read = await libraryFolders().catch(() => []);
+    if (mine !== refreshes) return;
+    folders = read;
     foldersLoaded = true;
     searchFiles = null;
     if (query) void readForSearch();
+    const chosen = folders.find((folder) => settings.startFolder && samePath(folder.path, settings.startFolder));
+    if (chosen) {
+      const listing = await listFolder(chosen.path).catch(() => null);
+      if (mine === refreshes) shelf = { folder: chosen, listing };
+      return;
+    }
+    let empty: typeof shelf = null;
     for (const folder of folders) {
       if (folder.missing) continue;
       const listing = await listFolder(folder.path).catch(() => null);
+      if (mine !== refreshes) return;
       if (listing && listing.files.length > 0) {
         shelf = { folder, listing };
         return;
       }
+      empty ??= { folder, listing };
     }
-    shelf = null;
+    shelf = empty;
   }
 
   async function readForSearch() {
@@ -156,6 +177,17 @@
     if (next) await changeSettings({ libraryFolders: next });
   }
 
+  async function chooseShelf(select: HTMLSelectElement) {
+    const path = select.value;
+    if (path !== ANOTHER_FOLDER) {
+      await changeSettings({ startFolder: path || null });
+      return;
+    }
+    select.value = settings.startFolder ?? '';
+    const next = await pickNewFolder(folders);
+    if (next) await changeSettings({ libraryFolders: next, startFolder: next.at(-1) ?? null });
+  }
+
   function show(next: typeof view) {
     query = '';
     // While a folder is open, only that folder is read again.
@@ -166,7 +198,7 @@
   onMount(() => () => onTypingFocusChange(false));
 
   // The folders can also change in the settings, which open over this page.
-  let folderKey = $derived(JSON.stringify(settings.libraryFolders));
+  let folderKey = $derived(JSON.stringify([settings.libraryFolders, settings.startFolder]));
   $effect(() => {
     void folderKey;
     untrack(() => void refresh());
@@ -318,7 +350,7 @@
 
         <div class="body" class:cover={settings.startLayout === 'cover'}>
           {#if query.trim()}
-            <section aria-live="polite">
+            <section class="list" aria-live="polite">
               <h2>{words.found(found.length)}</h2>
               {#each found as file (file.path)}
                 {@render fileRow(file, parentName(file.path))}
@@ -326,7 +358,7 @@
               <p class="quiet">{words.searchScope}</p>
             </section>
           {:else if view === 'recent'}
-            <section>
+            <section class="list">
               <div class="head">
                 <h2>{words.recent}</h2>
                 {#if recentFiles.length > 0}
@@ -390,10 +422,33 @@
                 <section>
                   <div class="head">
                     <h2><bdi>{folderName(folder)}</bdi></h2>
-                    <span class="quiet">{words.files(shelf.listing.files.length)}</span>
+                    {#if shelf.listing}<span class="quiet">{words.files(shelf.listing.files.length)}</span>{/if}
+                    <select
+                      class="pick"
+                      aria-label={words.shelfFolder}
+                      title={words.shelfFolder}
+                      value={folders.find((f) => settings.startFolder && samePath(f.path, settings.startFolder))?.path ?? ''}
+                      onchange={(e) => void chooseShelf(e.currentTarget)}
+                    >
+                      <option value="">{words.shelfAuto}</option>
+                      {#each folders as choice (choice.path)}<option value={choice.path}>{folderName(choice)}</option>{/each}
+                      <option value={ANOTHER_FOLDER}>{words.addFolder}</option>
+                    </select>
                     <button type="button" class="link" onclick={() => show([folder])}>{words.openFolder}</button>
                   </div>
-                  <div class="cards six">
+                  {#if !shelf.listing}
+                    <p class="quiet">{words.folderMissing}</p>
+                  {:else if shelfFiles.length === 0}
+                    <p class="quiet">{words.folderEmpty}</p>
+                    <div class="inner">
+                      {#each shelf.listing.folders.slice(0, shelfColumns * SHELF_ROWS) as inside (inside.path)}
+                        <button type="button" title={inside.path} onclick={() => show([folder, inside])}>
+                          <Icon name="folder" size={16} /><bdi>{inside.name}</bdi>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                  <div class="cards" bind:clientWidth={shelfWidth} style:grid-template-columns={`repeat(${shelfColumns}, minmax(0, 1fr))`}>
                     {#each shelfFiles as file (file.path)}
                       <FileCard name={file.name} path={file.path} format={file.format} stamp={file.modifiedMs} note={file.onlineOnly ? words.onlineOnly : ''} onOpen={() => onOpenPath(file.path)} />
                     {/each}
@@ -541,6 +596,15 @@
     color: var(--pin-accent-text);
   }
 
+  .list {
+    columns: 2 430px;
+    column-gap: 40px;
+  }
+  .list > h2,
+  .list > .head,
+  .list > .quiet {
+    column-span: all;
+  }
   .body {
     display: flex;
     flex-direction: column;
@@ -570,7 +634,7 @@
 
   .resume {
     display: grid;
-    grid-template-columns: minmax(290px, 5fr) 6fr;
+    grid-template-columns: minmax(290px, 1fr) min(54%, 590px);
     gap: 24px;
     align-items: start;
   }
@@ -633,8 +697,35 @@
   .three {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .six {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+  .pick {
+    max-width: 220px;
+    padding: 3px 8px;
+    border: 1px solid var(--pin-border);
+    border-radius: 6px;
+    background: var(--pin-card);
+    color: var(--pin-text);
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .inner {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+    margin-top: 12px;
+  }
+  .inner button {
+    display: flex;
+    min-width: 0;
+    height: 34px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--pin-surface);
+    font-size: 12.5px;
+  }
+  .inner button:hover {
+    background: var(--pin-control-hover);
   }
 
   .row {
@@ -644,6 +735,7 @@
     align-items: center;
     gap: 12px;
     border-bottom: 1px solid var(--pin-border-subtle);
+    break-inside: avoid;
     font-size: 13px;
     text-align: start;
   }
@@ -781,9 +873,6 @@
     .cover {
       gap: 24px;
       padding: 16px 14px 24px;
-    }
-    .six {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .cards {
       gap: 14px;

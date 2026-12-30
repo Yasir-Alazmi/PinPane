@@ -11,26 +11,37 @@
   let { trigger, strings, onOpenOffice }: Props = $props();
 </script>
 
-<h2>{strings.wheelStepsTitle}</h2>
-<ol>
-  {#each strings.wheelSteps(wheelTriggerLabel(trigger, strings)) as step, at (at)}
-    <li><span aria-hidden="true">{at + 1}</span><p>{step}</p></li>
-  {/each}
-</ol>
+<div class="guide">
+  <section>
+    <h2>{strings.wheelStepsTitle}</h2>
+    <ol>
+      {#each strings.wheelSteps(wheelTriggerLabel(trigger, strings)) as step, at (at)}
+        <li><span aria-hidden="true">{at + 1}</span><p>{step}</p></li>
+      {/each}
+    </ol>
+  </section>
 
-<h2>{strings.wheelFormatsTitle}</h2>
-<dl dir="ltr">
-  {#each strings.wheelFormats as [from, to] (from)}
-    <dt>{from}</dt>
-    <dd>{to}</dd>
-  {/each}
-</dl>
-<p class="note">{strings.wheelOfficeNote}</p>
-<button type="button" onclick={onOpenOffice} class="pin-btn-surface h-[34px] px-3 font-medium">
-  {strings.wheelOfficeOpen}
-</button>
+  <section>
+    <h2>{strings.wheelFormatsTitle}</h2>
+    <dl dir="ltr">
+      {#each strings.wheelFormats as [from, to] (from)}
+        <dt>{from}</dt>
+        <dd>{to}</dd>
+      {/each}
+    </dl>
+    <p class="note">{strings.wheelOfficeNote}</p>
+    <button type="button" onclick={onOpenOffice} class="pin-btn-surface h-[34px] px-3 font-medium">
+      {strings.wheelOfficeOpen}
+    </button>
+  </section>
+</div>
 
 <style>
+  .guide {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr));
+    column-gap: 56px;
+  }
   h2 {
     margin: 26px 0 6px;
     font-size: 15px;

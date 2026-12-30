@@ -30,6 +30,7 @@
       startShowFolders: true,
       startRecentCount: 4,
       libraryFolders: null,
+      startFolder: null,
     })}
 >
   <fieldset>

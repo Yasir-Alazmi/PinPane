@@ -219,6 +219,8 @@ export interface PinPaneSettings {
   lastOpenFilter: OpenFilterCategory;
   /** `null` means Documents, Downloads and Desktop. */
   libraryFolders: string[] | null;
+  /** The folder shown under the recent files. `null` means the first one that has files. */
+  startFolder: string | null;
   startLayout: 'library' | 'cover';
   startShowRecent: boolean;
   startShowFolders: boolean;
@@ -263,6 +265,7 @@ export const DEFAULT_SETTINGS: PinPaneSettings = {
   lastOpenDirectory: '',
   lastOpenFilter: 'all_supported',
   libraryFolders: null,
+  startFolder: null,
   startLayout: 'library',
   startShowRecent: true,
   startShowFolders: true,

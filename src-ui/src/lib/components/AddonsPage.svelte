@@ -263,25 +263,28 @@
     </div>
   {/if}
 
-  {#if pack.installed}<div>{@render options(pack.id)}</div>{/if}
+  <div class="wide">
+    {#if pack.installed}<div>{@render options(pack.id)}</div>{/if}
 
-  {#if pack.kind === 'comingSoon'}
-    <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
-  {/if}
+    {#if pack.kind === 'comingSoon'}
+      <p style="color: var(--pin-text-muted);">{strings.addonGuideLater}</p>
+    {/if}
 
-  {#if info.formats}
-    <dl class="pin-card-group">
-      {#each info.formats as [does, types] (does)}
-        <div class="px-3.5 py-2 flex justify-between gap-4">
-          <dt class="font-medium">{does}</dt>
-          <dd class="text-end mono-data" dir="ltr">{types}</dd>
-        </div>
-      {/each}
-    </dl>
-  {/if}
+    {#if info.formats}
+      <dl class="pin-card-group">
+        {#each info.formats as [does, types] (does)}
+          <div class="px-3.5 py-2 flex justify-between gap-4">
+            <dt class="font-medium">{does}</dt>
+            <dd class="text-end mono-data" dir="ltr">{types}</dd>
+          </div>
+        {/each}
+      </dl>
+    {/if}
+
+  </div>
 
   {#if info.steps}
-    <ol class="space-y-3">
+    <ol class="wide">
       {#each info.steps as step, i (i)}
         <li class="flex flex-col gap-1.5">
           <span class="leading-relaxed">
@@ -303,51 +306,53 @@
     </ol>
   {/if}
 
-  {#if info.shortcuts}
-    <section class="space-y-2">
-      <h3 class="font-semibold">{strings.addonShortcutsTitle}</h3>
-      <dl class="pin-card-group">
-        {#each info.shortcuts as [keys, action] (action)}
-          <div class="px-3.5 py-2 flex items-center justify-between gap-4">
-            <dt style="color: var(--pin-text-muted);">{action}</dt>
-            <dd>
-              <kbd
-                dir="ltr"
-                class="px-2 py-0.5 rounded-md border text-[13px] mono-data shrink-0"
-                style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
-              >{keys}</kbd>
-            </dd>
-          </div>
-        {/each}
-      </dl>
-    </section>
-  {/if}
-
-  <dl class="pin-card-group">
-    {#each rows as [name, value] (name)}
-      <div class="px-3.5 py-2 flex justify-between gap-4">
-        <dt style="color: var(--pin-text-muted);">{name}</dt>
-        <dd class="font-medium text-end"><bdi>{value}</bdi></dd>
-      </div>
-    {/each}
-    {#if !info.formats}
-      <div class="px-3.5 py-2 flex justify-between gap-4">
-        <dt style="color: var(--pin-text-muted);">{strings.addonFactFormats}</dt>
-        <dd class="font-medium text-end mono-data" dir="ltr">
-          {pack.supportedExtensions.join(', ').toUpperCase()}
-        </dd>
-      </div>
+  <div class="wide">
+    {#if info.shortcuts}
+      <section class="space-y-2">
+        <h3 class="font-semibold">{strings.addonShortcutsTitle}</h3>
+        <dl class="pin-card-group">
+          {#each info.shortcuts as [keys, action] (action)}
+            <div class="px-3.5 py-2 flex items-center justify-between gap-4">
+              <dt style="color: var(--pin-text-muted);">{action}</dt>
+              <dd>
+                <kbd
+                  dir="ltr"
+                  class="px-2 py-0.5 rounded-md border text-[13px] mono-data shrink-0"
+                  style="background-color: var(--pin-chrome); border-color: var(--pin-border); color: var(--pin-text);"
+                >{keys}</kbd>
+              </dd>
+            </div>
+          {/each}
+        </dl>
+      </section>
     {/if}
-  </dl>
 
-  {#if info.notYet}
-    <section class="space-y-1">
-      <h3 class="font-semibold">{strings.addonNotYetTitle}</h3>
-      <ul class="list-disc ps-4 space-y-0.5 leading-relaxed" style="color: var(--pin-text-muted);">
-        {#each info.notYet as line (line)}<li>{line}</li>{/each}
-      </ul>
-    </section>
-  {/if}
+    <dl class="pin-card-group">
+      {#each rows as [name, value] (name)}
+        <div class="px-3.5 py-2 flex justify-between gap-4">
+          <dt style="color: var(--pin-text-muted);">{name}</dt>
+          <dd class="font-medium text-end"><bdi>{value}</bdi></dd>
+        </div>
+      {/each}
+      {#if !info.formats}
+        <div class="px-3.5 py-2 flex justify-between gap-4">
+          <dt style="color: var(--pin-text-muted);">{strings.addonFactFormats}</dt>
+          <dd class="font-medium text-end mono-data" dir="ltr">
+            {pack.supportedExtensions.join(', ').toUpperCase()}
+          </dd>
+        </div>
+      {/if}
+    </dl>
+
+    {#if info.notYet}
+      <section class="space-y-1">
+        <h3 class="font-semibold">{strings.addonNotYetTitle}</h3>
+        <ul class="list-disc ps-4 space-y-0.5 leading-relaxed" style="color: var(--pin-text-muted);">
+          {#each info.notYet as line (line)}<li>{line}</li>{/each}
+        </ul>
+      </section>
+    {/if}
+  </div>
   </div>
 {:else}
   <div class="flex flex-wrap items-center justify-between gap-3">
@@ -421,6 +426,27 @@
   .tabs button[aria-pressed='true'] {
     border-color: var(--pin-accent);
     font-weight: 600;
+  }
+  /* Side by side when the window is wide, one under the other when it is not. */
+  .wide {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr));
+    gap: 16px 40px;
+    align-items: start;
+  }
+  .wide:empty,
+  .wide > div:empty {
+    display: none;
+  }
+  .wide :global(h2:first-child) {
+    margin-top: 0;
+  }
+  .list {
+    columns: 2 430px;
+    column-gap: 56px;
+  }
+  .list > :global(*) {
+    break-inside: avoid;
   }
   .list > :global(*:not(:last-child)) {
     border-bottom: 1px solid var(--pin-border);

@@ -53,6 +53,8 @@ pub struct PinPaneSettings {
     pub last_open_filter: String,
     /// Folders on the start page. Nothing chosen yet means the usual ones.
     pub library_folders: Option<Vec<String>>,
+    /// The folder shown under the recent files. Nothing chosen means the first one that has files.
+    pub start_folder: Option<String>,
     pub start_layout: String,
     pub start_show_recent: bool,
     pub start_show_folders: bool,
@@ -106,6 +108,7 @@ impl Default for PinPaneSettings {
             last_open_directory: String::new(),
             last_open_filter: "all_supported".to_owned(),
             library_folders: None,
+            start_folder: None,
             start_layout: "library".to_owned(),
             start_show_recent: true,
             start_show_folders: true,
@@ -462,6 +465,15 @@ mod tests {
         assert_eq!(odd.read_bar_tools, names(&["find", "page"]));
         // Nothing chosen stays nothing chosen, so a new version may offer a better set.
         assert_eq!(PinPaneSettings::default().sanitized().read_bar_tools, None);
+    }
+
+    #[test]
+    fn the_folder_on_the_start_page_is_read_and_written() -> Result<(), serde_json::Error> {
+        // A file from an older version has no such field.
+        assert_eq!(serde_json::from_str::<PinPaneSettings>("{}")?.start_folder, None);
+        let chosen: PinPaneSettings = serde_json::from_str(r#"{"startFolder":"D:\\Work"}"#)?;
+        assert_eq!(chosen.sanitized().start_folder.as_deref(), Some("D:\\Work"));
+        Ok(())
     }
 
     #[test]

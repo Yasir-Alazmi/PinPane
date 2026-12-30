@@ -31,6 +31,7 @@
     align-items: center;
     gap: 8px 20px;
     padding: 9px 0;
+    break-inside: avoid;
   }
   li:not(:last-child) {
     border-bottom: 1px solid var(--pin-border);

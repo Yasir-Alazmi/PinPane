@@ -513,6 +513,8 @@ export interface UiStrings {
     otherFiles: (count: number) => string;
     allFolders: (count: number) => string;
     openFolder: string;
+    shelfFolder: string;
+    shelfAuto: string;
     back: string;
     newestFirst: string;
     byName: string;

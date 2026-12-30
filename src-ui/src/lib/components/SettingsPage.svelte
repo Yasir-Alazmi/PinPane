@@ -614,17 +614,19 @@
         <div class="page">
           <div class="column">
             {#if found}
-              {#each found as group (group.id)}
-                <h2 class="where">
-                  <button type="button" title={words.toPart(words.sections[group.id])} onclick={() => show(group.id)}>
-                    {words.sections[group.id]}
-                    <Icon name={isRtl ? 'chevronLeft' : 'chevronRight'} size={13} />
-                  </button>
-                </h2>
-                {@render lines(group.rows)}
-              {:else}
-                <p class="lead" role="status">{words.noResults(query.trim())}</p>
-              {/each}
+              <div class="flow">
+                {#each found as group (group.id)}
+                  <h2 class="where">
+                    <button type="button" title={words.toPart(words.sections[group.id])} onclick={() => show(group.id)}>
+                      {words.sections[group.id]}
+                      <Icon name={isRtl ? 'chevronLeft' : 'chevronRight'} size={13} />
+                    </button>
+                  </h2>
+                  {@render lines(group.rows)}
+                {:else}
+                  <p class="lead" role="status">{words.noResults(query.trim())}</p>
+                {/each}
+              </div>
             {:else if section === 'addons'}
               <AddonsPage
                 {packs}
@@ -655,10 +657,12 @@
                   <div><WheelPicture /></div>
                 </div>
               {/if}
-              {#each parts[section] as part, at (at)}
-                {#if part.title}<h2>{part.title}</h2>{/if}
-                {@render lines(part.rows)}
-              {/each}
+              <div class="flow">
+                {#each parts[section] as part, at (at)}
+                  {#if part.title}<h2>{part.title}</h2>{/if}
+                  {@render lines(part.rows)}
+                {/each}
+              </div>
               {#if section === 'wheel'}
                 <WheelGuide
                   trigger={settings.wheelTrigger}
@@ -808,10 +812,16 @@
     overscroll-behavior: contain;
   }
   .column {
-    max-width: 700px;
+    max-width: 1160px;
+    margin-inline: auto;
+  }
+  /* One column in a normal window, two side by side in a wide one. */
+  .flow {
+    columns: 2 430px;
+    column-gap: 56px;
   }
   .column h1 {
-    margin-bottom: 2px;
+    margin-bottom: 10px;
     font-size: 22px;
     font-weight: 650;
     outline: none;
@@ -820,8 +830,9 @@
     margin: 26px 0 4px;
     font-size: 15px;
     font-weight: 650;
+    break-after: avoid;
   }
-  .where:first-child {
+  .flow > h2:first-child {
     margin-top: 0;
   }
   .where button {
