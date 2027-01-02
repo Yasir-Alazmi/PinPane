@@ -353,12 +353,27 @@ export async function checkEditFileStatus(docId: string): Promise<EditFileStatus
   return invoke<EditFileStatus>('check_edit_file_status', { docId });
 }
 
-/** Show the PDF with all of `ops` applied to the file as it was opened. */
+/** Show the PDF with all of `ops` applied to the file as it was opened. `unsaved` ones are kept for after a crash. */
 export async function applyPdfEdits(
   docId: string,
   ops: PdfEditOp[],
+  unsaved: boolean,
 ): Promise<ShownPdf> {
-  return invoke('apply_pdf_edits', { docId, ops });
+  return invoke('apply_pdf_edits', { docId, ops, unsaved });
+}
+
+/** Changes that were not saved when PinPane stopped. */
+export async function findPdfDraft(docId: string): Promise<'fits' | 'fileChanged' | null> {
+  return invoke('find_pdf_draft', { docId });
+}
+
+/** The changes of the draft. It stays until it is discarded. */
+export async function restorePdfDraft(docId: string): Promise<PdfEditOp[]> {
+  return invoke<PdfEditOp[]>('restore_pdf_draft', { docId });
+}
+
+export async function discardPdfDraft(docId: string): Promise<void> {
+  return invoke<void>('discard_pdf_draft', { docId });
 }
 
 export async function pdfPageContent(docId: string, pageIndex: number): Promise<PdfPageContent> {

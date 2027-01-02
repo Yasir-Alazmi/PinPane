@@ -590,6 +590,10 @@ export const strings: UiStrings = {
       `${fonts.join(', ')} is not on your computer or may not be embedded, so we used a similar font.`,
     protectedFile: 'This file is protected, so it cannot be edited here. Reading works as usual.',
     signedFile: 'This file is signed, and any change would break the signature, so it is not edited here.',
+    draftTitle: 'You have unsaved changes to this file',
+    draftFits: 'PinPane stopped before they were saved. Bring them back, or discard them and start from the file as it is.',
+    draftFileChanged:
+      'PinPane stopped before they were saved, and the file has changed since, so they cannot be applied to it. Discard them to edit the file as it is now, or cancel to keep them. They are deleted after 7 days.',
     redactedElsewhere:
       'Taken off the page. The file also has bookmarks, comments, links or attachments that may hold the same words, so check them.',
     wordMade: 'The Word file was saved. Check its layout: it may differ a little from the original.',

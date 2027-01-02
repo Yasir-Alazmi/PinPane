@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use doc_core::{
     DocError, DocResult, DocumentFormat, DocumentMeta, EditCapabilities, EditSessionMeta,
@@ -15,6 +15,7 @@ use pack_sdk::OfficeConvertConfig;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 use crate::packs::PackManager;
+use crate::pdf_drafts;
 use crate::settings::{
     PinPaneSettings, SavedSessionState, SavedWindowBounds, WindowStateInfo, load_settings, load_window_bounds,
     save_settings, save_window_bounds,
@@ -110,6 +111,8 @@ pub struct AppState {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub pending_update: Mutex<Option<tauri_plugin_updater::Update>>,
     next_doc_seq: AtomicU64,
+    /// Keeps this run's copies apart from the drafts of an earlier one: document ids start again.
+    started_ms: u128,
 }
 
 impl AppState {
@@ -124,7 +127,8 @@ impl AppState {
         let office_cache_dir = base_cache_dir.join("office-pdf");
         let cache_dir = base_cache_dir.join("working-drafts");
         // Copies a crash left behind; only one PinPane runs at a time.
-        let _ = std::fs::remove_dir_all(cache_dir.join(PDF_EDIT_DIR));
+        let now = SystemTime::now();
+        pdf_drafts::clean(&cache_dir.join(PDF_EDIT_DIR), now);
 
         let config_dir = app
             .path()
@@ -194,6 +198,7 @@ impl AppState {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pending_update: Mutex::new(None),
             next_doc_seq: AtomicU64::new(1),
+            started_ms: now.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis()),
         })
     }
 
@@ -241,15 +246,20 @@ impl AppState {
                 detail: "document registry lock poisoned".to_owned(),
             });
         };
-        if let Ok(mut edit_guard) = self.edit_sessions.write() {
-            edit_guard.remove(doc_id);
-        }
+        let unsaved = self
+            .edit_sessions
+            .write()
+            .is_ok_and(|mut sessions| sessions.remove(doc_id).is_some_and(|s| s.dirty));
         if let Ok(mut text_guard) = self.text_edit_meta.write() {
             text_guard.remove(doc_id);
         }
         self.sheet_cache.evict_doc(doc_id);
-        if known {
-            remove_edit_copies(&self.pdf_edit_dir(doc_id));
+        // Where the user is asked before changes go, unsaved ones here mean that nobody could be
+        // asked: Windows is shutting down.
+        let asks = self.read_settings().is_ok_and(|s| s.edit_confirm_before_discard);
+        let dir = self.pdf_edit_dir(doc_id);
+        if known && !pdf_drafts::outlives_close(&dir, unsaved && asks) {
+            remove_edit_copies(&dir);
         }
         Ok(())
     }
@@ -267,7 +277,12 @@ impl AppState {
     /// Where the copies of an edited PDF live while its tab is open.
     #[must_use]
     pub fn pdf_edit_dir(&self, doc_id: &str) -> PathBuf {
-        self.cache_dir.join(PDF_EDIT_DIR).join(doc_id)
+        self.pdf_edit_root().join(format!("{}-{doc_id}", self.started_ms))
+    }
+
+    #[must_use]
+    pub fn pdf_edit_root(&self) -> PathBuf {
+        self.cache_dir.join(PDF_EDIT_DIR)
     }
 
     /// `doc_id` is now drawn from `shown`, which `opened` describes.

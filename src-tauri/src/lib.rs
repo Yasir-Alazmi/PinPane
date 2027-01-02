@@ -7,6 +7,7 @@ mod main_window;
 mod pack_catalog;
 mod pack_commands;
 mod packs;
+mod pdf_drafts;
 mod pdf_edit_commands;
 mod pdf_view_commands;
 mod preview;
@@ -176,6 +177,9 @@ pub fn run() {
             pdf_edit_commands::extract_pdf_pages,
             pdf_edit_commands::pdf_to_word,
             pdf_edit_commands::close_pdf_edits,
+            pdf_edit_commands::find_pdf_draft,
+            pdf_edit_commands::restore_pdf_draft,
+            pdf_edit_commands::discard_pdf_draft,
             pdf_view_commands::inspect_pdf_page_text,
             pdf_view_commands::inspect_pdf_page_annotations,
             pdf_view_commands::compare_pdf_documents_summary,

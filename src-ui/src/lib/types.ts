@@ -535,6 +535,8 @@ export interface ShownPdf extends DocumentMeta {
   hasFormPrograms: boolean;
   /** Redacted text may still be in a bookmark, a comment, a link or an attached file. */
   redactedTextElsewhere: boolean;
+  /** The changes are shown, but would not come back after a crash. */
+  draftFailed: boolean;
 }
 
 export interface SavePdfResult {

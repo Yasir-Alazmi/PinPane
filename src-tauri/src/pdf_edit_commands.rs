@@ -16,15 +16,15 @@ use pack_sdk::{PdfEditOp, PdfField, PdfPart};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use crate::pdf_drafts::{self, BASE_NAME, FoundDraft};
 use crate::state::AppState;
 
-const BASE_NAME: &str = "base.pdf";
 static RESULT_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Ends the name of a result that text was taken out of for good.
 const REDACTED: &str = "-redacted.pdf";
 
 fn result_name(seq: u64, ops: &[PdfEditOp]) -> String {
-    if ops.iter().any(|op| matches!(op, PdfEditOp::Redact { .. })) {
+    if pdf_drafts::redacts(ops) {
         format!("{seq}{REDACTED}")
     } else {
         format!("{seq}.pdf")
@@ -108,6 +108,8 @@ pub struct ShownPdf {
     pub has_form_programs: bool,
     /// Redacted text may still be in a bookmark, a comment, a link or an attached file.
     pub redacted_text_elsewhere: bool,
+    /// The changes are shown, but would not come back after a crash.
+    pub draft_failed: bool,
 }
 
 /// The text and the pictures of a page, as shown now, that can be edited.
@@ -124,11 +126,13 @@ pub async fn pdf_page_content(
         .map_err(|e| e.to_string())
 }
 
-/// Show the PDF with `ops` applied and return what the viewer needs to know about it.
+/// Show the PDF with `ops` applied and return what the viewer needs to know about it. With
+/// `unsaved`, the list is also kept for after a crash.
 #[tauri::command]
 pub async fn apply_pdf_edits(
     doc_id: String,
     ops: Vec<PdfEditOp>,
+    unsaved: bool,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ShownPdf, String> {
@@ -146,17 +150,29 @@ pub async fn apply_pdf_edits(
     let pdf_actor = state.pdf_actor.clone();
     let id = doc_id.clone();
     let original = entry.original_path.clone();
-    let (opened, shown, edited) = tauri::async_runtime::spawn_blocking(move || {
+    let document = entry.canonical_path.clone();
+    let baseline = baseline_of(&state, &doc_id);
+    let (opened, shown, edited, draft_failed) = tauri::async_runtime::spawn_blocking(move || {
         let base = base_copy(&dir, &original)?;
+        if pdf_drafts::redacts(&ops) {
+            pdf_drafts::forbid(&dir, &document).map_err(|e| e.to_string())?;
+        }
         // A new name each time: a large file stays open in the viewer until the next one is.
         let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
         let shown = dir.join(result_name(seq, &ops));
         // Without changes too: the add-on says here whether this file can be edited at all.
-        let edited = packs.edit_pdf(&base, &shown, ops, Some(&app))?;
+        let edited = packs.edit_pdf(&base, &shown, ops.clone(), Some(&app))?;
         let opened = pdf_actor
             .open_document(id, shown.clone())
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((opened, shown, edited))
+        let kept = match baseline.filter(|_| unsaved) {
+            Some(file) => pdf_drafts::write(&dir, &document, file, ops),
+            None => pdf_drafts::drop_draft(&dir, &document).map_err(|e| e.to_string()),
+        };
+        if let Err(err) = &kept {
+            tracing::warn!(error = %err, "changes to a PDF could not be kept for after a crash");
+        }
+        Ok::<_, String>((opened, shown, edited, kept.is_err()))
     })
     .await
     .map_err(|e| format!("PDF edit task failed: {e}"))??;
@@ -176,7 +192,49 @@ pub async fn apply_pdf_edits(
         fields: edited.fields,
         has_form_programs: edited.has_form_programs,
         redacted_text_elsewhere: edited.redacted_text_elsewhere,
+        draft_failed,
     })
+}
+
+fn baseline_of(state: &AppState, doc_id: &str) -> Option<FileFingerprint> {
+    let sessions = state.edit_sessions.read().ok()?;
+    sessions.get(doc_id).map(|session| session.baseline.clone())
+}
+
+/// Run `step` with the folder of all drafts, the folder of this document and its path.
+async fn with_drafts<T: Send + 'static>(
+    doc_id: &str,
+    state: &AppState,
+    step: impl FnOnce(&Path, &Path, &Path) -> T + Send + 'static,
+) -> Result<T, String> {
+    let document = state.get_entry(doc_id).map_err(|e| e.to_string())?.canonical_path;
+    let (root, live) = (state.pdf_edit_root(), state.pdf_edit_dir(doc_id));
+    tauri::async_runtime::spawn_blocking(move || step(&root, &live, &document))
+        .await
+        .map_err(|e| format!("PDF draft task failed: {e}"))
+}
+
+/// Changes to this PDF that were not saved when `PinPane` stopped.
+#[tauri::command]
+pub async fn find_pdf_draft(
+    doc_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<FoundDraft>, String> {
+    with_drafts(&doc_id, &state, pdf_drafts::find).await
+}
+
+/// Before the first [`apply_pdf_edits`]: editing starts from the copy the draft started from.
+#[tauri::command]
+pub async fn restore_pdf_draft(
+    doc_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PdfEditOp>, String> {
+    with_drafts(&doc_id, &state, pdf_drafts::restore).await?
+}
+
+#[tauri::command]
+pub async fn discard_pdf_draft(doc_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    with_drafts(&doc_id, &state, pdf_drafts::discard).await?
 }
 
 /// A private copy of a PDF whose pages are being added: undo and redo read it again.
@@ -318,11 +376,7 @@ pub async fn save_pdf_edits(
         .filter(|path| path.starts_with(state.pdf_edit_dir(&doc_id)))
         .ok_or_else(|| "This PDF has no changes to save".to_owned())?;
     let settings = state.read_settings().map_err(|e| e.to_string())?;
-    let baseline = state
-        .edit_sessions
-        .read()
-        .ok()
-        .and_then(|guard| guard.get(&doc_id).map(|s| s.baseline.clone()));
+    let baseline = baseline_of(&state, &doc_id);
     let in_place = copy_to
         .as_ref()
         .is_none_or(|path| *path == entry.original_path);
@@ -350,6 +404,8 @@ pub async fn save_pdf_edits(
 
     let file_size_bytes = fingerprint.as_ref().map(|f| f.size_bytes);
     if let Some(fingerprint) = fingerprint.filter(|_| in_place) {
+        // Saved already; if it stays, the next start asks about it as a draft of a changed file.
+        let _ = pdf_drafts::drop_draft(&state.pdf_edit_dir(&doc_id), &entry.canonical_path);
         state
             .update_entry_after_save(&doc_id, fingerprint.size_bytes, fingerprint, None)
             .map_err(|e| e.to_string())?;
@@ -372,6 +428,12 @@ pub async fn close_pdf_edits(
         .render_pdf_path
         .is_some_and(|path| path.starts_with(&dir))
     {
+        // Editing did not begin, so the next time has to start from the file as it is then.
+        tauri::async_runtime::spawn_blocking(move || fs::remove_dir_all(dir))
+            .await
+            .map_err(|e| format!("PDF close task failed: {e}"))?
+            .or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) })
+            .map_err(|e| e.to_string())?;
         return Ok(entry.meta);
     }
     let pdf_actor = state.pdf_actor.clone();

@@ -3,10 +3,13 @@ import type { UiStrings } from '../i18n';
 import {
   applyPdfEdits,
   closePdfEdits,
+  discardPdfDraft,
   enterEditMode,
   exitEditMode,
   extractPdfPages,
+  findPdfDraft,
   pdfToWord,
+  restorePdfDraft,
   savePdfEdits,
   setEditDirty,
   stagePdfInsert,
@@ -52,6 +55,8 @@ export class PdfEditSession {
   withoutText = $state(false);
   /** Fonts the user was already told about. */
   standInFonts: string[] = [];
+  /** The last list of changes could not be kept for after a crash. */
+  draftFailed = false;
 
   constructor(readOnly: boolean, capabilities: string[]) {
     this.readOnly = readOnly;
@@ -99,8 +104,28 @@ const sessions = $state<Record<string, PdfEditSession>>({});
 const revisions = $state<Record<string, Record<number, number>>>({});
 /** Changes the shown file already has. */
 const applied = new WeakSet<PdfEditOp>();
-const savedOps = new Map<string, PdfEditOp[]>();
+/** `null`: changes came back after a crash, and which of them the file already has is not known. */
+const savedOps = new Map<string, PdfEditOp[] | null>();
 const queues = new Map<string, Promise<unknown>>();
+
+export type PdfDraftState = 'fits' | 'fileChanged';
+export type PdfDraftAnswer = 'restore' | 'discard' | 'later';
+/** Open questions about changes a crash left unsaved. */
+const draftQuestions = $state<
+  Record<string, { draft: PdfDraftState; answer: (answer: PdfDraftAnswer) => void }>
+>({});
+
+export function getPdfDraftQuestion(docId: string) {
+  return draftQuestions[docId];
+}
+
+async function askAboutDraft(docId: string, draft: PdfDraftState): Promise<PdfDraftAnswer> {
+  const answer = await new Promise<PdfDraftAnswer>((resolve) => {
+    draftQuestions[docId] = { draft, answer: resolve };
+  });
+  delete draftQuestions[docId];
+  return answer;
+}
 
 export function getPdfEdit(docId: string): PdfEditSession | undefined {
   return sessions[docId];
@@ -128,12 +153,17 @@ export function pdfEditErrorText(err: unknown, strings: UiStrings): string {
   return text;
 }
 
-function redacts(ops: PdfEditOp[] = []): boolean {
-  return ops.some(({ op }) => op === 'redact');
+function redacts(ops?: PdfEditOp[] | null): boolean {
+  return (ops ?? []).some(({ op }) => op === 'redact');
 }
 
 function sameOps(a: PdfEditOp[], b: PdfEditOp[]): boolean {
   return a.length === b.length && a.every((op, i) => op === b[i]);
+}
+
+function isUnsaved(docId: string, ops: PdfEditOp[]): boolean {
+  const saved = savedOps.get(docId);
+  return saved === null || !sameOps(ops, saved ?? []);
 }
 
 function touchPages(docId: string, changed: PdfEditOp[], pageCount: number) {
@@ -155,11 +185,19 @@ function touchPages(docId: string, changed: PdfEditOp[], pageCount: number) {
 function reportState(docId: string) {
   const s = sessions[docId];
   if (!s) return;
-  const isDirty = !sameOps(s.ops, savedOps.get(docId) ?? []);
+  const isDirty = isUnsaved(docId, s.ops);
   const canUndo = s.ops.length > 0;
   const canRedo = s.undone.length > 0;
   patchTabEdit(docId, { isDirty, canUndo, canRedo, saving: s.saving });
   void setEditDirty(docId, isDirty, canUndo, canRedo).catch(() => undefined);
+}
+
+/** Said once, not after every change. */
+function warnAboutDraft(docId: string, host: PdfEditHost, failed: boolean) {
+  const s = sessions[docId];
+  if (!s) return;
+  if (failed && !s.draftFailed) host.toast(host.strings().draftWriteFailedToast, 'error');
+  s.draftFailed = failed;
 }
 
 /** Show the document with another list of changes. `next` returns null when there is nothing to do. */
@@ -177,7 +215,7 @@ function change(
     if (!s || !step) return false;
     s.busy = true;
     try {
-      const meta = await applyPdfEdits(docId, step.ops);
+      const meta = await applyPdfEdits(docId, step.ops, isUnsaved(docId, step.ops));
       s.ops = step.ops;
       s.undone = step.undone;
       for (const op of s.ops) applied.add(op);
@@ -185,6 +223,7 @@ function change(
       s.takeForm(meta);
       host.onShown(meta);
       reportState(docId);
+      warnAboutDraft(docId, host, meta.draftFailed);
       const fonts = meta.standInFonts.filter((font) => !s.standInFonts.includes(font));
       s.standInFonts = meta.standInFonts;
       if (fonts.length > 0) host.toast(host.strings().pdfEdit.standInFont(fonts), 'info');
@@ -357,23 +396,44 @@ export function writePdf(
 
 export async function openPdfEdit(meta: DocumentMeta, host: PdfEditHost): Promise<void> {
   const docId = meta.id;
+  if (draftQuestions[docId]) return;
   const session = await enterEditMode(docId);
   let shown: ShownPdf;
+  let ops: PdfEditOp[] = [];
   try {
-    // An empty list: the add-on says here whether this file can be edited at all.
-    shown = await applyPdfEdits(docId, []);
+    const draft = await findPdfDraft(docId);
+    const answer = draft && (await askAboutDraft(docId, draft));
+    if (answer === 'later') {
+      await exitEditMode(docId, true);
+      return;
+    }
+    if (answer === 'restore') ops = await restorePdfDraft(docId);
+    else if (answer === 'discard') await discardPdfDraft(docId);
+    // Also an empty list: the add-on says here whether this file can be edited at all.
+    shown = await applyPdfEdits(docId, ops, ops.length > 0);
     host.onShown(shown);
+    // Kept anew by now, unless that failed: then the old one is all there is.
+    if (ops.length > 0 && !shown.draftFailed) await discardPdfDraft(docId).catch(() => undefined);
   } catch (err) {
     await closePdfEdits(docId).catch(() => undefined);
     await exitEditMode(docId, true).catch(() => undefined);
     throw err;
   }
-  savedOps.delete(docId);
+  if (ops.length > 0) savedOps.set(docId, null);
+  else savedOps.delete(docId);
   const s = new PdfEditSession(!session.capabilities.canSaveInPlace, host.capabilities());
   s.takeForm(shown);
   if (pdfEditTools(s).some(({ id }) => id === 'form')) s.tool = 'form';
+  s.ops = ops;
+  for (const op of ops) applied.add(op);
+  s.standInFonts = shown.standInFonts;
   sessions[docId] = s;
   setTabEditFromSession(session);
+  if (ops.length > 0) {
+    touchPages(docId, [{ op: 'deletePages', pages: [] }], shown.pageCount);
+    reportState(docId);
+    warnAboutDraft(docId, host, shown.draftFailed);
+  }
   registerTabEditorController(docId, {
     undo: () => undo(docId, host),
     redo: () => redo(docId, host),
@@ -407,6 +467,7 @@ export async function closePdfEdit(docId: string, host: PdfEditHost): Promise<vo
 }
 
 export function forgetPdfEdit(docId: string) {
+  draftQuestions[docId]?.answer('later');
   delete sessions[docId];
   savedOps.delete(docId);
   queues.delete(docId);

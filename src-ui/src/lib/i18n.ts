@@ -382,6 +382,9 @@ export interface UiStrings {
     standInFont: (fonts: string[]) => string;
     protectedFile: string;
     signedFile: string;
+    draftTitle: string;
+    draftFits: string;
+    draftFileChanged: string;
     redactedElsewhere: string;
     redactedSave: string;
     wordMade: string;

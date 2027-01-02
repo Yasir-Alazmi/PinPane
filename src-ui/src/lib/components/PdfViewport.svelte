@@ -10,6 +10,7 @@
   import { selectedTextRects } from '../pdfPlaces';
   import { getTabEditorController, type TabEditEntry } from '../stores/editState.svelte';
   import {
+    getPdfDraftQuestion,
     getPdfEdit,
     pdfEditTools,
     pdfPageRevision,
@@ -31,6 +32,7 @@
   import EditContextBar from './EditContextBar.svelte';
   import SaveDecisionDialog from './editors/SaveDecisionDialog.svelte';
   import Icon from './Icon.svelte';
+  import PdfDraftDialog from './PdfDraftDialog.svelte';
   import PdfEditBar from './PdfEditBar.svelte';
   import PdfContentLayer from './PdfContentLayer.svelte';
   import PdfEditLayer from './PdfEditLayer.svelte';
@@ -149,6 +151,7 @@
 
   let isPdfFormat = $derived(tab.meta.format === 'pdf');
   let pdfEdit = $derived(getPdfEdit(tab.meta.id));
+  let draftQuestion = $derived(getPdfDraftQuestion(tab.meta.id));
   /** The edit bar takes the top; the reading bar shrinks to a small one at the bottom. */
   let standing = $derived(pdfEdit ? 'bottom' : barPlace);
 
@@ -955,6 +958,15 @@
       onExitEdit={() => onRequestExitEdit?.()}
       onDiscardAndExit={() => onDiscardAndExitEdit?.()}
       onKeepEditing={() => onKeepEditing?.()}
+    />
+  {/if}
+  {#if draftQuestion}
+    <PdfDraftDialog
+      fileName={tab.meta.title}
+      draft={draftQuestion.draft}
+      {strings}
+      {isRtl}
+      onAnswer={draftQuestion.answer}
     />
   {/if}
   {#if pdfEdit}
