@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Runs add-ons put in place by hand, with no signature check. For trial builds, never for a release.
+sideload = []
+
 [build-dependencies]
 tauri-build.workspace = true
 

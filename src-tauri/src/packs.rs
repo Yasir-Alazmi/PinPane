@@ -1445,6 +1445,10 @@ impl PackManager {
 
     #[must_use]
     fn find_sideloaded_binary(&self, pack: SidecarPack) -> Option<(PathBuf, u64)> {
+        // Nothing has checked who made such a file, so a published build never runs one.
+        if !cfg!(any(debug_assertions, feature = "sideload")) {
+            return None;
+        }
         let bin_name = platform_binary_name(pack.binary_base());
         let pack_id = pack.pack_id();
         let mut candidates = Vec::new();
@@ -1933,6 +1937,27 @@ mod tests {
 
         let reloaded = load_registry(&cfg_dir);
         assert!(!reloaded.text_editor_enabled);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// Run it also with `--config profile.dev.package.pinpane.debug-assertions=false`, which is what a release sees.
+    #[test]
+    fn a_hand_placed_addon_runs_only_in_a_development_build()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = make_temp_dir("sideload")?;
+        let mut mgr = PackManager::initialize(
+            "0.3.0".to_owned(),
+            root.join("cfg"),
+            root.join("data"),
+            root.join("cache"),
+        );
+        mgr.exe_dir = Some(root.clone());
+        let placed = root.join("packs").join(platform_binary_name(SidecarPack::Office.binary_base()));
+        fs::create_dir_all(root.join("packs"))?;
+        fs::write(&placed, b"anything")?;
+        let allowed = cfg!(any(debug_assertions, feature = "sideload"));
+        assert_eq!(mgr.ready_binary(SidecarPack::Office).is_ok(), allowed);
         fs::remove_dir_all(&root)?;
         Ok(())
     }
