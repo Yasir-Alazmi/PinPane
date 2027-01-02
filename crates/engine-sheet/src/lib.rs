@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use calamine::{
-    Data, DataRef, ExcelDateTime, Range, Reader, ReaderRef, Sheets, open_workbook_auto,
+    CellType, Data, DataRef, ExcelDateTime, Range, Reader, ReaderRef, Sheets, open_workbook_auto,
 };
 use cell_format::CellFormat;
 use doc_core::{
@@ -353,36 +353,33 @@ fn load_workbook_sheet_cached(
     let mut workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed opening workbook: {err}"),
     })?;
-    let (range, formats) = match read_formatted_sheet(&mut workbook, sheet_name) {
-        Some(read) => read,
-        None => {
-            let range = workbook.worksheet_range_ref(sheet_name);
-            let range = range.map_err(|err| DocError::EngineFailure {
-                detail: format!("failed reading sheet '{sheet_name}': {err}"),
-            })?;
-            (range, SheetFormats::default())
-        }
+    let failed = |err: calamine::Error| DocError::EngineFailure {
+        detail: format!("failed reading sheet '{sheet_name}': {err}"),
+    };
+    let (total_cols, rows, formats) = if matches!(workbook, Sheets::Xls(_) | Sheets::Ods(_)) {
+        // The library has no `worksheet_range_ref` for these two: calling it panics.
+        let range = workbook.worksheet_range(sheet_name).map_err(failed)?;
+        (range.width(), text_rows(&range, format_calamine_cell), SheetFormats::default())
+    } else {
+        let (range, formats) = match read_formatted_sheet(&mut workbook, sheet_name) {
+            Some(read) => read,
+            None => {
+                let range = workbook.worksheet_range_ref(sheet_name).map_err(failed)?;
+                (range, SheetFormats::default())
+            }
+        };
+        let rows = text_rows(&range, |cell| match cell {
+            DataRef::SharedString(text) => (*text).to_owned(),
+            other => format_calamine_cell(&other.clone().into()),
+        });
+        (range.width(), rows, formats)
     };
 
-    let total_cols = range.width();
-    let mut rows = Vec::with_capacity(range.height());
     let mut rtl_detected = false;
     let mut est_bytes = formats.cells.len().saturating_mul(size_of::<FormattedCell>());
-
-    for row in range.rows() {
-        let mut cells = Vec::with_capacity(row.len());
-        for cell in row {
-            let text = match cell {
-                DataRef::SharedString(text) => (*text).to_owned(),
-                other => format_calamine_cell(&other.clone().into()),
-            };
-            if !rtl_detected && contains_arabic_or_hebrew(&text) {
-                rtl_detected = true;
-            }
-            est_bytes = est_bytes.saturating_add(text.len().saturating_add(24));
-            cells.push(text);
-        }
-        rows.push(cells);
+    for text in rows.iter().flatten() {
+        rtl_detected = rtl_detected || contains_arabic_or_hebrew(text);
+        est_bytes = est_bytes.saturating_add(text.len().saturating_add(24));
     }
 
     let entry = ParsedSheetEntry {
@@ -399,6 +396,10 @@ fn load_workbook_sheet_cached(
     };
     cache.insert(entry.clone());
     Ok(entry)
+}
+
+fn text_rows<T: CellType>(range: &Range<T>, text: impl Fn(&T) -> String) -> Vec<Vec<String>> {
+    range.rows().map(|row| row.iter().map(&text).collect()).collect()
 }
 
 /// Values and format codes in one pass over the sheet. `None` when the file is not XLSX or the
@@ -1017,6 +1018,39 @@ mod tests {
         assert_eq!(window.rows[0][0], "kept");
 
         fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// The way the app opens a file and then reads its rows.
+    fn open_and_read(path: &Path) -> DocResult<(DocumentMeta, SheetWindow)> {
+        let cache = SheetReadCache::new();
+        let meta = inspect_spreadsheet_cached(&cache, "doc", path)?;
+        let window = read_sheet_window_cached(&cache, "doc", path, Some(&meta.sheet_names[0]), 0, 10)?;
+        Ok((meta, window))
+    }
+
+    #[test]
+    fn xls_and_xlsb_files_open_and_show_their_cells() -> DocResult<()> {
+        for name in ["small.xls", "small.xlsb"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+            let (meta, window) = open_and_read(&path)?;
+            assert_eq!(meta.sheet_names, ["One", "Two"], "{name}");
+            assert!(meta.is_rtl_hint, "{name}");
+            let rows = [["مرحبا", "12.5", "true"], ["00123", "", ""], ["", "", "last"]];
+            assert_eq!(window.rows, rows, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_ods_file_opens_and_shows_its_cells() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("pinpane_open_{}.ods", std::process::id()));
+        write_ods(&path, 0, None)?;
+        let read = open_and_read(&path);
+        fs::remove_file(&path)?;
+        let (meta, window) = read?;
+        assert_eq!(meta.sheet_names, ["One"]);
+        assert_eq!(window.rows, [["kept"]]);
         Ok(())
     }
 
