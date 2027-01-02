@@ -1,6 +1,8 @@
 # Contributing to PinPane
 
-Thank you for your interest in contributing to **PinPane**! Bug reports, documentation improvements, translations (English & Arabic RTL), and Pull Requests are very welcome.
+Thank you for your interest in contributing to **PinPane**! Bug reports, ideas and questions are very welcome.
+
+> **Pull requests from outside are paused.** The [Contributor License Agreement](./CLA.md) is still a draft and is being reviewed, so we cannot merge outside code, text or translations yet. Please open an issue instead and describe the problem or the change. The rules below apply once this note is gone.
 
 ## License, CLA & Sign-off
 
@@ -45,7 +47,7 @@ pnpm --dir src-ui exec tauri build
 - **`src-ui/`** is the interface, in Svelte 5. The start code stays small; editors and settings load when they are opened.
 - **`src-tauri/`** is the desktop shell, in Rust and Tauri v2: windows, shortcuts, tray, updates, saving files, and the `pinpane://` protocol that carries page pictures as raw bytes.
 - **`crates/`** holds the engines. PDFium runs on one thread of its own, without PDF JavaScript, and rendered pages are kept in a cache with a size limit.
-- **Add-ons** are separate programs that PinPane starts when needed and talks to over JSON-RPC. Downloads are checked against a signed catalog and a SHA-256 hash.
+- **Add-ons** are separate programs that PinPane starts when needed and talks to over JSON-RPC. Downloads are checked against a signed catalog and a SHA-256 hash. To try one you built yourself, set `PINPANE_PACKS_DIR` to its folder and use a debug build, or a release build with `--features sideload`.
 
 ## Local Development Setup & Checks
 

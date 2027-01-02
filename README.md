@@ -90,7 +90,7 @@ PinPane is made in the open, and there are several ways to help it:
 - **Give it a star** at the top of this page. It helps other people find it.
 - **[Report a problem](https://github.com/Yasir-Alazmi/PinPane/issues)**, above all a file that opens wrong. Please don't attach private files.
 - **Tell someone** who works with documents in Arabic and English.
-- **Improve the words or the code.** [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build it and send a change.
+- **Suggest a better word or a fix.** Open an issue. We cannot merge outside changes yet, and [CONTRIBUTING.md](CONTRIBUTING.md) says why and how to build PinPane.
 
 Found a security problem? Please report it privately, as described in [SECURITY.md](SECURITY.md).
 
