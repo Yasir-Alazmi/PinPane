@@ -406,10 +406,14 @@
           {/if}
         </svg>
         <strong>{t.quickDone}</strong>
-        <span class="name" title={view.phase.name}>
-          <bdi>{view.count > 1 ? t.quickFilesDone(view.phase.name) : view.phase.name}</bdi>
-        </span>
+        <!-- Both notes below fill the circle. -->
+        {#if !view.phase.nameless || !view.phase.redrawn}
+          <span class="name" title={view.phase.name}>
+            <bdi>{view.count > 1 ? t.quickFilesDone(view.phase.name) : view.phase.name}</bdi>
+          </span>
+        {/if}
         {#if view.phase.nameless}<span class="reason">{t.quickLettersMissing}</span>{/if}
+        {#if view.phase.redrawn}<span class="reason">{t.quickDigitsCorrected(view.phase.redrawn)}</span>{/if}
       {:else if view.phase.kind === 'failed'}
         <svg class="sign" viewBox="0 0 46 40" aria-hidden="true">
           <path class="warning" d="M23 6 39 34H7ZM23 16v8M23 28.5v.5" />

@@ -1228,18 +1228,17 @@ impl PackManager {
             })
     }
 
-    /// Gives how many drawn letters the PDF has no text for: U+FFFD stands in their place.
     pub fn pdf_to_word(
         &self,
         source: &Path,
         target: &Path,
         app: Option<&AppHandle>,
-    ) -> Result<usize, String> {
+    ) -> Result<PdfToWordResult, String> {
         let method = PackMethod::PdfToWord {
             source: source.to_path_buf(),
             target: target.to_path_buf(),
         };
-        self.call_sidecar_rpc::<PdfToWordResult>(SidecarPack::Pdf, method, app).map(|r| r.nameless)
+        self.call_sidecar_rpc(SidecarPack::Pdf, method, app)
     }
 
     fn call_office_rpc<T: serde::de::DeserializeOwned>(
@@ -1532,12 +1531,25 @@ fn refuse_older(remote: &str, installed: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Log-safe name: `PackMethod` itself carries file paths.
-#[derive(serde::Deserialize)]
-struct PdfToWordResult {
-    nameless: usize,
+/// What to look at again in a Word document made from a PDF.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PdfToWordResult {
+    /// Letters the PDF draws without saying which they are: U+FFFD stands in their place.
+    pub nameless: usize,
+    /// Digits the PDF names as others, written as they are drawn. Older add-ons leave it out.
+    #[serde(default)]
+    pub redrawn: usize,
 }
 
+impl PdfToWordResult {
+    /// For several files converted together.
+    pub const fn add(&mut self, other: Self) {
+        self.nameless = self.nameless.saturating_add(other.nameless);
+        self.redrawn = self.redrawn.saturating_add(other.redrawn);
+    }
+}
+
+/// Log-safe name: `PackMethod` itself carries file paths.
 const fn method_name(method: &PackMethod) -> &'static str {
     match method {
         PackMethod::Handshake => "handshake",
@@ -1959,6 +1971,16 @@ mod tests {
         let allowed = cfg!(any(debug_assertions, feature = "sideload"));
         assert_eq!(mgr.ready_binary(SidecarPack::Office).is_ok(), allowed);
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_add_on_corrects_no_digits() -> Result<(), serde_json::Error> {
+        let mut all: PdfToWordResult = serde_json::from_str(r#"{"nameless":2}"#)?;
+        assert_eq!(all, PdfToWordResult { nameless: 2, redrawn: 0 });
+        all.add(serde_json::from_str(r#"{"nameless":1,"redrawn":5}"#)?);
+        all.add(serde_json::from_str(r#"{"nameless":0,"redrawn":3}"#)?);
+        assert_eq!(all, PdfToWordResult { nameless: 3, redrawn: 8 });
         Ok(())
     }
 

@@ -198,6 +198,9 @@ export const strings: UiStrings = {
   quickLettersMissing: 'فيه حروف لا يذكر PDF نصها. تجد مكانها العلامة �',
   lettersMissing: (count) =>
     `حُفظ ملف Word، لكن فيه حروفًا مرسومة لا يذكر PDF نصها، وعددها: ${count}. ابحث عن العلامة � وأكمل مكانها من الأصل.`,
+  quickDigitsCorrected: (count) => `راجع الأرقام المصحّحة: ${count}`,
+  digitsCorrected: (count) =>
+    `فيه أرقام سجّلها ملف PDF خطأً، فكُتبت كما تظهر في الصفحة، وعددها: ${count}. راجعها على الأصل.`,
   wheelMouseButton: (button) => `زر الفأرة ${button}`,
   updateNow: 'تنزيل وتثبيت',
   installingUpdate: 'جاري التثبيت...',

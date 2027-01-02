@@ -96,7 +96,7 @@ export interface PdfEditHost {
   onExit: (docId: string) => Promise<void>;
   /** The changes went to another file: show that one. */
   onCopySaved: (path: string) => Promise<void>;
-  toast: (message: string, tone: 'info' | 'error') => void;
+  toast: (message: string, tone: 'info' | 'error', ms?: number) => void;
 }
 
 const sessions = $state<Record<string, PdfEditSession>>({});
@@ -308,10 +308,14 @@ export async function writePdfAsWord(docId: string, host: PdfEditHost, suggested
   await inTurn(docId, async () => {
     s.busy = true;
     try {
-      const nameless = await pdfToWord(docId, target);
+      const { nameless, redrawn } = await pdfToWord(docId, target);
       const t = host.strings();
-      if (nameless) host.toast(t.lettersMissing(nameless), 'error');
-      else host.toast(t.pdfEdit.wordMade, 'info');
+      // One notice shows at a time, so both are said in one.
+      const notes = [
+        nameless ? t.lettersMissing(nameless) : t.pdfEdit.wordMade,
+        redrawn ? t.digitsCorrected(redrawn) : '',
+      ];
+      host.toast(notes.filter(Boolean).join(' '), nameless ? 'error' : 'info', redrawn ? 8000 : undefined);
     } catch (err) {
       host.toast(pdfEditErrorText(err, host.strings()), 'error');
     } finally {

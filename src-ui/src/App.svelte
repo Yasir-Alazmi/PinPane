@@ -1029,7 +1029,7 @@
     },
     onExit: (docId) => handleDiscardAndExitEdit(docId),
     onCopySaved: async (path) => void (await handleOpenPath(path)),
-    toast: (message, tone) => (tone === 'error' ? showErrorStatus(message) : showInfoToast(message)),
+    toast: (message, tone, ms) => (tone === 'error' ? showErrorStatus(message) : showInfoToast(message, ms)),
   };
 
   async function handleDiscardAndExitEdit(docId: string) {

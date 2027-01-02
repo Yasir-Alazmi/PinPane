@@ -189,6 +189,9 @@ export const strings: UiStrings = {
   quickLettersMissing: 'The PDF does not say what some letters are. Look for the sign � in their place.',
   lettersMissing: (count) =>
     `The Word file was saved, but the PDF does not say what some of its letters are (${count} in all). Look for the sign � and fill them in from the original.`,
+  quickDigitsCorrected: (count) => `Check ${count} fixed digits`,
+  digitsCorrected: (count) =>
+    `The PDF records some digits wrongly, so they were written as the page shows them (${count} in all). Check them against the original.`,
   wheelMouseButton: (button) => `Mouse ${button}`,
   updateNow: 'Download & Install',
   installingUpdate: 'Installing...',

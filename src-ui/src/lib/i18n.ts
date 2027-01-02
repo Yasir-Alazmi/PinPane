@@ -213,6 +213,8 @@ export interface UiStrings {
   quickFilesDone: (count: string) => string;
   quickLettersMissing: string;
   lettersMissing: (count: number) => string;
+  quickDigitsCorrected: (count: number) => string;
+  digitsCorrected: (count: number) => string;
   wheelMouseButton: (button: number) => string;
   updateNow: string;
   installingUpdate: string;

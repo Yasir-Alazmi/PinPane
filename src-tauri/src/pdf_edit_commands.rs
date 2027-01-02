@@ -332,15 +332,14 @@ pub async fn extract_pdf_pages(
     .map_err(|e| format!("PDF pages task failed: {e}"))?
 }
 
-/// Write the document, as shown now, to `target` as a Word document. Gives how many letters the
-/// PDF draws without saying which they are: U+FFFD stands in their place.
+/// Write the document, as shown now, to `target` as a Word document.
 #[tauri::command]
 pub async fn pdf_to_word(
     doc_id: String,
     target: PathBuf,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<usize, String> {
+) -> Result<crate::packs::PdfToWordResult, String> {
     let entry = state.get_entry(&doc_id).map_err(|e| e.to_string())?;
     let dir = state.pdf_edit_dir(&doc_id);
     let shown = entry
@@ -355,7 +354,7 @@ pub async fn pdf_to_word(
         let made = dir.join(format!("word-{}.docx", RESULT_SEQ.fetch_add(1, Ordering::Relaxed)));
         let written = packs
             .pdf_to_word(&shown, &made, Some(&app))
-            .and_then(|nameless| copy_file(&made, &target).map(|()| nameless));
+            .and_then(|result| copy_file(&made, &target).map(|()| result));
         let _ = fs::remove_file(&made);
         written
     })

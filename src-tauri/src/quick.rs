@@ -19,6 +19,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::packs::PdfToWordResult;
 use crate::settings::PinPaneSettings;
 use crate::state::AppState;
 use crate::preview::{self, Preview};
@@ -48,8 +49,11 @@ enum Phase {
     /// The files were dropped on the bin; waits for a yes.
     Confirm,
     Busy { percent: usize },
-    /// `nameless`: letters a PDF draws without saying which they are.
-    Done { name: String, nameless: usize },
+    Done {
+        name: String,
+        #[serde(flatten)]
+        word: PdfToWordResult,
+    },
     Failed { reason: String },
 }
 
@@ -621,13 +625,13 @@ fn start(app: &AppHandle, segment: &Segment) {
             return;
         }
         update(&app, id, |s| match result {
-            Ok((outputs, nameless)) => {
+            Ok((outputs, word)) => {
                 let name = match outputs.as_slice() {
                     [only] => file_name(only),
                     many => many.len().to_string(),
                 };
                 s.outputs = outputs;
-                s.view.phase = Phase::Done { name, nameless };
+                s.view.phase = Phase::Done { name, word };
             }
             Err(err) => {
                 tracing::warn!(error = %err, "quick conversion failed");
@@ -655,18 +659,18 @@ fn run(
     paths: &[PathBuf],
     target: Target,
     cancel: &AtomicBool,
-) -> DocResult<(Vec<PathBuf>, usize)> {
+) -> DocResult<(Vec<PathBuf>, PdfToWordResult)> {
     let state = app.state::<AppState>();
     let cfg = state.office_convert_config();
     let failed = |detail: String| DocError::EngineFailure { detail };
-    let nameless = std::cell::Cell::new(0_usize);
+    let word = std::cell::RefCell::new(PdfToWordResult::default());
     let engines = Engines {
         pdf: &state.pdf_actor,
         office_pdf: &|path| state.packs.office_pdf(path, &cfg, app).map_err(failed),
         office_text: &|path| state.packs.extract_office_text(path, Some(app)).map_err(failed),
         pdf_word: &|path, out| {
-            let missing = state.packs.pdf_to_word(path, out, Some(app)).map_err(failed)?;
-            nameless.set(nameless.get().saturating_add(missing));
+            let made = state.packs.pdf_to_word(path, out, Some(app)).map_err(failed)?;
+            word.borrow_mut().add(made);
             Ok(())
         },
         html_pdf: &|html, paper| print::html_to_pdf(app, html, paper),
@@ -695,7 +699,7 @@ fn run(
             !cancel.load(Ordering::SeqCst)
         })?);
     }
-    Ok((outputs, nameless.get()))
+    Ok((outputs, word.into_inner()))
 }
 
 /// Asked before the work starts, not after minutes of converting.
@@ -840,6 +844,15 @@ mod tests {
     use overlay_os::WindowRect;
 
     use super::*;
+
+    #[test]
+    fn the_wheel_gets_both_counts_beside_the_name() -> Result<(), serde_json::Error> {
+        let word = PdfToWordResult { nameless: 1, redrawn: 2 };
+        let sent = serde_json::to_value(Phase::Done { name: "a.docx".to_owned(), word })?;
+        let wanted = serde_json::json!({ "kind": "done", "name": "a.docx", "nameless": 1, "redrawn": 2 });
+        assert_eq!(sent, wanted);
+        Ok(())
+    }
 
     #[test]
     fn pointer_position_picks_the_segment_under_it() {

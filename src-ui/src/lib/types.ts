@@ -280,6 +280,14 @@ export type QuickTarget =
   | 'txt' | 'docx' | 'csv' | 'tsv' | 'xlsx' | 'markdown' | 'html' | 'json' | 'yaml' | 'toml'
   | 'mp3' | 'm4a' | 'wav' | 'flac' | 'wma' | 'mp4' | 'wmv';
 
+/** What to look at again in a Word document made from a PDF. */
+export interface PdfToWordResult {
+  /** Letters the PDF draws without saying which they are: U+FFFD stands in their place. */
+  nameless: number;
+  /** Digits the PDF names as others, written as they are drawn. */
+  redrawn: number;
+}
+
 /** Everything the quick wheel draws; mirrors `View` in src-tauri/src/quick.rs. */
 export interface QuickView {
   id: number;
@@ -292,7 +300,7 @@ export interface QuickView {
     | { kind: 'choose' }
     | { kind: 'confirm' }
     | { kind: 'busy'; percent: number }
-    | { kind: 'done'; name: string; nameless: number }
+    | ({ kind: 'done'; name: string } & PdfToWordResult)
     | { kind: 'failed'; reason: string };
   preview: { kind: 'none' | 'image' | 'office' | 'locked' | 'cloud' } | { kind: 'text'; text: string };
   chosen: QuickTarget | null;
