@@ -640,7 +640,7 @@
         };
         return null;
       }
-      showErrorStatus(strings.missingFileNotice(target.meta.path));
+      showErrorStatus(String(err).includes('SHEET_TOO_LARGE:') ? strings.sheetTooLarge : strings.missingFileNotice(target.meta.path));
       return null;
     }
   }
@@ -760,7 +760,8 @@
         };
         return false;
       }
-      showErrorStatus(isPackStoppedError(err) ? strings.packStoppedNotice : String(err));
+      if (String(err).includes('SHEET_TOO_LARGE:')) showErrorStatus(strings.sheetTooLarge);
+      else showErrorStatus(isPackStoppedError(err) ? strings.packStoppedNotice : String(err));
       return false;
     }
   }

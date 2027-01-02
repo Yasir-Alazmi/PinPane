@@ -100,6 +100,7 @@ export const strings: UiStrings = {
   copiedCell: 'تم نسخ الخلية',
   copiedSelection: 'تم نسخ التحديد',
   loadingSheet: 'جاري تحميل الجدول...',
+  sheetTooLarge: 'هذا الجدول يحتاج ذاكرة أكثر مما يمكن استعماله بأمان، فلم يُفتح.',
   emptySelection: 'انقر أو اسحب الخلايا للمعاينة · Ctrl+C للنسخ',
   rangeStats: (count, sum, avg) => `العدد ${count} · المجموع ${sum} · المتوسط ${avg}`,
 

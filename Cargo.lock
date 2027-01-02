@@ -1584,9 +1584,11 @@ name = "engine-sheet"
 version = "0.8.2"
 dependencies = [
  "calamine",
+ "cfb 0.16.0",
  "csv",
  "doc-core",
  "encoding_rs",
+ "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "umya-spreadsheet",
  "zip",
