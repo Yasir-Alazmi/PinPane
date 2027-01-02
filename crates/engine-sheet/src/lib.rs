@@ -367,7 +367,7 @@ fn load_workbook_sheet_cached(
     let total_cols = range.width();
     let mut rows = Vec::with_capacity(range.height());
     let mut rtl_detected = false;
-    let mut est_bytes: usize = 0;
+    let mut est_bytes = formats.cells.len().saturating_mul(size_of::<FormattedCell>());
 
     for row in range.rows() {
         let mut cells = Vec::with_capacity(row.len());
