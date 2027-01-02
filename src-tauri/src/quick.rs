@@ -702,6 +702,14 @@ fn run(
     Ok((outputs, word.into_inner()))
 }
 
+impl PdfToWordResult {
+    /// For several files converted together.
+    const fn add(&mut self, other: Self) {
+        self.nameless = self.nameless.saturating_add(other.nameless);
+        self.redrawn = self.redrawn.saturating_add(other.redrawn);
+    }
+}
+
 /// Asked before the work starts, not after minutes of converting.
 fn is_writable(dir: &Path) -> bool {
     let probe = doc_core::temp_path_unique_for(&dir.join("probe"));
@@ -847,7 +855,8 @@ mod tests {
 
     #[test]
     fn the_wheel_gets_both_counts_beside_the_name() -> Result<(), serde_json::Error> {
-        let word = PdfToWordResult { nameless: 1, redrawn: 2 };
+        let mut word = PdfToWordResult { nameless: 1, redrawn: 0 };
+        word.add(PdfToWordResult { nameless: 0, redrawn: 2 });
         let sent = serde_json::to_value(Phase::Done { name: "a.docx".to_owned(), word })?;
         let wanted = serde_json::json!({ "kind": "done", "name": "a.docx", "nameless": 1, "redrawn": 2 });
         assert_eq!(sent, wanted);

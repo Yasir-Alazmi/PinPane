@@ -1541,14 +1541,6 @@ pub struct PdfToWordResult {
     pub redrawn: usize,
 }
 
-impl PdfToWordResult {
-    /// For several files converted together.
-    pub const fn add(&mut self, other: Self) {
-        self.nameless = self.nameless.saturating_add(other.nameless);
-        self.redrawn = self.redrawn.saturating_add(other.redrawn);
-    }
-}
-
 /// Log-safe name: `PackMethod` itself carries file paths.
 const fn method_name(method: &PackMethod) -> &'static str {
     match method {
@@ -1976,11 +1968,8 @@ mod tests {
 
     #[test]
     fn an_older_add_on_corrects_no_digits() -> Result<(), serde_json::Error> {
-        let mut all: PdfToWordResult = serde_json::from_str(r#"{"nameless":2}"#)?;
-        assert_eq!(all, PdfToWordResult { nameless: 2, redrawn: 0 });
-        all.add(serde_json::from_str(r#"{"nameless":1,"redrawn":5}"#)?);
-        all.add(serde_json::from_str(r#"{"nameless":0,"redrawn":3}"#)?);
-        assert_eq!(all, PdfToWordResult { nameless: 3, redrawn: 8 });
+        let old: PdfToWordResult = serde_json::from_str(r#"{"nameless":2}"#)?;
+        assert_eq!(old, PdfToWordResult { nameless: 2, redrawn: 0 });
         Ok(())
     }
 
