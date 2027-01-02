@@ -25,7 +25,7 @@ Security fixes are released for the **latest published release** on GitHub Relea
 
 | Version | Supported |
 | :--- | :---: |
-| Latest release (`v0.2.x`) | Yes |
+| Latest release (`v0.8.x`) | Yes |
 | Older releases | Upgrade to latest |
 
 ## PinPane Security Posture (Offline-First)
@@ -38,3 +38,4 @@ PinPane is designed to minimize attack surface when opening untrusted files:
 - **Strict Rust Safety Lints:** Workspace enforces `unsafe_op_in_unsafe_fn = "deny"` and denies `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::panic` to keep parsers resilient (`catch_unwind` isolation around untrusted third-party parsers).
 - **Zero Telemetry:** PinPane does not collect analytics, usage tracking, or document contents.
 - **Safe Editing & Atomic Writes:** Working-copy edits never silently overwrite the original file without explicit user confirmation via the Save Decision Dialog.
+- **Signed Updates & Add-ons:** App updates and the add-on list are checked against a `Minisign` public key built into the app, and every add-on download is checked by `SHA-256`. PinPane refuses an add-on older than the one installed, or older than the oldest version it accepts.

@@ -90,6 +90,14 @@ impl SidecarPack {
         }
     }
 
+    /// An old catalog keeps its good signature, so a computer without the add-on needs its own limit.
+    const fn oldest_allowed(self) -> &'static str {
+        match self {
+            Self::Office => "0.7.5",
+            Self::Pdf => "0.5.0",
+        }
+    }
+
     fn default_caps(self) -> Vec<String> {
         match self {
             Self::Office => default_office_caps(),
@@ -743,6 +751,7 @@ impl PackManager {
             ));
         }
 
+        refuse_older(&remote_entry.version, pack.oldest_allowed())?;
         let have = self.registry.read().ok().and_then(|r| {
             r.sidecar_record(pack)
                 .filter(|rec| rec.binary_path.is_file())
@@ -1513,7 +1522,7 @@ fn is_newer(remote: &str, installed: &str) -> bool {
 fn refuse_older(remote: &str, installed: &str) -> Result<(), String> {
     if is_newer(installed, remote) {
         return Err(format!(
-            "The add-on list offers version {remote}, older than the installed {installed}"
+            "The add-on list offers version {remote}, older than {installed}"
         ));
     }
     Ok(())
@@ -2060,6 +2069,13 @@ mod tests {
         assert!(refuse_older("0.7.4", "0.7.10").is_err());
         assert!(refuse_older("0.7.4", "0.7.4").is_ok(), "a repair installs the same version");
         assert!(refuse_older("0.7.10", "0.7.4").is_ok());
+        for (pack, old, current) in
+            [(SidecarPack::Office, "0.7.4", "0.7.5"), (SidecarPack::Pdf, "0.4.0", "0.5.0")]
+        {
+            assert!(refuse_older(old, pack.oldest_allowed()).is_err(), "{old} on a new computer");
+            assert!(refuse_older("not a version", pack.oldest_allowed()).is_err());
+            assert!(refuse_older(current, pack.oldest_allowed()).is_ok());
+        }
         fs::remove_dir_all(&root)?;
         Ok(())
     }
