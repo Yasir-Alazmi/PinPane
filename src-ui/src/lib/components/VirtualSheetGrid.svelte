@@ -56,12 +56,18 @@
   }: Props = $props();
 
   const WINDOW_SIZE = 120;
+  const COL_WIDTH = 142;
+  // Up to this many columns all are drawn; a wider sheet draws only the ones in view.
+  const ALL_COLS = 60;
+  const COL_STEP = 10;
 
   let scrollerRef = $state<HTMLDivElement | null>(null);
   let denseRows = $state(false);
   let freezeTopRow = $state(true);
   let manualRtlOverride = $state<boolean | null>(null);
   let scrollTop = $state(0);
+  let scrollStart = $state(0);
+  let scrollerWidth = $state(0);
   let windowData = $state<SheetWindow | null>(null);
   let loadError = $state<string | null>(null);
   let frozenRow1 = $state<string[] | null>(null);
@@ -121,6 +127,8 @@
     // Only restore saved tab scroll on initial/tab switch; sheet changes reset to top.
     const savedScroll = docChanged ? untrack(() => tab.scrollTop ?? 0) : 0;
     scrollTop = savedScroll;
+    scrollStart = 0;
+    if (scrollerRef) scrollerRef.scrollLeft = 0;
     pendingRestoreScroll = savedScroll;
     if (scrollerRef && savedScroll === 0) {
       scrollerRef.scrollTop = 0;
@@ -224,7 +232,21 @@
     return Math.max(1, windowData?.totalCols ?? 0, maxRowLen, frozenRow1?.length ?? 0);
   });
 
-  let colIndices = $derived(Array.from({ length: totalCols }, (_, i) => i));
+  // Moves in steps, so scrolling sideways does not redraw on every pixel.
+  let firstCol = $derived(
+    totalCols <= ALL_COLS
+      ? 0
+      : Math.min(totalCols - 1, Math.max(0, Math.floor(scrollStart / COL_WIDTH / COL_STEP) - 1) * COL_STEP),
+  );
+  let endCol = $derived(
+    totalCols <= ALL_COLS
+      ? totalCols
+      : Math.min(totalCols, firstCol + (Math.ceil(scrollerWidth / COL_WIDTH / COL_STEP) + 3) * COL_STEP),
+  );
+  let colIndices = $derived(Array.from({ length: endCol - firstCol }, (_, i) => firstCol + i));
+  let colsBefore = $derived(firstCol > 0);
+  let colsAfter = $derived(endCol < totalCols);
+  let drawnCols = $derived(1 + colIndices.length + Number(colsBefore) + Number(colsAfter));
 
   let selectionBounds = $derived.by(() => {
     if (!selectionAnchor) return null;
@@ -335,10 +357,15 @@
     const target = windowMatches[next];
     selectionAnchor = target;
     selectionFocus = target;
-    const cellEl = scrollerRef?.querySelector<HTMLElement>(
-      `[data-cell="${target.row}:${target.col}"]`,
-    );
-    cellEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (scrollerRef && (target.col < untrack(() => firstCol) || target.col >= untrack(() => endCol))) {
+      scrollStart = target.col * COL_WIDTH;
+      scrollerRef.scrollLeft = untrack(() => gridRtl) ? -scrollStart : scrollStart;
+    }
+    void tick().then(() => {
+      scrollerRef
+        ?.querySelector<HTMLElement>(`[data-cell="${target.row}:${target.col}"]`)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
   });
 
   $effect(() => {
@@ -677,10 +704,12 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       bind:this={scrollerRef}
+      bind:clientWidth={scrollerWidth}
       tabindex="0"
       role="region"
       aria-label={windowData?.sheetName || currentSheet || tab.meta.title}
       onscroll={(e) => {
+        scrollStart = Math.abs(e.currentTarget.scrollLeft);
         if (!windowData || pendingRestoreScroll !== null) return;
         onScroll(e);
         if (scrollerRef) onScrollChange?.(scrollerRef.scrollTop);
@@ -696,9 +725,11 @@
         <table class="border-collapse text-xs mono-data w-max min-w-full table-fixed">
           <colgroup>
             <col style="width: 48px;" />
+            {#if colsBefore}<col style={`width: ${firstCol * COL_WIDTH}px;`} />{/if}
             {#each colIndices as _c}
-              <col style="width: 142px;" />
+              <col style={`width: ${COL_WIDTH}px;`} />
             {/each}
+            {#if colsAfter}<col style={`width: ${(totalCols - endCol) * COL_WIDTH}px;`} />{/if}
           </colgroup>
 
           <thead class="sticky top-0 z-20 select-none">
@@ -711,6 +742,7 @@
               >
                 #
               </th>
+              {#if colsBefore}<td aria-hidden="true"></td>{/if}
               {#each colIndices as c}
                 <th
                   scope="col"
@@ -720,6 +752,7 @@
                   {colIndexToLetters(c)}
                 </th>
               {/each}
+              {#if colsAfter}<td aria-hidden="true"></td>{/if}
             </tr>
 
             <!-- Frozen Row 1 -->
@@ -735,6 +768,7 @@
                 >
                   1
                 </th>
+                {#if colsBefore}<td aria-hidden="true"></td>{/if}
                 {#each colIndices as c}
                   {@const cell = frozenShown1[c] ?? ''}
                   {@const isMatch = isSearchMatch(searchQuery.trim().toLowerCase(), frozenRow1[c] ?? '', cell)}
@@ -757,6 +791,7 @@
                     {cell}
                   </td>
                 {/each}
+                {#if colsAfter}<td aria-hidden="true"></td>{/if}
               </tr>
             {/if}
           </thead>
@@ -764,7 +799,7 @@
           <tbody>
             {#if topSpacerPx > 0}
               <tr aria-hidden="true">
-                <td colspan={totalCols + 1} style={`height: ${topSpacerPx}px; padding: 0; border: 0;`}></td>
+                <td colspan={drawnCols} style={`height: ${topSpacerPx}px; padding: 0; border: 0;`}></td>
               </tr>
             {/if}
 
@@ -780,6 +815,7 @@
                 >
                   {rowObj.absRowIdx + 1}
                 </th>
+                {#if colsBefore}<td aria-hidden="true"></td>{/if}
                 {#each colIndices as c}
                   {@const cell = rowObj.shown[c] ?? ''}
                   {@const isMatch = isSearchMatch(searchQuery.trim().toLowerCase(), rowObj.cells[c] ?? '', cell)}
@@ -802,12 +838,13 @@
                     {cell}
                   </td>
                 {/each}
+                {#if colsAfter}<td aria-hidden="true"></td>{/if}
               </tr>
             {/each}
 
             {#if bottomSpacerPx > 0}
               <tr aria-hidden="true">
-                <td colspan={totalCols + 1} style={`height: ${bottomSpacerPx}px; padding: 0; border: 0;`}></td>
+                <td colspan={drawnCols} style={`height: ${bottomSpacerPx}px; padding: 0; border: 0;`}></td>
               </tr>
             {/if}
           </tbody>
