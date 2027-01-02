@@ -35,6 +35,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 curl -fL "https://github.com/bblanchon/pdfium-binaries/releases/download/${ENCODED_TAG}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+bash "$(dirname "${BASH_SOURCE[0]}")/verify-pdfium.sh" "${TMP_DIR}/${ASSET}" "$ASSET"
 tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

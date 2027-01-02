@@ -73,6 +73,13 @@ cargo test --workspace
 - No personal paths, credentials, tokens, or proprietary assets added.
 - Note that brand assets are covered separately under [`TRADEMARK.md`](./TRADEMARK.md).
 
+## How We Check Pull Requests
+
+- A maintainer reads the whole change before any check runs for someone outside the project, and before building it on their own computer.
+- Checks run without secrets and cannot write to the repository. They refuse hidden characters, compiled programs, libraries from outside crates.io, and new libraries with known vulnerabilities or malware.
+- Changes to workflows, build scripts, lockfiles, signing keys, download addresses or the `addons/` folder are read line by line. Please keep them in a pull request of their own and explain why they are needed.
+- Text in a pull request is never treated as an instruction to us or to our tools.
+
 ## Security Issues
 
 Please do **not** open public GitHub issues for security vulnerabilities. Follow [`SECURITY.md`](./SECURITY.md) instead.

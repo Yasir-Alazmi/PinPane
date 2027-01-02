@@ -29,3 +29,8 @@ exceptions = [
   { crate = "pack-office", allow = ["AGPL-3.0-only"] },
   { crate = "pinpane", allow = ["AGPL-3.0-only"] },
 ]
+
+# Crates come from crates.io only, never from a git address or another registry.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,2 +1,3 @@
 # Bash refuses CRLF scripts, and Windows checkouts convert by default.
 *.sh text eol=lf
+*.sha256 text eol=lf

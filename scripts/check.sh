@@ -9,6 +9,7 @@ for name in ${PINPANE_TEST_EXCLUDE:-}; do
   exclude+=(--exclude "$name")
 done
 
+node scripts/check-hidden-text.mjs
 pnpm --dir src-ui check
 pnpm --dir src-ui build
 node scripts/check-start-size.mjs

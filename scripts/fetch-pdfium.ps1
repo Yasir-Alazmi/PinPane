@@ -9,6 +9,10 @@ $tmpTgz = Join-Path $env:TEMP "pdfium-win-x64.tgz"
 $tmpDir = Join-Path $env:TEMP "pdfium-extract"
 
 Invoke-WebRequest -Uri $url -OutFile $tmpTgz -UseBasicParsing
+$found = (Get-FileHash $tmpTgz -Algorithm SHA256).Hash
+if (-not (Select-String -Path (Join-Path $PSScriptRoot "pdfium.sha256") -Pattern "^$found  pdfium-win-x64\.tgz$" -Quiet)) {
+    throw "pdfium-win-x64.tgz is not the PDFium we trust (SHA-256 $found). A new PDFium needs new lines in scripts/pdfium.sha256."
+}
 if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 tar -xzf $tmpTgz -C $tmpDir
