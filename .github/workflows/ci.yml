@@ -54,6 +54,12 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: pwsh ./scripts/fetch-pdfium.ps1
 
+      # The release checks its download with this script, also on Windows.
+      - name: Check the release's own PDFium check (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: bash scripts/verify-pdfium.sh "$TEMP/pdfium-win-x64.tgz" pdfium-win-x64.tgz
+
       - name: Stage PDFium (macOS / Linux)
         if: matrix.os != 'windows-latest'
         run: bash ./scripts/fetch-pdfium.sh
