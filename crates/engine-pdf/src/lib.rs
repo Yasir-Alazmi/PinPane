@@ -33,13 +33,9 @@ pub struct PdfTextBlock {
     pub font_family: String,
     pub bold: bool,
     pub italic: bool,
-    pub color: String,
-    pub bg_color: String,
     pub is_rtl: bool,
     /// Exact top-level PDFium object indices associated with this span.
     pub object_indices: Vec<usize>,
-    /// True when save should paint a sampled background cover over `orig_rect`.
-    pub needs_background_patch: bool,
     /// Exact PDF user-space bounding box `[left, bottom, right, top]` in points.
     pub pdf_rect: [f64; 4],
     /// Exact PDF typographic baseline Y in points.
@@ -113,8 +109,6 @@ pub struct PdfExistingAnnotation {
     pub line_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrow_end: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stamp_png_base64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,129 +170,14 @@ fn format_hex_rgb(r: u8, g: u8, b: u8) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn parse_hex_rgb(hex: &str) -> [u8; 3] {
-    let trimmed = hex.trim().trim_start_matches('#');
-    if trimmed.len() == 6
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&trimmed[0..2], 16),
-            u8::from_str_radix(&trimmed[2..4], 16),
-            u8::from_str_radix(&trimmed[4..6], 16),
-        )
-    {
-        return [r, g, b];
-    }
-    [255, 255, 255]
-}
-
-fn read_rgba_pixel(rgba: &[u8], w: u32, h: u32, x: i64, y: i64) -> Option<[u8; 3]> {
-    if w == 0 || h == 0 {
-        return None;
-    }
-    let cx = x.clamp(0, i64::from(w) - 1) as usize;
-    let cy = y.clamp(0, i64::from(h) - 1) as usize;
-    let idx = (cy.saturating_mul(w as usize).saturating_add(cx)).saturating_mul(4);
-    let r = *rgba.get(idx)?;
-    let g = *rgba.get(idx + 1)?;
-    let b = *rgba.get(idx + 2)?;
-    Some([r, g, b])
-}
-
-/// Sample the median perimeter background RGB around a normalized top-left bounding box.
-#[must_use]
-fn sample_perimeter_bg_hex(rgba: &[u8], w: u32, h: u32, rect_norm: [f64; 4]) -> String {
-    if w == 0 || h == 0 || rgba.len() < (w as usize).saturating_mul(h as usize).saturating_mul(4) {
-        return "#ffffff".to_owned();
-    }
-    let fw = f64::from(w);
-    let fh = f64::from(h);
-    let x0 = (rect_norm[0] * fw).round() as i64;
-    let y0 = (rect_norm[1] * fh).round() as i64;
-    let x1 = ((rect_norm[0] + rect_norm[2]) * fw).round() as i64;
-    let y1 = ((rect_norm[1] + rect_norm[3]) * fh).round() as i64;
-    let mx = (x0 + x1) / 2;
-    let my = (y0 + y1) / 2;
-
-    let coords = [
-        (x0 - 3, y0 - 3),
-        (mx, y0 - 3),
-        (x1 + 3, y0 - 3),
-        (x0 - 3, my),
-        (x1 + 3, my),
-        (x0 - 3, y1 + 3),
-        (mx, y1 + 3),
-        (x1 + 3, y1 + 3),
-    ];
-
-    let mut samples: Vec<[u8; 3]> = coords
-        .iter()
-        .filter_map(|&(px, py)| read_rgba_pixel(rgba, w, h, px, py))
-        .collect();
-    if samples.is_empty() {
-        return "#ffffff".to_owned();
-    }
-    // Sort by luminance and pick upper-median (avoids accidentally sampling adjacent dark glyph).
-    samples.sort_by_key(|c| u32::from(c[0]) * 299 + u32::from(c[1]) * 587 + u32::from(c[2]) * 114);
-    let pick = samples[(samples.len() * 2) / 3];
-    format_hex_rgb(pick[0], pick[1], pick[2])
-}
-
-/// Sample the highest-contrast foreground text color inside a normalized bounding box.
-#[must_use]
-fn sample_foreground_fg_hex(
-    rgba: &[u8],
-    w: u32,
-    h: u32,
-    rect_norm: [f64; 4],
-    bg_hex: &str,
-) -> String {
-    if w == 0 || h == 0 || rgba.len() < (w as usize).saturating_mul(h as usize).saturating_mul(4) {
-        return "#111827".to_owned();
-    }
-    let bg = parse_hex_rgb(bg_hex);
-    let fw = f64::from(w);
-    let fh = f64::from(h);
-    let x0 = ((rect_norm[0] * fw).floor() as i64).clamp(0, i64::from(w) - 1);
-    let y0 = ((rect_norm[1] * fh).floor() as i64).clamp(0, i64::from(h) - 1);
-    let x1 = (((rect_norm[0] + rect_norm[2]) * fw).ceil() as i64).clamp(x0 + 1, i64::from(w));
-    let y1 = (((rect_norm[1] + rect_norm[3]) * fh).ceil() as i64).clamp(y0 + 1, i64::from(h));
-
-    let step_x = ((x1 - x0) / 24).max(1);
-    let step_y = ((y1 - y0) / 10).max(1);
-
-    let mut best_rgb = [17u8, 24, 39];
-    let mut best_dist = 0i32;
-
-    let mut py = y0;
-    while py < y1 {
-        let mut px = x0;
-        while px < x1 {
-            if let Some(rgb) = read_rgba_pixel(rgba, w, h, px, py) {
-                let dr = i32::from(rgb[0]) - i32::from(bg[0]);
-                let dg = i32::from(rgb[1]) - i32::from(bg[1]);
-                let db = i32::from(rgb[2]) - i32::from(bg[2]);
-                let dist = dr * dr + dg * dg + db * db;
-                if dist > best_dist {
-                    best_dist = dist;
-                    best_rgb = rgb;
-                }
-            }
-            px += step_x;
-        }
-        py += step_y;
-    }
-
-    if best_dist < 1800 {
-        return "#111827".to_owned();
-    }
-    format_hex_rgb(best_rgb[0], best_rgb[1], best_rgb[2])
-}
-
 #[derive(Debug, Clone)]
 struct CachedPdfDoc {
     path: PathBuf,
     revision: u64,
     bytes: Option<Arc<Vec<u8>>>,
     password: Option<String>,
+    /// The annotations of every page, once one was asked for. They go with this version of the file.
+    annotations: Option<Arc<Vec<PdfPageAnnotationInspection>>>,
 }
 
 impl CachedPdfDoc {
@@ -314,6 +193,7 @@ impl CachedPdfDoc {
             revision,
             bytes,
             password,
+            annotations: None,
         })
     }
 }
@@ -941,9 +821,9 @@ fn run_actor_loop(
                 page_index,
                 reply,
             } => {
-                let res = match docs.get(&doc_id).cloned() {
+                let res = match docs.get_mut(&doc_id) {
                     None => Err(DocError::NotFound { id: doc_id }),
-                    Some(cached_doc) => inspect_pdf_page_annotations(&cached_doc, page_index),
+                    Some(cached_doc) => inspect_pdf_page_annotations(cached_doc, page_index),
                 };
                 let _ = reply.send(res);
             }
@@ -987,11 +867,12 @@ fn inspect_pdf(pdfium: &Pdfium, doc_id: &str, cached: &CachedPdfDoc) -> DocResul
     let page_count = usize::try_from(count_i32).unwrap_or(0);
     let mut page_dimensions = Vec::with_capacity(page_count);
     for idx in 0..count_i32 {
-        if let Ok(page) = pages.get(idx) {
+        // Not `pages.get`, which reads all that is on the page.
+        if let Ok(size) = pages.page_size(idx) {
             page_dimensions.push(PageDimension {
                 page_index: usize::try_from(idx).unwrap_or(0),
-                width_pt: page.width().value.max(1.0),
-                height_pt: page.height().value.max(1.0),
+                width_pt: size.width().value.max(1.0),
+                height_pt: size.height().value.max(1.0),
             });
         }
     }
@@ -2205,18 +2086,6 @@ fn inspect_pdf_page_text_blocks(
     let crop_box = page_crop_box(&page);
     let rot_deg = page_inherent_rot_deg(&page);
 
-    // Lightweight 900px RGBA render for accurate background perimeter color sampling.
-    let (rgba_buf, rgba_w, rgba_h) = page
-        .render_with_config(&PdfRenderConfig::new().set_target_width(900))
-        .ok()
-        .and_then(|bmp| {
-            let w = u32::try_from(bmp.width()).ok()?;
-            let h = u32::try_from(bmp.height()).ok()?;
-            let img = bmp.as_image().ok()?.to_rgba8();
-            Some((img.into_raw(), w, h))
-        })
-        .unwrap_or_else(|| (Vec::new(), 0, 0));
-
     let page_text = page.text().map_err(|err| DocError::EngineFailure {
         detail: format!("PDF text page unavailable: {err}"),
     })?;
@@ -2421,7 +2290,6 @@ fn inspect_pdf_page_text_blocks(
             false,
             is_rtl,
         );
-        let bg_color = sample_perimeter_bg_hex(&rgba_buf, rgba_w, rgba_h, rect_norm);
 
         blocks.push(PdfTextBlock {
             id: format!("blk-p{page_index}-{idx}"),
@@ -2434,11 +2302,8 @@ fn inspect_pdf_page_text_blocks(
             font_family,
             bold: first.bold,
             italic: first.italic,
-            color: first.color.clone(),
-            bg_color,
             is_rtl,
             object_indices,
-            needs_background_patch: false,
             pdf_rect: [pl, pb, pr, pt],
             baseline_y_pt,
             origin_x_pt: pl,
@@ -2464,8 +2329,6 @@ fn inspect_pdf_page_text_blocks(
             let pt = f64::from(r.top().value);
             let norm = pdf_rect_to_display_norm(pl, pb, pr, pt, crop_box, rot_deg);
             let is_rtl = text_has_rtl(&text);
-            let bg_color = sample_perimeter_bg_hex(&rgba_buf, rgba_w, rgba_h, norm);
-            let color = sample_foreground_fg_hex(&rgba_buf, rgba_w, rgba_h, norm, &bg_color);
             let font_size_pt = (norm[3] * page_height_pt * 0.78).clamp(7.0, 72.0);
             let fam = if is_rtl {
                 "IBM Plex Sans Arabic".to_owned()
@@ -2484,11 +2347,8 @@ fn inspect_pdf_page_text_blocks(
                 font_family: fam,
                 bold: false,
                 italic: false,
-                color,
-                bg_color,
                 is_rtl,
                 object_indices: Vec::new(),
-                needs_background_patch: true,
                 pdf_rect: [pl, pb, pr, pt],
                 baseline_y_pt: pb + (pt - pb) * 0.22,
                 origin_x_pt: pl,
@@ -2628,9 +2488,25 @@ fn lopdf_find_inherited_attr(
 }
 
 fn inspect_pdf_page_annotations(
-    cached: &CachedPdfDoc,
+    cached: &mut CachedPdfDoc,
     page_index: usize,
 ) -> DocResult<PdfPageAnnotationInspection> {
+    let pages = match &cached.annotations {
+        Some(pages) => pages,
+        None => {
+            let pages = read_pdf_annotations(cached)?;
+            cached.annotations.insert(Arc::new(pages))
+        }
+    };
+    Ok(pages.get(page_index).cloned().unwrap_or_else(|| PdfPageAnnotationInspection {
+        page_index,
+        all_supported: true,
+        annotations: Vec::new(),
+    }))
+}
+
+/// The whole file is read for this, so every page is done at once.
+fn read_pdf_annotations(cached: &CachedPdfDoc) -> DocResult<Vec<PdfPageAnnotationInspection>> {
     let doc = match cached.password.as_deref() {
         Some(pw) => lopdf::Document::load_with_password(&cached.path, pw),
         None => lopdf::Document::load(&cached.path),
@@ -2638,18 +2514,17 @@ fn inspect_pdf_page_annotations(
     .map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed loading PDF annotations via lopdf: {err}"),
     })?;
-    let pages: std::collections::BTreeMap<u32, lopdf::ObjectId> = doc.get_pages();
-    let page_ids: Vec<lopdf::ObjectId> = pages.into_values().collect();
-    let Some(&page_id) = page_ids.get(page_index) else {
-        return Ok(PdfPageAnnotationInspection {
-            page_index,
-            all_supported: true,
-            annotations: Vec::new(),
-        });
-    };
+    let pages = doc.get_pages().into_values().enumerate();
+    Ok(pages.map(|(page_index, page_id)| page_annotations(&doc, page_id, page_index)).collect())
+}
 
-    let page_box = lopdf_find_inherited_attr(&doc, page_id, b"CropBox")
-        .or_else(|| lopdf_find_inherited_attr(&doc, page_id, b"MediaBox"))
+fn page_annotations(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+    page_index: usize,
+) -> PdfPageAnnotationInspection {
+    let page_box = lopdf_find_inherited_attr(doc, page_id, b"CropBox")
+        .or_else(|| lopdf_find_inherited_attr(doc, page_id, b"MediaBox"))
         .and_then(|o| o.as_array().ok().cloned())
         .filter(|a| a.len() == 4)
         .and_then(|a| {
@@ -2661,16 +2536,16 @@ fn inspect_pdf_page_annotations(
             ])
         })
         .unwrap_or([0.0, 0.0, 595.0, 842.0]);
-    let rot_deg = lopdf_find_inherited_attr(&doc, page_id, b"Rotate")
+    let rot_deg = lopdf_find_inherited_attr(doc, page_id, b"Rotate")
         .and_then(|o| o.as_i64().ok())
         .map_or(0u16, |v| u16::try_from(v.rem_euclid(360)).unwrap_or(0));
 
     let Ok(page_dict) = doc.get_dictionary(page_id) else {
-        return Ok(PdfPageAnnotationInspection {
+        return PdfPageAnnotationInspection {
             page_index,
             all_supported: true,
             annotations: Vec::new(),
-        });
+        };
     };
     let annots_arr: Vec<lopdf::Object> = match page_dict.get(b"Annots").ok() {
         Some(lopdf::Object::Array(arr)) => arr.clone(),
@@ -2701,34 +2576,8 @@ fn inspect_pdf_page_annotations(
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
 
-fn encode_base64_std(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-fn extract_stamp_ap_png_base64(
-    doc: &lopdf::Document,
-    annot_dict: &lopdf::Dictionary,
-) -> Option<String> {
+/// Whether a stamp is drawn with a picture in plain colours.
+fn stamp_has_picture(doc: &lopdf::Document, annot_dict: &lopdf::Dictionary) -> Option<bool> {
     let ap_dict = match annot_dict.get(b"AP").ok()? {
         lopdf::Object::Dictionary(d) => d,
         lopdf::Object::Reference(r) => doc.get_dictionary(*r).ok()?,
@@ -2785,61 +2634,13 @@ fn extract_stamp_ap_png_base64(
         }
         let w = u32::try_from(img_stream.dict.get(b"Width").ok()?.as_i64().ok()?).ok()?;
         let h = u32::try_from(img_stream.dict.get(b"Height").ok()?.as_i64().ok()?).ok()?;
-        if w == 0 || h == 0 || w > 4096 || h > 4096 {
-            continue;
-        }
-        let rgb = img_stream
-            .decompressed_content()
-            .unwrap_or_else(|_| img_stream.content.clone());
-        let px_count = usize::try_from(w).ok()?.checked_mul(usize::try_from(h).ok()?)?;
-        if rgb.len() != px_count.checked_mul(3)? {
-            continue;
-        }
-        let alpha_opt: Option<Vec<u8>> = img_stream.dict.get(b"SMask").ok().and_then(|sm| {
-            let sm_obj = match sm {
-                lopdf::Object::Reference(r) => doc.get_object(*r).ok()?,
-                other => other,
-            };
-            let lopdf::Object::Stream(sm_stream) = sm_obj else {
-                return None;
-            };
-            let bytes = sm_stream
-                .decompressed_content()
-                .unwrap_or_else(|_| sm_stream.content.clone());
-            if bytes.len() == px_count {
-                Some(bytes)
-            } else {
-                None
-            }
-        });
-
-        let mut rgba = Vec::with_capacity(px_count.saturating_mul(4));
-        for i in 0..px_count {
-            let base = i * 3;
-            rgba.push(rgb[base]);
-            rgba.push(rgb[base + 1]);
-            rgba.push(rgb[base + 2]);
-            rgba.push(alpha_opt.as_ref().map_or(255u8, |a| a[i]));
-        }
-
-        let mut png_bytes = Vec::new();
-        let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
-        if image::ImageEncoder::write_image(
-            encoder,
-            &rgba,
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        )
-        .is_ok()
-        {
-            return Some(encode_base64_std(&png_bytes));
+        if (1..=4096).contains(&w) && (1..=4096).contains(&h) {
+            return Some(true);
         }
     }
-    None
+    Some(false)
 }
 
-        let mut stamp_png_base64: Option<String> = None;
         let kind = match subtype.as_str() {
             "Highlight" => "highlight",
             "Underline" => "underline",
@@ -2851,8 +2652,7 @@ fn extract_stamp_ap_png_base64(
             "FreeText" => "freeText",
             "Text" => "note",
             "Stamp" => {
-                if let Some(b64) = extract_stamp_ap_png_base64(&doc, dict) {
-                    stamp_png_base64 = Some(b64);
+                if stamp_has_picture(doc, dict) == Some(true) {
                     "image"
                 } else {
                     all_supported = false;
@@ -3021,15 +2821,14 @@ fn extract_stamp_ap_png_base64(
             direction: meta_str("direction"),
             line_height: meta_f64("lineHeight"),
             arrow_end: meta_bool("arrowEnd").or(arrow_end),
-            stamp_png_base64,
         });
     }
 
-    Ok(PdfPageAnnotationInspection {
+    PdfPageAnnotationInspection {
         page_index,
         all_supported,
         annotations: out,
-    })
+    }
 }
 
 #[must_use]
@@ -3377,7 +3176,6 @@ mod tests {
             .find(|b| b.text.contains("Original First Line"))
             .ok_or("missing Original First Line block")?;
         assert!(!first_block.object_indices.is_empty());
-        assert_eq!(first_block.bg_color, "#ffffff");
 
         actor.close_document("blocks-test".to_owned());
         std::fs::remove_dir_all(&dir)?;
@@ -3793,15 +3591,73 @@ mod tests {
         assert_eq!(inspected.annotations[3].kind, "ink");
         assert_eq!(inspected.annotations[3].points.len(), 3);
         assert_eq!(inspected.annotations[4].kind, "image");
-        assert!(
-            inspected.annotations[4]
-                .stamp_png_base64
-                .as_deref()
-                .is_some_and(|s| s.starts_with("iVBORw0KGgo")),
-            "Stamp /AP /N RGB+SMask must round-trip as base64 PNG"
-        );
 
         actor.close_document("v052-doc".to_owned());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn notes_are_read_once_for_each_version_of_a_file() -> Result<(), Box<dyn std::error::Error>> {
+        use lopdf::{Document, Object, dictionary};
+
+        let Some(actor) = shared_test_actor()? else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!("pinpane_pdf_notes_{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let write = |name: &str, notes: [&str; 2]| -> Result<PathBuf, Box<dyn std::error::Error>> {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let kids: Vec<Object> = notes
+                .iter()
+                .map(|text| {
+                    let note = doc.add_object(dictionary! {
+                        "Type" => "Annot",
+                        "Subtype" => "Text",
+                        "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+                        "Contents" => Object::string_literal(*text),
+                    });
+                    Object::Reference(doc.add_object(dictionary! {
+                        "Type" => "Page",
+                        "Parent" => pages_id,
+                        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                        "CropBox" => vec![0.into(), 0.into(), 300.into(), 500.into()],
+                        "Rotate" => 90,
+                        "Annots" => vec![Object::Reference(note)],
+                    }))
+                })
+                .collect();
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 2, "Kids" => kids }),
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let path = dir.join(name);
+            doc.save(&path)?;
+            Ok(path)
+        };
+        let id = || "notes-doc".to_owned();
+        let note = |page| -> DocResult<Option<String>> {
+            let mut read = actor.inspect_page_annotations(id(), page)?;
+            Ok(read.annotations.pop().and_then(|a| a.text))
+        };
+
+        let first = write("first.pdf", ["one", "two"])?;
+        let meta = actor.open_document(id(), first.clone())?;
+        let size = &meta.page_dimensions[1];
+        assert_eq!((size.width_pt, size.height_pt), (500.0, 300.0), "the page as it is shown");
+        assert_eq!(note(0)?.as_deref(), Some("one"));
+        std::fs::remove_file(&first)?;
+        assert_eq!(note(1)?.as_deref(), Some("two"), "the file is not read again");
+        assert!(actor.inspect_page_annotations(id(), 9)?.annotations.is_empty());
+
+        // An edited or redacted copy must never show what the one before it said.
+        actor.open_document(id(), write("edited.pdf", ["changed", "two"])?)?;
+        assert_eq!(note(0)?.as_deref(), Some("changed"));
+        actor.close_document(id());
+        assert!(note(0).is_err());
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

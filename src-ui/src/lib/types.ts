@@ -445,7 +445,6 @@ export interface PdfAnnotation {
   points?: PdfPoint[];
   text?: string | null;
   fontSize?: number | null;
-  stampPngBase64?: string | null;
   fillColor?: string | null;
   borderColor?: string | null;
   fontFamily?: string | null;
@@ -554,11 +553,8 @@ export interface PdfTextBlock {
   origFontName?: string | null;
   bold: boolean;
   italic: boolean;
-  color: string;
-  bgColor: string;
   isRtl: boolean;
   objectIndices: number[];
-  needsBackgroundPatch: boolean;
   pdfRect?: [number, number, number, number] | null;
   baselineYPt?: number | null;
   originXPt?: number | null;
