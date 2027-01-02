@@ -1050,18 +1050,43 @@ fn reading_lines(mut glyphs: Vec<Glyph>) -> Vec<Vec<Glyph>> {
     turn_shapes(&mut glyphs);
     let has_arabic = glyphs.iter().any(|g| is_arabic_letter(g.c));
     let mut lines: Vec<Vec<Glyph>> = Vec::new();
+    let mut loose = Vec::new();
     for line in glyphs.split(|g| g.c == '\n') {
         // A cut word keeps its mark; every other sign without a shape goes.
         let line = line.iter().filter(|g| g.c == WORD_CUT || !(g.c == '\r' || is_noise(g.c)));
-        let line: Vec<Glyph> = line.copied().collect();
-        let is_joined = has_arabic && lines.last_mut().is_some_and(|last| joins(last, &line));
-        if !is_joined {
-            lines.push(line);
+        let mut line: Vec<Glyph> = line.copied().collect();
+        if has_arabic {
+            let signs = leading_marks(&mut line);
+            if !signs.is_empty() {
+                loose.extend(signs);
+                if line.is_empty() {
+                    continue;
+                }
+            }
+            // What was added may reach the part before it.
+            while lines.last_mut().is_some_and(|last| joins(last, &line)) {
+                line = lines.pop().unwrap_or_default();
+            }
+        }
+        lines.push(line);
+    }
+    for line in &mut lines {
+        untuck_alefs(line);
+        turn_words(line);
+        settle_marks(line);
+    }
+    for mark in loose {
+        let from = |line: &[Glyph]| {
+            let letters = line.iter().filter(|g| is_arabic_letter(g.c) && is_level(g, &mark));
+            letters.map(|g| apart(g, &mark)).fold(f32::INFINITY, f32::min)
+        };
+        let line = lines.iter_mut().min_by(|a, b| from(a).total_cmp(&from(b)));
+        match line.filter(|line| from(line).is_finite()) {
+            Some(line) => settle(line, mark),
+            None => lines.push(vec![mark]),
         }
     }
     for line in &mut lines {
-        turn_words(line);
-        settle_marks(line);
         // Also on a page of English alone, when the file as a whole reads from the right.
         straighten_latin(line);
         if has_arabic {
@@ -1080,8 +1105,19 @@ fn extent(line: &[Glyph]) -> Option<(f32, f32)> {
     Some(seen.fold((first.left, first.right), |(l, r), g| (l.min(g.left), r.max(g.right))))
 }
 
+/// Takes the signs a part of a line starts with: drawn on their own, they often come with another
+/// part than their letter.
+fn leading_marks(line: &mut Vec<Glyph>) -> Vec<Glyph> {
+    let is_sign = |g: &Glyph| is_arabic_mark(g.c) || g.c.is_whitespace();
+    let end = line.iter().position(|g| !is_sign(g)).unwrap_or(line.len());
+    if !line[..end].iter().any(|g| is_arabic_mark(g.c)) {
+        return Vec::new();
+    }
+    line.drain(..end).filter(|g| is_arabic_mark(g.c)).collect()
+}
+
 /// PDFium breaks a line where the font changes and may hand over its left half first. Adds `next`
-/// to `line` on the side it belongs to when it is such a half.
+/// to `line` on the side it belongs to when it is such a half, or in the hole it left.
 fn joins(line: &mut Vec<Glyph>, next: &[Glyph]) -> bool {
     let (Some((left, right)), Some((from, to))) = (extent(line), extent(next)) else { return false };
     let (Some(a), Some(b)) = (line.iter().find(|g| is_arabic_letter(g.c)).or(line.first()), next.first())
@@ -1090,14 +1126,19 @@ fn joins(line: &mut Vec<Glyph>, next: &[Glyph]) -> bool {
     };
     let size = a.size.max(b.size);
     let gap = (from - right).max(left - to);
-    if (a.baseline() - b.baseline()).abs() > size * 0.1 || !(-size * 0.3..size).contains(&gap) {
+    if (a.baseline() - b.baseline()).abs() > size * 0.1 {
         return false;
+    }
+    if !(-size * 0.3..size).contains(&gap) {
+        return fills(line, next, (from, to), size);
     }
     let arabic = line.iter().chain(next).filter(|g| is_arabic_letter(g.c)).count();
     let latin = line.iter().chain(next).filter(|g| g.c.is_ascii_alphabetic()).count();
     let is_after = (from >= left) == (arabic < latin);
     let space = Glyph { c: ' ', ..*b };
-    let between = (gap > size * SPACE).then_some(space);
+    let (first, second) = if is_after { (&line[..], next) } else { (next, &line[..]) };
+    let has_space = first.last().into_iter().chain(second.first()).any(|g| g.c.is_whitespace());
+    let between = (gap > size * SPACE && !has_space).then_some(space);
     if is_after {
         line.extend(between.into_iter().chain(next.iter().copied()));
     } else {
@@ -1106,11 +1147,55 @@ fn joins(line: &mut Vec<Glyph>, next: &[Glyph]) -> bool {
     true
 }
 
+/// Puts `next`, which reaches from `from` to `to`, in the hole of an Arabic line that it fills.
+fn fills(line: &mut Vec<Glyph>, next: &[Glyph], (from, to): (f32, f32), size: f32) -> bool {
+    let near = -size * 0.3..size;
+    let is_shape = |g: &Glyph| !g.c.is_whitespace();
+    // A number before the hole ends away from it: it reads from the left.
+    let rights = line.iter().filter(|g| is_shape(g)).map(|g| g.left).filter(|left| near.contains(&(left - to)));
+    let Some(right) = rights.min_by(f32::total_cmp) else { return false };
+    let Some((start, end)) = (0..line.len()).filter(|&i| is_shape(&line[i])).find_map(|i| {
+        let j = i + 1 + line[i + 1..].iter().position(is_shape)?;
+        (line[i].left - to >= near.start && near.contains(&(from - line[j].right))).then_some((i + 1, j))
+    }) else {
+        return false;
+    };
+    let space = |gap: f32| (gap > size * SPACE).then_some(Glyph { c: ' ', ..next[0] });
+    let (before, after) = (space(right - to), space(from - line[end].right));
+    let shapes = next.iter().position(is_shape).unwrap_or(0)..next.iter().rposition(is_shape).map_or(0, |i| i + 1);
+    line.splice(start..end, before.into_iter().chain(next[shapes].iter().copied()).chain(after));
+    true
+}
+
 /// Less than this between two letters, in letter heights, is no space.
 const SPACE: f32 = 0.12;
 
 const fn is_arabic_mark(c: char) -> bool {
     matches!(c, '\u{064B}'..='\u{0655}' | '\u{0670}')
+}
+
+/// An alef drawn under the tail of the letter before it starts further right than that letter.
+/// PDFium hands it over first, often with a space that is not there.
+fn untuck_alefs(line: &mut Vec<Glyph>) {
+    let mut at = 1;
+    while at < line.len() {
+        let (alef, tail) = (line[at - 1], line[at]);
+        if matches!(alef.c, 'ا' | 'أ' | 'إ' | 'آ')
+            && matches!(tail.c, 'ر' | 'ز' | 'و' | 'ؤ')
+            && tail.left <= alef.left
+            && tail.right > alef.right
+        {
+            line.swap(at - 1, at);
+            if at > 2
+                && line[at - 2].c.is_whitespace()
+                && is_arabic_letter(line[at - 3].c)
+                && line[at - 3].left - tail.right < tail.size * SPACE
+            {
+                line.remove(at - 2);
+            }
+        }
+        at += 1;
+    }
 }
 
 /// PDFium does not see that a word reads from the right when its leftmost letter is stored as a
@@ -1169,16 +1254,24 @@ fn settle_marks(line: &mut Vec<Glyph>) {
         }
     }
     for mark in loose {
-        let middle = f32::midpoint(mark.left, mark.right);
-        let from = |g: &Glyph| (f32::midpoint(g.left, g.right) - middle).abs();
-        let letter = (0..line.len())
-            .filter(|&i| is_arabic_letter(line[i].c))
-            .min_by(|&a, &b| from(&line[a]).total_cmp(&from(&line[b])));
-        let place = letter.map_or(0, |i| {
-            i + 1 + line[i + 1..].iter().take_while(|g| is_arabic_mark(g.c)).count()
-        });
-        line.insert(place, mark);
+        settle(line, mark);
     }
+}
+
+/// How far the middles of two letters are from each other.
+fn apart(a: &Glyph, b: &Glyph) -> f32 {
+    (f32::midpoint(a.left, a.right) - f32::midpoint(b.left, b.right)).abs()
+}
+
+/// Puts a sign after the letter it stands on.
+fn settle(line: &mut Vec<Glyph>, mark: Glyph) {
+    let letter = (0..line.len())
+        .filter(|&i| is_arabic_letter(line[i].c))
+        .min_by(|&a, &b| apart(&line[a], &mark).total_cmp(&apart(&line[b], &mark)));
+    let place = letter.map_or(0, |i| {
+        i + 1 + line[i + 1..].iter().take_while(|g| is_arabic_mark(g.c)).count()
+    });
+    line.insert(place, mark);
 }
 
 /// In Arabic files PDFium also turns whole English lines around, word by word.
@@ -3343,6 +3436,32 @@ mod tests {
         assert_eq!(read(&loose), "حو\u{651} ل ب");
         let torn = [('و', 7), (' ', 7), ('\u{651}', 7), (' ', 6), ('ل', 6)];
         assert_eq!(read(&torn), "و\u{651}ل");
+        // A sign that came apart from its line, before it or after it, goes to the letter below it,
+        // not to one of the half it came with.
+        let words = [(' ', 0), ('ي', 20), (' ', 0), ('ه', 18), ('\n', 0), ('م', 15), ('ا', 14), (' ', 0), ('ب', 11)];
+        let mut before = vec![('\u{64B}', 14), (' ', 0)];
+        before.extend(words);
+        assert_eq!(read(&before), "ي ه ما\u{64B} ب");
+        let mut after = words.to_vec();
+        after.extend([('\n', 0), (' ', 0), ('\u{64B}', 14)]);
+        assert_eq!(read(&after), "ي ه ما\u{64B} ب");
+        // The middle of a line came last, and the two halves of another before what joins them.
+        let middle = [('ي', 20), (' ', 0), ('ب', 10), ('\n', 0), ('م', 17), ('ا', 16), (' ', 0), ('ه', 13)];
+        assert_eq!(read(&middle), "ي ما ه ب");
+        let number = [('2', 19), ('0', 20), (' ', 0), ('ب', 10), ('\n', 0), ('م', 16), ('ا', 15), (' ', 0), ('ه', 13)];
+        assert_eq!(read(&number), "20 ما ه ب");
+        // A hole as wide as a column is not one that a word left.
+        let cells = [('ي', 60), (' ', 0), ('ب', 10), ('\n', 0), ('م', 35)];
+        assert_eq!(read(&cells), "ي ب\nم");
+        let bridge = [('ي', 50), ('\n', 0), ('ب', 10), ('\n', 0), ('م', 40), (' ', 0), ('ه', 30), (' ', 0), ('ن', 20)];
+        assert_eq!(read(&bridge), "ي م ه ن ب");
+        // An alef drawn under the tail of the letter before it: PDFium hands it over first.
+        let wide = |c, x: f32, width: f32| {
+            Glyph { c, at: Some((x, 7.0)), left: x, right: x + width, size: 10.0, index: 0 }
+        };
+        let tucked = [wide('د', 30.0, 4.0), wide(' ', 30.0, 0.0), wide('ا', 27.0, 2.5), wide('ر', 26.0, 4.5), wide('س', 20.0, 6.0)];
+        let tucked = reading_lines(tucked.to_vec());
+        assert_eq!(tucked[0].iter().map(|g| g.c).collect::<String>(), "دراس");
         // The left half of a line came first.
         let halves = [('ة', 3), ('\n', 0), ('ك', 9), ('ي', 4)];
         assert_eq!(read(&halves), "كية");
