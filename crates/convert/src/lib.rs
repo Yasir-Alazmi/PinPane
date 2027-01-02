@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use doc_core::{DocError, DocResult};
 use engine_pdf::PdfActorHandle;
 use engine_sheet::{
-    decode_csv_bytes, inspect_spreadsheet, read_sheet_window, rows_to_csv, rows_to_markdown,
-    sheets_to_xlsx,
+    decode_csv_bytes, read_all_sheets, rows_to_csv, rows_to_markdown, sheets_to_xlsx,
 };
 use serde::{Deserialize, Serialize};
 
@@ -568,16 +567,7 @@ fn pdf_images(
 }
 
 fn read_sheets(src: &Path, progress: &mut Progress<'_>) -> DocResult<Vec<SheetRows>> {
-    let names = inspect_spreadsheet("convert", src)?.sheet_names;
-    let total = names.len();
-    let mut sheets = Vec::with_capacity(total);
-    for (done, name) in names.into_iter().enumerate() {
-        step(progress, done, total)?;
-        let rows = read_sheet_window(src, Some(&name), 0, usize::MAX)?.rows;
-        sheets.push((name, rows));
-    }
-    step(progress, total, total)?;
-    Ok(sheets)
+    read_all_sheets(src, |done, total| step(progress, done, total))
 }
 
 fn sheets_markdown(sheets: &[SheetRows]) -> String {

@@ -126,6 +126,7 @@ export interface UiStrings {
   copiedCell: string;
   copiedSelection: string;
   loadingSheet: string;
+  sheetTooLarge: string;
   emptySelection: string;
   rangeStats: (count: number, sum: string, avg: string) => string;
 

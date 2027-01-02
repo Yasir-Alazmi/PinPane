@@ -63,6 +63,7 @@
   let manualRtlOverride = $state<boolean | null>(null);
   let scrollTop = $state(0);
   let windowData = $state<SheetWindow | null>(null);
+  let loadError = $state<string | null>(null);
   let frozenRow1 = $state<string[] | null>(null);
   // What the cells look like; `rows` and `frozenRow1` stay plain for sums, copying and the inspector.
   let frozenShown1 = $state<string[]>([]);
@@ -115,6 +116,7 @@
     selectionFocus = null;
     frozenRow1 = null;
     windowData = null;
+    loadError = null;
 
     // Only restore saved tab scroll on initial/tab switch; sheet changes reset to top.
     const savedScroll = docChanged ? untrack(() => tab.scrollTop ?? 0) : 0;
@@ -146,6 +148,7 @@
       .then((res) => {
         if (cancelled) return;
         windowData = res;
+        loadError = null;
         if (res.startRow === 0 && res.rows.length > 0) {
           frozenRow1 = res.rows[0];
           frozenShown1 = shownCells(res)[0];
@@ -160,8 +163,10 @@
           });
         }
       })
-      .catch(() => {
-        if (!cancelled) pendingRestoreScroll = null;
+      .catch((err) => {
+        if (cancelled) return;
+        pendingRestoreScroll = null;
+        loadError = String(err).includes('SHEET_TOO_LARGE:') ? strings.sheetTooLarge : strings.quickErrorGeneric;
       });
     return () => {
       cancelled = true;
@@ -684,6 +689,9 @@
       class="flex-1 min-h-0 overflow-auto relative focus:outline-none"
       style="overscroll-behavior: contain; background-color: var(--pin-canvas);"
     >
+      {#if loadError}
+        <p role="alert" class="sticky start-0 top-0 z-40 m-0 p-3 text-xs" style="background-color: var(--pin-chrome); color: var(--pin-text);">{loadError}</p>
+      {/if}
       {#if windowData}
         <table class="border-collapse text-xs mono-data w-max min-w-full table-fixed">
           <colgroup>
@@ -804,7 +812,7 @@
             {/if}
           </tbody>
         </table>
-      {:else}
+      {:else if !loadError}
         <div class="p-6 text-xs" style="color: var(--pin-text-subtle);">{strings.loadingSheet}</div>
       {/if}
     </div>

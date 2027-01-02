@@ -1,4 +1,6 @@
 mod cell_format;
+mod cells;
+mod limits;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -6,10 +8,9 @@ use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use calamine::{
-    CellType, Data, DataRef, ExcelDateTime, Range, Reader, ReaderRef, Sheets, open_workbook_auto,
-};
+use calamine::{Data, DataRef, ExcelDateTime, Reader, Sheets, XlsxError};
 use cell_format::CellFormat;
+use cells::{MAX_PADDED_CELLS, MAX_WINDOW_BYTES, MAX_WORKBOOK_BYTES, SheetCells};
 use doc_core::{
     ArchivePolicy, DocError, DocResult, DocumentFormat, DocumentMeta, FileFingerprint,
     SafeArchiveGuard, SheetWindow,
@@ -32,6 +33,30 @@ const ODS_POLICY: ArchivePolicy = ArchivePolicy {
 };
 
 type Workbook = Sheets<BufReader<fs::File>>;
+
+/// The only way a workbook is opened: nothing is read before its size is known to be safe.
+fn open_workbook(format: DocumentFormat, path: &Path) -> DocResult<Workbook> {
+    check_archive(format, path)?;
+    let failed = |err: calamine::Error| DocError::CorruptedDocument {
+        detail: format!("failed opening workbook: {err}"),
+    };
+    let is_xlsb =
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("xlsb"));
+    match format {
+        DocumentFormat::Ods => {
+            limits::check_ods(path)?;
+            calamine::open_workbook(path).map(Sheets::Ods).map_err(|err| failed(err.into()))
+        }
+        DocumentFormat::Xls => {
+            limits::check_xls(path)?;
+            calamine::open_workbook(path).map(Sheets::Xls).map_err(|err| failed(err.into()))
+        }
+        _ if is_xlsb => {
+            calamine::open_workbook(path).map(Sheets::Xlsb).map_err(|err| failed(err.into()))
+        }
+        _ => calamine::open_workbook(path).map(Sheets::Xlsx).map_err(|err| failed(err.into())),
+    }
+}
 
 fn check_archive(format: DocumentFormat, path: &Path) -> DocResult<()> {
     let guard = match format {
@@ -67,11 +92,8 @@ struct ParsedSheetEntry {
     sheet_name: String,
     path: PathBuf,
     fingerprint: FileFingerprint,
-    sheet_names: Vec<String>,
-    total_cols: usize,
-    rows: Arc<Vec<Vec<String>>>,
+    cells: Arc<SheetCells>,
     formats: Arc<SheetFormats>,
-    is_rtl_hint: bool,
     estimated_bytes: usize,
 }
 
@@ -145,8 +167,6 @@ pub fn inspect_spreadsheet_cached(
             .to_owned(),
     })?;
 
-    check_archive(format, path)?;
-
     let file_size_bytes = fs::metadata(path)?.len();
     let title = path
         .file_name()
@@ -161,23 +181,23 @@ pub fn inspect_spreadsheet_cached(
             path: path.to_string_lossy().into_owned(),
             title,
             format,
-            page_count: entry.rows.len().max(1),
-            sheet_names: entry.sheet_names,
-            is_rtl_hint: entry.is_rtl_hint,
+            page_count: entry.cells.height.max(1),
+            sheet_names: vec!["CSV".to_owned()],
+            is_rtl_hint: entry.cells.is_rtl,
             file_size_bytes,
             page_dimensions: Vec::new(),
         });
     }
 
-    let workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening workbook: {err}"),
-    })?;
+    let fingerprint = FileFingerprint::capture(path)?;
+    let mut workbook = open_workbook(format, path)?;
     let sheet_names = workbook.sheet_names();
     let mut is_rtl_hint = false;
     if let Some(first) = sheet_names.first()
-        && let Ok(entry) = load_workbook_sheet_cached(cache, doc_id, path, first, &sheet_names)
+        && let Ok(entry) =
+            load_workbook_sheet(cache, doc_id, path, fingerprint, &mut workbook, first)
     {
-        is_rtl_hint = entry.is_rtl_hint;
+        is_rtl_hint = entry.cells.is_rtl;
     }
 
     Ok(DocumentMeta {
@@ -212,46 +232,42 @@ pub fn read_sheet_window_cached(
 
     if format == DocumentFormat::Csv {
         let entry = load_csv_cached(cache, doc_id, path)?;
-        return Ok(slice_entry_window(&entry, start_row, limit));
+        return slice_entry_window(&entry, start_row, limit);
     }
 
     // Checking inflates the whole archive: too slow for every scroll, and cached rows no longer read it.
     if let Some(name) = sheet_name
         && let Some(cached) = cache.get_valid(doc_id, name, path)
     {
-        return Ok(slice_entry_window(&cached, start_row, limit));
+        return slice_entry_window(&cached, start_row, limit);
     }
 
-    check_archive(format, path)?;
-
-    let target_name = match sheet_name {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => {
-            let wb = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-                detail: format!("failed inspecting sheets: {err}"),
-            })?;
-            wb.sheet_names()
-                .into_iter()
-                .next()
-                .ok_or_else(|| DocError::CorruptedDocument {
-                    detail: "workbook contains no worksheets".to_owned(),
-                })?
-        }
-    };
-
-    let wb = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening workbook: {err}"),
-    })?;
-    let all_names = wb.sheet_names();
-    let entry = load_workbook_sheet_cached(cache, doc_id, path, &target_name, &all_names)?;
-    Ok(slice_entry_window(&entry, start_row, limit))
+    let fingerprint = FileFingerprint::capture(path)?;
+    let mut workbook = open_workbook(format, path)?;
+    let target_name = sheet_or_first(&workbook, sheet_name)?;
+    let entry =
+        load_workbook_sheet(cache, doc_id, path, fingerprint, &mut workbook, &target_name)?;
+    slice_entry_window(&entry, start_row, limit)
 }
 
-fn slice_entry_window(entry: &ParsedSheetEntry, start_row: usize, limit: usize) -> SheetWindow {
-    let total_rows = entry.rows.len();
+fn sheet_or_first(workbook: &Workbook, sheet_name: Option<&str>) -> DocResult<String> {
+    match sheet_name {
+        Some(name) if !name.is_empty() => Ok(name.to_owned()),
+        _ => workbook.sheet_names().into_iter().next().ok_or_else(|| DocError::CorruptedDocument {
+            detail: "workbook contains no worksheets".to_owned(),
+        }),
+    }
+}
+
+fn slice_entry_window(
+    entry: &ParsedSheetEntry,
+    start_row: usize,
+    limit: usize,
+) -> DocResult<SheetWindow> {
+    let total_rows = entry.cells.height;
     let clamped_start = start_row.min(total_rows);
     let end = clamped_start.saturating_add(limit).min(total_rows);
-    let rows = entry.rows[clamped_start..end].to_vec();
+    let rows = entry.cells.rows(clamped_start..end, &mut { MAX_WINDOW_BYTES })?;
     let mut formatted = Vec::new();
     let cells = &entry.formats.cells;
     let first = cells.partition_point(|cell| (cell.row as usize) < clamped_start);
@@ -264,15 +280,15 @@ fn slice_entry_window(entry: &ParsedSheetEntry, start_row: usize, limit: usize) 
             formatted.push((offset, col, text));
         }
     }
-    SheetWindow {
+    Ok(SheetWindow {
         sheet_name: entry.sheet_name.clone(),
         total_rows,
-        total_cols: entry.total_cols,
+        total_cols: entry.cells.width,
         start_row: clamped_start,
         rows,
         formatted,
-        is_rtl_hint: entry.is_rtl_hint,
-    }
+        is_rtl_hint: entry.cells.is_rtl,
+    })
 }
 
 fn load_csv_cached(
@@ -302,25 +318,16 @@ fn load_csv_cached(
         .delimiter(delimiter)
         .from_reader(Cursor::new(decoded.as_bytes()));
 
-    let mut total_cols: usize = 0;
-    let mut rows = Vec::new();
-    let mut rtl_detected = false;
-    let mut est_bytes: usize = 0;
-
+    let mut cells = SheetCells::default();
     for record_res in reader.records() {
         let record = record_res.map_err(|err| DocError::CorruptedDocument {
             detail: format!("malformed CSV record: {err}"),
         })?;
-        total_cols = total_cols.max(record.len());
-        let mut row_vec = Vec::with_capacity(record.len());
-        for cell in &record {
-            if !rtl_detected && contains_arabic_or_hebrew(cell) {
-                rtl_detected = true;
-            }
-            est_bytes = est_bytes.saturating_add(cell.len().saturating_add(24));
-            row_vec.push(cell.to_owned());
+        for (col, text) in (0u32..).zip(&record) {
+            cells.push(u32::try_from(cells.height).map_err(|_| limits::too_large())?, col, text);
         }
-        rows.push(row_vec);
+        cells.width = cells.width.max(record.len());
+        cells.height += 1;
     }
 
     let entry = ParsedSheetEntry {
@@ -328,191 +335,160 @@ fn load_csv_cached(
         sheet_name: "CSV".to_owned(),
         path: path.to_path_buf(),
         fingerprint,
-        sheet_names: vec!["CSV".to_owned()],
-        total_cols,
-        rows: Arc::new(rows),
+        estimated_bytes: cells.bytes(),
+        cells: Arc::new(cells),
         formats: Arc::default(),
-        is_rtl_hint: rtl_detected,
-        estimated_bytes: est_bytes,
     };
     cache.insert(entry.clone());
     Ok(entry)
 }
 
-fn load_workbook_sheet_cached(
+fn load_workbook_sheet(
     cache: &SheetReadCache,
     doc_id: &str,
     path: &Path,
+    fingerprint: FileFingerprint,
+    workbook: &mut Workbook,
     sheet_name: &str,
-    sheet_names: &[String],
 ) -> DocResult<ParsedSheetEntry> {
-    if let Some(hit) = cache.get_valid(doc_id, sheet_name, path) {
-        return Ok(hit);
-    }
-    let fingerprint = FileFingerprint::capture(path)?;
-    let mut workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening workbook: {err}"),
-    })?;
-    let failed = |err: calamine::Error| DocError::EngineFailure {
-        detail: format!("failed reading sheet '{sheet_name}': {err}"),
-    };
-    let (total_cols, rows, formats) = if matches!(workbook, Sheets::Xls(_) | Sheets::Ods(_)) {
-        // The library has no `worksheet_range_ref` for these two: calling it panics.
-        let range = workbook.worksheet_range(sheet_name).map_err(failed)?;
-        (range.width(), text_rows(&range, format_calamine_cell), SheetFormats::default())
-    } else {
-        let (range, formats) = match read_formatted_sheet(&mut workbook, sheet_name) {
-            Some(read) => read,
-            None => {
-                let range = workbook.worksheet_range_ref(sheet_name).map_err(failed)?;
-                (range, SheetFormats::default())
-            }
-        };
-        let rows = text_rows(&range, |cell| match cell {
-            DataRef::SharedString(text) => (*text).to_owned(),
-            other => format_calamine_cell(&other.clone().into()),
-        });
-        (range.width(), rows, formats)
-    };
-
-    let mut rtl_detected = false;
-    let mut est_bytes = formats.cells.len().saturating_mul(size_of::<FormattedCell>());
-    for text in rows.iter().flatten() {
-        rtl_detected = rtl_detected || contains_arabic_or_hebrew(text);
-        est_bytes = est_bytes.saturating_add(text.len().saturating_add(24));
-    }
-
+    let (cells, formats) = read_sheet(workbook, sheet_name)?;
+    let formats_bytes = formats.cells.len().saturating_mul(size_of::<FormattedCell>());
     let entry = ParsedSheetEntry {
         doc_id: doc_id.to_owned(),
         sheet_name: sheet_name.to_owned(),
         path: path.to_path_buf(),
         fingerprint,
-        sheet_names: sheet_names.to_vec(),
-        total_cols,
-        rows: Arc::new(rows),
+        estimated_bytes: cells.bytes().saturating_add(formats_bytes),
+        cells: Arc::new(cells),
         formats: Arc::new(formats),
-        is_rtl_hint: rtl_detected,
-        estimated_bytes: est_bytes,
     };
     cache.insert(entry.clone());
     Ok(entry)
 }
 
-fn text_rows<T: CellType>(range: &Range<T>, text: impl Fn(&T) -> String) -> Vec<Vec<String>> {
-    range.rows().map(|row| row.iter().map(&text).collect()).collect()
-}
-
-/// Values and format codes in one pass over the sheet. `None` when the file is not XLSX or the
-/// sheet cannot be read this way; the plain reader then decides what to report.
-fn read_formatted_sheet<'a>(
-    workbook: &'a mut Workbook,
-    sheet_name: &str,
-) -> Option<(Range<DataRef<'a>>, SheetFormats)> {
-    let Sheets::Xlsx(xlsx) = workbook else {
-        return None;
+/// The used cells of a sheet, and for XLSX the format codes, in one pass.
+fn read_sheet(workbook: &mut Workbook, sheet_name: &str) -> DocResult<(SheetCells, SheetFormats)> {
+    let failed = |err: calamine::Error| DocError::EngineFailure {
+        detail: format!("failed reading sheet '{sheet_name}': {err}"),
     };
-    let is_1904 = xlsx.has_1904_epoch();
-    let mut reader = xlsx.worksheet_cells_reader(sheet_name).ok()?;
-
-    let mut formats = Vec::new();
-    let format_of_style: Vec<Option<u16>> = reader
-        .styles()
-        .iter()
-        .map(|style| {
-            let format = CellFormat::parse(&style.number_format.as_ref()?.format_code)?;
-            let index = u16::try_from(formats.len()).ok()?;
-            formats.push(format);
-            Some(index)
-        })
-        .collect();
-
-    let mut cells = Vec::new();
-    let mut formatted = Vec::new();
-    while let Some((cell, style)) = reader.next_cell_with_style_id().ok()? {
-        let value = match cell.get_value() {
-            DataRef::Empty => continue,
-            DataRef::Int(n) => Some(*n as f64),
-            DataRef::Float(n) => Some(*n),
-            DataRef::DateTime(date) => Some(date.as_f64()),
-            _ => None,
-        };
-        if let Some(value) = value
-            && let Some(&Some(format)) = format_of_style.get(style)
-        {
-            let (row, col) = cell.get_position();
-            formatted.push(FormattedCell { row, col: u16::try_from(col).ok()?, format, value });
+    let mut cells = SheetCells::default();
+    let mut formats = SheetFormats::default();
+    match workbook {
+        Sheets::Xlsx(xlsx) => {
+            formats.is_1904 = xlsx.has_1904_epoch();
+            let mut reader = match xlsx.worksheet_cells_reader(sheet_name) {
+                Ok(reader) => reader,
+                // A sheet that is only a chart has no cells.
+                Err(XlsxError::NotAWorksheet(_)) => return Ok((cells, formats)),
+                Err(err) => return Err(failed(err.into())),
+            };
+            let format_of_style: Vec<Option<u16>> = reader
+                .styles()
+                .iter()
+                .map(|style| {
+                    let format = CellFormat::parse(&style.number_format.as_ref()?.format_code)?;
+                    let index = u16::try_from(formats.formats.len()).ok()?;
+                    formats.formats.push(format);
+                    Some(index)
+                })
+                .collect();
+            while let Some((cell, style)) =
+                reader.next_cell_with_style_id().map_err(|err| failed(err.into()))?
+            {
+                let value = match cell.get_value() {
+                    DataRef::Int(n) => Some(*n as f64),
+                    DataRef::Float(n) => Some(*n),
+                    DataRef::DateTime(date) => Some(date.as_f64()),
+                    _ => None,
+                };
+                let (row, col) = cell.get_position();
+                if let Some(value) = value
+                    && let Some(&Some(format)) = format_of_style.get(style)
+                    && let Ok(col) = u16::try_from(col)
+                {
+                    formats.cells.push(FormattedCell { row, col, format, value });
+                }
+                push_cell(&mut cells, (row, col), cell.get_value());
+            }
         }
-        cells.push(cell);
+        Sheets::Xlsb(xlsb) => {
+            let mut reader =
+                xlsb.worksheet_cells_reader(sheet_name).map_err(|err| failed(err.into()))?;
+            while let Some(cell) = reader.next_cell().map_err(|err| failed(err.into()))? {
+                let (row, col) = cell.get_position();
+                if col as usize >= XLSX_MAX_COLS {
+                    return Err(DocError::CorruptedDocument {
+                        detail: format!("column {col} is outside the sheet"),
+                    });
+                }
+                push_cell(&mut cells, (row, col), cell.get_value());
+            }
+        }
+        // These two are built in full on opening, so `open_workbook` has checked their size.
+        Sheets::Xls(_) | Sheets::Ods(_) => {
+            let range = workbook.worksheet_range(sheet_name).map_err(failed)?;
+            let (count, text) = range.used_cells().fold((0, 0), |(count, text), (.., value)| {
+                let bytes = match value {
+                    Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.len(),
+                    _ => cells::NUMBER_BYTES,
+                };
+                (count + 1, text + bytes)
+            });
+            cells = SheetCells::with_capacity(count, text);
+            for (row, col, value) in range.used_cells() {
+                let (Ok(row), Ok(col)) = (u32::try_from(row), u32::try_from(col)) else {
+                    return Err(limits::too_large());
+                };
+                cells.push(row, col, &format_calamine_cell(value));
+            }
+        }
     }
 
     // The sheet starts at its first used cell, so positions are counted from there.
-    let range = Range::from_sparse(cells).ok()?;
-    let (first_row, first_col) = range.start().unwrap_or_default();
-    let first_col = u16::try_from(first_col).ok()?;
-    for cell in &mut formatted {
+    let (first_row, first_col) = cells.start_at_first_used();
+    for cell in &mut formats.cells {
         cell.row -= first_row;
-        cell.col -= first_col;
+        cell.col -= u16::try_from(first_col).unwrap_or_default();
     }
-    formatted.sort_by_key(|cell| cell.row);
-    formatted.shrink_to_fit();
-    Some((range, SheetFormats { formats, cells: formatted, is_1904 }))
+    formats.cells.sort_by_key(|cell| cell.row);
+    formats.cells.shrink_to_fit();
+    Ok((cells, formats))
 }
 
-/// Inspect workbook/CSV metadata after validating OOXML archives with `SafeArchiveGuard`.
-pub fn inspect_spreadsheet(doc_id: &str, path: &Path) -> DocResult<DocumentMeta> {
-    let format = DocumentFormat::from_path(path).ok_or_else(|| DocError::UnsupportedFormat {
-        extension: path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_owned(),
-    })?;
-
-    check_archive(format, path)?;
-
-    let file_size_bytes = fs::metadata(path)?.len();
-    let title = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Sheet")
-        .to_owned();
-
-    if format == DocumentFormat::Csv {
-        let sample = read_csv_window(path, 0, 20)?;
-        return Ok(DocumentMeta {
-            id: doc_id.to_owned(),
-            path: path.to_string_lossy().into_owned(),
-            title,
-            format,
-            page_count: sample.total_rows.max(1),
-            sheet_names: vec!["CSV".to_owned()],
-            is_rtl_hint: sample.is_rtl_hint,
-            file_size_bytes,
-            page_dimensions: Vec::new(),
-        });
+fn push_cell(cells: &mut SheetCells, (row, col): (u32, u32), value: &DataRef<'_>) {
+    match value {
+        DataRef::Empty => {}
+        DataRef::SharedString(text) => cells.push_shared(row, col, text),
+        other => cells.push(row, col, &format_calamine_cell(&other.clone().into())),
     }
+}
 
-    let workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening workbook: {err}"),
+/// Every sheet with all its rows. One limit covers them all, because all are kept together.
+pub fn read_all_sheets(
+    path: &Path,
+    mut on_progress: impl FnMut(usize, usize) -> DocResult<()>,
+) -> DocResult<Vec<(String, Vec<Vec<String>>)>> {
+    let format = DocumentFormat::from_path(path).ok_or_else(|| DocError::UnsupportedFormat {
+        extension: path.extension().and_then(|e| e.to_str()).unwrap_or("").to_owned(),
     })?;
-    let sheet_names = workbook.sheet_names();
-    let first_window = if let Some(first) = sheet_names.first() {
-        read_workbook_window(path, first, 0, 20).ok()
-    } else {
-        None
-    };
-
-    Ok(DocumentMeta {
-        id: doc_id.to_owned(),
-        path: path.to_string_lossy().into_owned(),
-        title,
-        format,
-        page_count: sheet_names.len().max(1),
-        sheet_names,
-        is_rtl_hint: first_window.as_ref().is_some_and(|w| w.is_rtl_hint),
-        file_size_bytes,
-        page_dimensions: Vec::new(),
-    })
+    if format == DocumentFormat::Csv {
+        on_progress(0, 1)?;
+        let rows = read_csv_window(path, 0, usize::MAX)?.rows;
+        on_progress(1, 1)?;
+        return Ok(vec![("CSV".to_owned(), rows)]);
+    }
+    let mut workbook = open_workbook(format, path)?;
+    let names = workbook.sheet_names();
+    let total = names.len();
+    let mut left = MAX_WORKBOOK_BYTES;
+    let mut sheets = Vec::with_capacity(total);
+    for (done, name) in names.into_iter().enumerate() {
+        on_progress(done, total)?;
+        let (cells, _) = read_sheet(&mut workbook, &name)?;
+        sheets.push((name, cells.rows(0..cells.height, &mut left)?));
+    }
+    on_progress(total, total)?;
+    Ok(sheets)
 }
 
 /// Read a virtualized row window (`start_row..start_row+limit`) from Excel/ODS or CSV.
@@ -534,67 +510,18 @@ pub fn read_sheet_window(
         return read_csv_window(path, start_row, limit);
     }
 
-    check_archive(format, path)?;
-
-    let target_name = match sheet_name {
-        Some(name) if !name.is_empty() => name.to_owned(),
-        _ => {
-            let wb = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-                detail: format!("failed inspecting sheets: {err}"),
-            })?;
-            wb.sheet_names()
-                .into_iter()
-                .next()
-                .ok_or_else(|| DocError::CorruptedDocument {
-                    detail: "workbook contains no worksheets".to_owned(),
-                })?
-        }
-    };
-
-    read_workbook_window(path, &target_name, start_row, limit)
-}
-
-fn read_workbook_window(
-    path: &Path,
-    sheet_name: &str,
-    start_row: usize,
-    limit: usize,
-) -> DocResult<SheetWindow> {
-    let mut workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
-        detail: format!("failed opening workbook: {err}"),
-    })?;
-
-    let range = workbook
-        .worksheet_range(sheet_name)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("failed reading sheet '{sheet_name}': {err}"),
-        })?;
-
-    let total_rows = range.height();
-    let total_cols = range.width();
-    let mut rows = Vec::with_capacity(limit.min(total_rows.saturating_sub(start_row)));
-    let mut rtl_detected = false;
-
-    for row in range.rows().skip(start_row).take(limit) {
-        let mut cells = Vec::with_capacity(row.len());
-        for cell in row {
-            let text = format_calamine_cell(cell);
-            if !rtl_detected && contains_arabic_or_hebrew(&text) {
-                rtl_detected = true;
-            }
-            cells.push(text);
-        }
-        rows.push(cells);
-    }
-
+    let mut workbook = open_workbook(format, path)?;
+    let sheet_name = sheet_or_first(&workbook, sheet_name)?;
+    let (cells, _) = read_sheet(&mut workbook, &sheet_name)?;
+    let end = start_row.saturating_add(limit).min(cells.height);
     Ok(SheetWindow {
-        sheet_name: sheet_name.to_owned(),
-        total_rows,
-        total_cols,
+        sheet_name,
+        total_rows: cells.height,
+        total_cols: cells.width,
         start_row,
-        rows,
+        rows: cells.rows(start_row.min(end)..end, &mut { MAX_WINDOW_BYTES })?,
         formatted: Vec::new(),
-        is_rtl_hint: rtl_detected,
+        is_rtl_hint: cells.is_rtl,
     })
 }
 
@@ -779,11 +706,13 @@ pub fn rows_to_markdown(rows: &[Vec<String>]) -> String {
         return String::new();
     };
     let col_count = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    // Markdown allows short rows under the header, and a huge mostly empty sheet needs them.
+    let padded = rows.len().saturating_mul(col_count) <= MAX_PADDED_CELLS;
     let mut out = String::new();
 
-    let push_row = |buf: &mut String, cols: &[String]| {
+    let push_row = |buf: &mut String, cols: &[String], width: usize| {
         buf.push('|');
-        for idx in 0..col_count {
+        for idx in 0..width {
             let val = cols.get(idx).map_or("", String::as_str);
             let val = val.replace('|', "\\|").replace("\r\n", "<br>").replace('\n', "<br>");
             buf.push(' ');
@@ -793,14 +722,14 @@ pub fn rows_to_markdown(rows: &[Vec<String>]) -> String {
         buf.push('\n');
     };
 
-    push_row(&mut out, header);
+    push_row(&mut out, header, col_count);
     out.push('|');
     for _ in 0..col_count {
         out.push_str(" --- |");
     }
     out.push('\n');
     for row in rows.iter().skip(1) {
-        push_row(&mut out, row);
+        push_row(&mut out, row, if padded { col_count } else { row.len().max(1) });
     }
     out
 }
@@ -904,6 +833,32 @@ mod tests {
     }
 
     #[test]
+    fn cells_far_apart_open_without_filling_the_space_between()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!("pinpane_far_{}.xlsx", std::process::id()));
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.sheet_mut(0)?;
+        for cell in ["A1", "C2", "CV60000"] {
+            sheet.cell_mut(cell).set_value_string(format!("in {cell}"));
+        }
+        umya_spreadsheet::writer::xlsx::write(&book, &path)?;
+
+        let window = read_sheet_window(&path, None, 0, 2)?;
+        assert_eq!((window.total_rows, window.total_cols), (60_000, 100));
+        assert_eq!(window.rows[0].len(), 100);
+        assert_eq!(window.rows[1][..4], ["", "", "in C2", ""]);
+
+        // All rows at once: the empty cells after the last used one are left out.
+        let sheets = read_all_sheets(&path, |_, _| Ok(()))?;
+        fs::remove_file(&path)?;
+        let rows = &sheets[0].1;
+        assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 1 + 3 + 100);
+        assert_eq!(rows[59_999][99], "in CV60000");
+        assert_eq!(rows_to_markdown(rows).lines().nth(3), Some("|  |"));
+        Ok(())
+    }
+
+    #[test]
     fn xlsx_export_keeps_codes_as_text_and_numbers_as_numbers()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("pinpane_toxlsx_{}", std::process::id()));
@@ -914,7 +869,7 @@ mod tests {
             .to_vec();
         fs::write(&path, sheets_to_xlsx(&[("Sheet1".to_owned(), vec![row.clone()])])?)?;
 
-        let mut book = open_workbook_auto(&path)?;
+        let mut book = open_workbook(DocumentFormat::Xlsx, &path)?;
         let range = book.worksheet_range("Sheet1")?;
         let cells: Vec<Data> = range.rows().next().map(<[Data]>::to_vec).unwrap_or_default();
         assert_eq!(cells[3], Data::Float(42.0));
@@ -933,7 +888,7 @@ mod tests {
         let sheet = |name: &str| (name.to_owned(), vec![vec![name.to_owned()]]);
         let names = ["a/b", "A?B", "", long.as_str(), long.as_str()].map(sheet);
         fs::write(&path, sheets_to_xlsx(&names)?)?;
-        let got = open_workbook_auto(&path)?.sheet_names();
+        let got = open_workbook(DocumentFormat::Xlsx, &path)?.sheet_names();
         fs::remove_file(&path)?;
         assert_eq!(got[..3], ["a_b", "A_B (2)", "Sheet"]);
         assert_eq!((got.len(), got[3].chars().count(), got[4].chars().count()), (5, 31, 31));
@@ -1089,7 +1044,7 @@ mod tests {
 
         write_ods(&path, 0, Some("../outside"))?;
         let cache = SheetReadCache::new();
-        assert!(inspect_spreadsheet("doc-o", &path).is_err());
+        assert!(read_all_sheets(&path, |_, _| Ok(())).is_err());
         assert!(inspect_spreadsheet_cached(&cache, "doc-o", &path).is_err());
         assert!(read_sheet_window(&path, Some("One"), 0, 10).is_err());
         assert!(read_sheet_window_cached(&cache, "doc-o", &path, Some("One"), 0, 10).is_err());

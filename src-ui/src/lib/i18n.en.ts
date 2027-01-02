@@ -91,6 +91,7 @@ export const strings: UiStrings = {
   copiedCell: 'Copied',
   copiedSelection: 'Range copied',
   loadingSheet: 'Loading spreadsheet...',
+  sheetTooLarge: 'This sheet needs more memory than is safe to use, so it was not opened.',
   emptySelection: 'Click or drag cells to inspect · Ctrl+C to copy',
   rangeStats: (count, sum, avg) => `Count ${count} · Sum ${sum} · Avg ${avg}`,
 
