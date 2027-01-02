@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "convert"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "doc-core",
  "engine-pdf",
@@ -1418,7 +1418,7 @@ checksum = "780955b8b195a21ab8e4ac6b60dd1dbdcec1dc6c51c0617964b08c81785e12c9"
 
 [[package]]
 name = "doc-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "blake3",
  "bytes",
@@ -1554,7 +1554,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine-office"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "doc-core",
  "office2pdf",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "engine-pdf"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "bytes",
  "doc-core",
@@ -1581,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "engine-sheet"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "calamine",
  "csv",
@@ -4430,7 +4430,7 @@ dependencies = [
 
 [[package]]
 name = "overlay-os"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "pack-sdk"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "blake3",
  "serde",
@@ -4802,7 +4802,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinpane"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.23.1",
  "blake3",
