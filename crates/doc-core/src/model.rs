@@ -97,6 +97,8 @@ pub struct SheetWindow {
     pub total_cols: usize,
     pub start_row: usize,
     pub rows: Vec<Vec<String>>,
+    /// `(row in this window, column, text)` for cells that Excel shows differently from `rows`.
+    pub formatted: Vec<(usize, usize, String)>,
     pub is_rtl_hint: bool,
 }
 

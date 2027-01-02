@@ -149,6 +149,8 @@ export interface SheetWindow {
   totalCols: number;
   startRow: number;
   rows: string[][];
+  /** [row in this window, column, text] for cells that Excel shows differently from `rows`. */
+  formatted: [number, number, string][];
   isRtlHint: boolean;
 }
 

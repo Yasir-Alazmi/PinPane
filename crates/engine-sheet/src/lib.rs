@@ -1,10 +1,15 @@
+mod cell_format;
+
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Cursor;
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use calamine::{Data, ExcelDateTime, Reader, open_workbook_auto};
+use calamine::{
+    Data, DataRef, ExcelDateTime, Range, Reader, ReaderRef, Sheets, open_workbook_auto,
+};
+use cell_format::CellFormat;
 use doc_core::{
     ArchivePolicy, DocError, DocResult, DocumentFormat, DocumentMeta, FileFingerprint,
     SafeArchiveGuard, SheetWindow,
@@ -26,6 +31,8 @@ const ODS_POLICY: ArchivePolicy = ArchivePolicy {
     ratio_check_min_uncompressed_bytes: 1024 * 1024,
 };
 
+type Workbook = Sheets<BufReader<fs::File>>;
+
 fn check_archive(format: DocumentFormat, path: &Path) -> DocResult<()> {
     let guard = match format {
         DocumentFormat::Ods => SafeArchiveGuard::new(ODS_POLICY),
@@ -33,6 +40,25 @@ fn check_archive(format: DocumentFormat, path: &Path) -> DocResult<()> {
         _ => return Ok(()),
     };
     guard.validate_path(path).map(|_| ())
+}
+
+/// A number or date whose format code changes how it looks.
+#[derive(Debug, Clone, Copy)]
+struct FormattedCell {
+    /// Counted from the first used cell, like the rows that are kept.
+    row: u32,
+    col: u16,
+    format: u16,
+    value: f64,
+}
+
+/// What is needed to show cells as their format codes ask. Only XLSX files give the codes.
+#[derive(Debug, Default)]
+struct SheetFormats {
+    formats: Vec<CellFormat>,
+    /// In the order of the rows. One flat list, because a big sheet can have a million of them.
+    cells: Vec<FormattedCell>,
+    is_1904: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +70,7 @@ struct ParsedSheetEntry {
     sheet_names: Vec<String>,
     total_cols: usize,
     rows: Arc<Vec<Vec<String>>>,
+    formats: Arc<SheetFormats>,
     is_rtl_hint: bool,
     estimated_bytes: usize,
 }
@@ -224,12 +251,26 @@ fn slice_entry_window(entry: &ParsedSheetEntry, start_row: usize, limit: usize) 
     let total_rows = entry.rows.len();
     let clamped_start = start_row.min(total_rows);
     let end = clamped_start.saturating_add(limit).min(total_rows);
+    let rows = entry.rows[clamped_start..end].to_vec();
+    let mut formatted = Vec::new();
+    let cells = &entry.formats.cells;
+    let first = cells.partition_point(|cell| (cell.row as usize) < clamped_start);
+    for cell in cells.iter().skip(first).take_while(|cell| (cell.row as usize) < end) {
+        let (offset, col) = (cell.row as usize - clamped_start, usize::from(cell.col));
+        if let Some(format) = entry.formats.formats.get(usize::from(cell.format))
+            && let Some(text) = format.show(cell.value, entry.formats.is_1904)
+            && rows.get(offset).and_then(|row| row.get(col)).is_some_and(|plain| *plain != text)
+        {
+            formatted.push((offset, col, text));
+        }
+    }
     SheetWindow {
         sheet_name: entry.sheet_name.clone(),
         total_rows,
         total_cols: entry.total_cols,
         start_row: clamped_start,
-        rows: entry.rows[clamped_start..end].to_vec(),
+        rows,
+        formatted,
         is_rtl_hint: entry.is_rtl_hint,
     }
 }
@@ -290,6 +331,7 @@ fn load_csv_cached(
         sheet_names: vec!["CSV".to_owned()],
         total_cols,
         rows: Arc::new(rows),
+        formats: Arc::default(),
         is_rtl_hint: rtl_detected,
         estimated_bytes: est_bytes,
     };
@@ -311,11 +353,16 @@ fn load_workbook_sheet_cached(
     let mut workbook = open_workbook_auto(path).map_err(|err| DocError::CorruptedDocument {
         detail: format!("failed opening workbook: {err}"),
     })?;
-    let range = workbook
-        .worksheet_range(sheet_name)
-        .map_err(|err| DocError::EngineFailure {
-            detail: format!("failed reading sheet '{sheet_name}': {err}"),
-        })?;
+    let (range, formats) = match read_formatted_sheet(&mut workbook, sheet_name) {
+        Some(read) => read,
+        None => {
+            let range = workbook.worksheet_range_ref(sheet_name);
+            let range = range.map_err(|err| DocError::EngineFailure {
+                detail: format!("failed reading sheet '{sheet_name}': {err}"),
+            })?;
+            (range, SheetFormats::default())
+        }
+    };
 
     let total_cols = range.width();
     let mut rows = Vec::with_capacity(range.height());
@@ -325,7 +372,10 @@ fn load_workbook_sheet_cached(
     for row in range.rows() {
         let mut cells = Vec::with_capacity(row.len());
         for cell in row {
-            let text = format_calamine_cell(cell);
+            let text = match cell {
+                DataRef::SharedString(text) => (*text).to_owned(),
+                other => format_calamine_cell(&other.clone().into()),
+            };
             if !rtl_detected && contains_arabic_or_hebrew(&text) {
                 rtl_detected = true;
             }
@@ -343,11 +393,68 @@ fn load_workbook_sheet_cached(
         sheet_names: sheet_names.to_vec(),
         total_cols,
         rows: Arc::new(rows),
+        formats: Arc::new(formats),
         is_rtl_hint: rtl_detected,
         estimated_bytes: est_bytes,
     };
     cache.insert(entry.clone());
     Ok(entry)
+}
+
+/// Values and format codes in one pass over the sheet. `None` when the file is not XLSX or the
+/// sheet cannot be read this way; the plain reader then decides what to report.
+fn read_formatted_sheet<'a>(
+    workbook: &'a mut Workbook,
+    sheet_name: &str,
+) -> Option<(Range<DataRef<'a>>, SheetFormats)> {
+    let Sheets::Xlsx(xlsx) = workbook else {
+        return None;
+    };
+    let is_1904 = xlsx.has_1904_epoch();
+    let mut reader = xlsx.worksheet_cells_reader(sheet_name).ok()?;
+
+    let mut formats = Vec::new();
+    let format_of_style: Vec<Option<u16>> = reader
+        .styles()
+        .iter()
+        .map(|style| {
+            let format = CellFormat::parse(&style.number_format.as_ref()?.format_code)?;
+            let index = u16::try_from(formats.len()).ok()?;
+            formats.push(format);
+            Some(index)
+        })
+        .collect();
+
+    let mut cells = Vec::new();
+    let mut formatted = Vec::new();
+    while let Some((cell, style)) = reader.next_cell_with_style_id().ok()? {
+        let value = match cell.get_value() {
+            DataRef::Empty => continue,
+            DataRef::Int(n) => Some(*n as f64),
+            DataRef::Float(n) => Some(*n),
+            DataRef::DateTime(date) => Some(date.as_f64()),
+            _ => None,
+        };
+        if let Some(value) = value
+            && let Some(&Some(format)) = format_of_style.get(style)
+        {
+            let (row, col) = cell.get_position();
+            formatted.push(FormattedCell { row, col: u16::try_from(col).ok()?, format, value });
+        }
+        cells.push(cell);
+    }
+
+    // The sheet starts at its first used cell, so positions are counted from there.
+    let range = Range::from_sparse(cells).ok()?;
+    let (first_row, first_col) = range.start().unwrap_or_default();
+    let first_col = u16::try_from(first_col).ok()?;
+    for cell in &mut formatted {
+        cell.row -= first_row;
+        cell.col -= first_col;
+    }
+    formatted.sort_by_key(|cell| cell.row);
+    formatted.shrink_to_fit();
+    Some((range, SheetFormats { formats, cells: formatted, is_1904 }))
 }
 
 /// Inspect workbook/CSV metadata after validating OOXML archives with `SafeArchiveGuard`.
@@ -485,6 +592,7 @@ fn read_workbook_window(
         total_cols,
         start_row,
         rows,
+        formatted: Vec::new(),
         is_rtl_hint: rtl_detected,
     })
 }
@@ -539,6 +647,7 @@ fn read_csv_window(path: &Path, start_row: usize, limit: usize) -> DocResult<She
         total_cols,
         start_row,
         rows,
+        formatted: Vec::new(),
         is_rtl_hint: rtl_detected,
     })
 }
@@ -752,6 +861,45 @@ mod tests {
         assert_eq!(cell(45_000.5, ExcelDateTimeType::DateTime), "2023-03-15 12:00:00");
         assert_eq!(cell(0.25, ExcelDateTimeType::DateTime), "06:00:00");
         assert_eq!(cell(1.5, ExcelDateTimeType::TimeDelta), "36:00:00");
+    }
+
+    #[test]
+    fn a_window_carries_the_text_excel_would_show() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("pinpane_formats_{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("book.xlsx");
+        let mut book = umya_spreadsheet::new_file();
+        let sheet = book.sheet_mut(0)?;
+        // A styled empty cell before the data must not shift anything.
+        sheet.style_mut("A1").numbering_format_mut().set_format_code("0.00%");
+        for (cell, value, code) in [
+            ("C5", 0.123_45, "0%"),
+            ("D5", 46_358.0, "dd/mm/yyyy"),
+            ("E6", 1_234.5, "#,##0.00"),
+            ("D7", 7.0, "0"),
+        ] {
+            sheet.cell_mut(cell).set_value_number(value);
+            sheet.style_mut(cell).numbering_format_mut().set_format_code(code);
+        }
+        sheet.cell_mut("C6").set_value_string("00123");
+        sheet.style_mut("C6").numbering_format_mut().set_format_code("0.00");
+        umya_spreadsheet::writer::xlsx::write(&book, &path)?;
+
+        let cache = SheetReadCache::new();
+        let window = read_sheet_window_cached(&cache, "doc-f", &path, Some("Sheet1"), 0, 10)?;
+        assert_eq!(window.rows[0], ["0.12345", "2026-12-02", ""]);
+        assert_eq!(window.rows[1], ["00123", "", "1234.5"]);
+        let shown = |row, col, text: &str| (row, col, text.to_owned());
+        assert_eq!(
+            window.formatted,
+            [shown(0, 0, "12%"), shown(0, 1, "02/12/2026"), shown(1, 2, "1,234.50")]
+        );
+        // Rows are counted from the start of the window, also when it comes from the cache.
+        let window = read_sheet_window_cached(&cache, "doc-f", &path, Some("Sheet1"), 1, 10)?;
+        assert_eq!(window.formatted, [shown(0, 2, "1,234.50")]);
+
+        fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]

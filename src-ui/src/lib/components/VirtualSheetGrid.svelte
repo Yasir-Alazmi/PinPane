@@ -64,6 +64,9 @@
   let scrollTop = $state(0);
   let windowData = $state<SheetWindow | null>(null);
   let frozenRow1 = $state<string[] | null>(null);
+  // What the cells look like; `rows` and `frozenRow1` stay plain for sums, copying and the inspector.
+  let frozenShown1 = $state<string[]>([]);
+  let shownRows = $derived(windowData ? shownCells(windowData) : []);
 
   let selectionAnchor = $state<CellCoord | null>(null);
   let selectionFocus = $state<CellCoord | null>(null);
@@ -145,6 +148,7 @@
         windowData = res;
         if (res.startRow === 0 && res.rows.length > 0) {
           frozenRow1 = res.rows[0];
+          frozenShown1 = shownCells(res)[0];
         }
         if (pendingRestoreScroll !== null) {
           const restoreTo = pendingRestoreScroll;
@@ -175,12 +179,26 @@
       if (cancelled) return;
       if (res.rows.length > 0) {
         frozenRow1 = res.rows[0];
+        frozenShown1 = shownCells(res)[0];
       }
     });
     return () => {
       cancelled = true;
     };
   });
+
+  function shownCells(res: SheetWindow): string[][] {
+    const rows = res.rows.slice();
+    for (const [row, col, text] of res.formatted) {
+      if (rows[row] === res.rows[row]) rows[row] = rows[row].slice();
+      rows[row][col] = text;
+    }
+    return rows;
+  }
+
+  function isSearchMatch(q: string, plain: string, shown: string): boolean {
+    return q.length > 0 && (plain.toLowerCase().includes(q) || shown.toLowerCase().includes(q));
+  }
 
   function colIndexToLetters(index: number): string {
     let n = index;
@@ -274,7 +292,7 @@
     const list: CellCoord[] = [];
     if (freezeTopRow && frozenRow1 && windowData.startRow > 0) {
       for (let c = 0; c < frozenRow1.length; c++) {
-        if ((frozenRow1[c] ?? '').toLowerCase().includes(q)) {
+        if (isSearchMatch(q, frozenRow1[c] ?? '', frozenShown1[c] ?? '')) {
           list.push({ row: 0, col: c });
         }
       }
@@ -284,7 +302,7 @@
       if (freezeTopRow && absR === 0 && windowData.startRow > 0) continue;
       const row = windowData.rows[rOff] ?? [];
       for (let c = 0; c < row.length; c++) {
-        if ((row[c] ?? '').toLowerCase().includes(q)) {
+        if (isSearchMatch(q, row[c] ?? '', shownRows[rOff]?.[c] ?? '')) {
           list.push({ row: absR, col: c });
         }
       }
@@ -437,12 +455,12 @@
   }
 
   let effectiveRowsToRender = $derived.by(() => {
-    if (!windowData) return [] as Array<{ absRowIdx: number; cells: string[] }>;
-    const list: Array<{ absRowIdx: number; cells: string[] }> = [];
+    if (!windowData) return [] as Array<{ absRowIdx: number; cells: string[]; shown: string[] }>;
+    const list: Array<{ absRowIdx: number; cells: string[]; shown: string[] }> = [];
     for (let offset = 0; offset < windowData.rows.length; offset++) {
       const absRowIdx = windowData.startRow + offset;
       if (freezeTopRow && absRowIdx === 0) continue;
-      list.push({ absRowIdx, cells: windowData.rows[offset] ?? [] });
+      list.push({ absRowIdx, cells: windowData.rows[offset] ?? [], shown: shownRows[offset] ?? [] });
     }
     return list;
   });
@@ -710,10 +728,8 @@
                   1
                 </th>
                 {#each colIndices as c}
-                  {@const cell = frozenRow1[c] ?? ''}
-                  {@const isMatch =
-                    searchQuery.trim().length > 0 &&
-                    cell.toLowerCase().includes(searchQuery.trim().toLowerCase())}
+                  {@const cell = frozenShown1[c] ?? ''}
+                  {@const isMatch = isSearchMatch(searchQuery.trim().toLowerCase(), frozenRow1[c] ?? '', cell)}
                   {@const selected = isCellSelected(0, c)}
                   {@const focused = isCellFocused(0, c)}
                   <td
@@ -757,10 +773,8 @@
                   {rowObj.absRowIdx + 1}
                 </th>
                 {#each colIndices as c}
-                  {@const cell = rowObj.cells[c] ?? ''}
-                  {@const isMatch =
-                    searchQuery.trim().length > 0 &&
-                    cell.toLowerCase().includes(searchQuery.trim().toLowerCase())}
+                  {@const cell = rowObj.shown[c] ?? ''}
+                  {@const isMatch = isSearchMatch(searchQuery.trim().toLowerCase(), rowObj.cells[c] ?? '', cell)}
                   {@const selected = isCellSelected(rowObj.absRowIdx, c)}
                   {@const focused = isCellFocused(rowObj.absRowIdx, c)}
                   <td
