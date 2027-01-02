@@ -1,6 +1,7 @@
 //! Changes to a PDF that were not saved when PinPane stopped. Each edited PDF has its own folder
 //! under `pdf-edit`; a file named after the document in it makes that folder a draft, together with
-//! the copy the changes start from. A folder without one is rubbish.
+//! the copy the changes start from. A folder without one, or where something was redacted, is
+//! rubbish.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,16 +36,21 @@ fn folders(root: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path())
 }
 
+/// The drafts in one document's folder; none once something was redacted there, even if a crash came
+/// before they were deleted.
+fn draft_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let never = dir.join(NEVER).exists();
+    folders(dir).filter(move |file| !never && file.extension().is_some_and(|e| e == EXTENSION))
+}
+
 /// Delete what a crash left behind, except drafts of the last days. Does not read them.
 pub fn clean(root: &Path, now: SystemTime) {
     for folder in folders(root) {
-        let keep = folders(&folder).any(|file| {
-            file.extension().is_some_and(|e| e == EXTENSION)
-                && file
-                    .metadata()
-                    .and_then(|meta| meta.modified())
-                    // A date in the future is not an old one.
-                    .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < KEPT_FOR) || at > now)
+        let keep = draft_files(&folder).any(|file| {
+            file.metadata()
+                .and_then(|meta| meta.modified())
+                // A date in the future is not an old one.
+                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age < KEPT_FOR) || at > now)
         });
         if !keep {
             let _ = fs::remove_dir_all(&folder).or_else(|_| fs::remove_file(&folder));
@@ -55,21 +61,19 @@ pub fn clean(root: &Path, now: SystemTime) {
 /// Whether the folder of a document that is being closed stays. `unanswered`: it has changes the
 /// user neither saved nor gave up.
 pub fn outlives_close(dir: &Path, unanswered: bool) -> bool {
-    unanswered && is_draft(dir)
-}
-
-fn is_draft(dir: &Path) -> bool {
-    folders(dir).any(|file| file.extension().is_some_and(|e| e == EXTENSION))
+    unanswered && draft_files(dir).next().is_some()
 }
 
 pub fn redacts(ops: &[PdfEditOp]) -> bool {
     ops.iter().any(|op| matches!(op, PdfEditOp::Redact { .. }))
 }
 
-/// Before anything is redacted: nothing that still has the text may come back later.
-pub fn forbid(dir: &Path, document: &Path) -> std::io::Result<()> {
-    fs::write(dir.join(NEVER), "")?;
-    drop_draft(dir, document)
+/// Before anything is redacted: nothing that still has the text may come back later, also not from
+/// an older draft that could not be deleted when it was restored.
+pub fn forbid(root: &Path, live: &Path, document: &Path) -> Result<(), String> {
+    fs::write(live.join(NEVER), "").map_err(|e| e.to_string())?;
+    drop_draft(live, document).map_err(|e| e.to_string())?;
+    discard(root, live, document)
 }
 
 pub fn drop_draft(dir: &Path, document: &Path) -> std::io::Result<()> {
@@ -108,6 +112,7 @@ fn drafts_of(root: &Path, live: &Path, document: &Path) -> Vec<PathBuf> {
 /// The newest draft that is whole. A damaged one counts as none.
 fn read(root: &Path, live: &Path, document: &Path) -> Option<(PathBuf, Draft)> {
     drafts_of(root, live, document).into_iter().find_map(|dir| {
+        draft_files(&dir).next()?;
         let draft: Draft =
             serde_json::from_slice(&fs::read(dir.join(draft_name(document))).ok()?).ok()?;
         let whole = dir.join(BASE_NAME).is_file()
@@ -277,14 +282,39 @@ mod tests {
     fn nothing_comes_back_once_something_was_redacted() -> TestResult {
         let place = Place::new("redact")?;
         place.write(vec![turn(0)])?;
-        forbid(&place.live, &place.file)?;
-        assert!(!is_draft(&place.live));
+        forbid(&place.root, &place.live, &place.file)?;
+        assert!(draft_files(&place.live).next().is_none());
         place.write(vec![turn(0), redact()])?;
         // Also after the redaction was undone.
         place.write(vec![turn(0)])?;
-        assert!(!is_draft(&place.live));
+        assert!(!place.live.join(draft_name(&place.file)).exists());
         assert_eq!(place.found(), None);
         assert!(!place.live.exists(), "the copy with the text goes at the next start");
+        Ok(())
+    }
+
+    #[test]
+    fn a_redaction_also_ends_an_older_draft_of_the_file() -> TestResult {
+        let place = Place::new("older")?;
+        place.write(vec![turn(0)])?;
+        // Restored into `next`, but the old draft could not be deleted then.
+        restore(&place.root, &place.next, &place.file)?;
+        forbid(&place.root, &place.next, &place.file)?;
+        assert_eq!(find(&place.root, &place.root.join("3-doc-1"), &place.file), None);
+        clean(&place.root, SystemTime::now());
+        assert!(!place.live.exists() && !place.next.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_between_the_mark_and_the_deletion_brings_nothing_back() -> TestResult {
+        let place = Place::new("between")?;
+        place.write(vec![turn(0)])?;
+        fs::write(place.live.join(NEVER), "")?;
+        assert_eq!(find(&place.root, &place.next, &place.file), None);
+        assert!(!outlives_close(&place.live, true));
+        clean(&place.root, SystemTime::now());
+        assert!(!place.live.exists());
         Ok(())
     }
 
@@ -297,7 +327,7 @@ mod tests {
         drop_draft(&place.live, &place.file)?;
         assert!(!outlives_close(&place.live, true), "saved");
         place.write(vec![turn(0)])?;
-        forbid(&place.live, &place.file)?;
+        forbid(&place.root, &place.live, &place.file)?;
         assert!(!outlives_close(&place.live, true), "redacted");
         Ok(())
     }

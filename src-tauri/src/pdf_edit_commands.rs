@@ -151,11 +151,12 @@ pub async fn apply_pdf_edits(
     let id = doc_id.clone();
     let original = entry.original_path.clone();
     let document = entry.canonical_path.clone();
+    let root = state.pdf_edit_root();
     let baseline = baseline_of(&state, &doc_id);
     let (opened, shown, edited, draft_failed) = tauri::async_runtime::spawn_blocking(move || {
         let base = base_copy(&dir, &original)?;
         if pdf_drafts::redacts(&ops) {
-            pdf_drafts::forbid(&dir, &document).map_err(|e| e.to_string())?;
+            pdf_drafts::forbid(&root, &dir, &document)?;
         }
         // A new name each time: a large file stays open in the viewer until the next one is.
         let seq = RESULT_SEQ.fetch_add(1, Ordering::Relaxed);
