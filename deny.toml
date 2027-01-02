@@ -18,7 +18,7 @@ allow = [
   "Zlib",
 ]
 
-# Our own crates.
+# Our own crates. pack-sdk is missing on purpose: it is MIT OR Apache-2.0.
 exceptions = [
   { crate = "convert", allow = ["AGPL-3.0-only"] },
   { crate = "doc-core", allow = ["AGPL-3.0-only"] },
@@ -27,6 +27,5 @@ exceptions = [
   { crate = "engine-sheet", allow = ["AGPL-3.0-only"] },
   { crate = "overlay-os", allow = ["AGPL-3.0-only"] },
   { crate = "pack-office", allow = ["AGPL-3.0-only"] },
-  { crate = "pack-sdk", allow = ["AGPL-3.0-only"] },
   { crate = "pinpane", allow = ["AGPL-3.0-only"] },
 ]

@@ -6,6 +6,9 @@ the terms of the GNU Affero General Public License, version 3 only
 (`AGPL-3.0-only`), as published by the Free Software Foundation. See the root
 `LICENSE` file for the full verbatim license text.
 
+Exception: `crates/pack-sdk`, the interface between PinPane and its add-ons, is
+licensed under MIT OR Apache-2.0. See the license files in that folder.
+
 Trademark Notice:
 The "PinPane" name, logo, application icons (`src-tauri/icons/`), and
 "Official PinPane Build" designation are NOT granted under the AGPL-3.0

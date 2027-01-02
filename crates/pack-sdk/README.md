@@ -1,9 +1,12 @@
 # pack-sdk
 
 ## Overview
-Shared contract between the PinPane core and its external pack programs. It defines pack ids, the protocol version, JSON request/response types, and pack status and manifest types. It also has helpers for Office cache keys, SHA-256 checks, platform keys and binary names. It does not start processes, download packs or transport messages. Unsafe code is forbidden. It depends on doc-core, blake3, serde, serde_json, sha2 and thiserror. [src/lib.rs:pack_sdk] [Cargo.toml:dependencies]
+Shared contract between the PinPane core and its external pack programs. It defines pack ids, the protocol version, JSON request/response types, and pack status and manifest types. It also has helpers for Office cache keys, SHA-256 checks, platform keys and binary names. It does not start processes, download packs or transport messages. Unsafe code is forbidden. It depends on blake3, serde, serde_json, sha2 and thiserror. [src/lib.rs:pack_sdk] [Cargo.toml:dependencies]
 
 Citations are `[file:symbol]`, relative to this folder.
+
+## License
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option, so anyone can build an add-on, open or closed. PinPane itself installs only add-ons from the catalog the project signs. The rest of PinPane stays AGPL-3.0-only, so this crate must not depend on another PinPane crate. [Cargo.toml:license]
 
 ## Interface
 - PROTOCOL_VERSION (currently 1) and three pack id constants: text-editor, office-engine and pdf-editor. [src/lib.rs:PROTOCOL_VERSION] [src/lib.rs:TEXT_EDITOR_PACK_ID] [src/lib.rs:OFFICE_PACK_ID] [src/lib.rs:PDF_EDITOR_PACK_ID]

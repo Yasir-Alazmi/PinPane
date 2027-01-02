@@ -96,4 +96,4 @@ Found a security problem? Please report it privately, as described in [SECURITY.
 
 ## License
 
-PinPane is open source under [AGPL-3.0-only](LICENSE). The PDF editor add-on is not part of this license. The name and logo have [their own rules](TRADEMARK.md), and the libraries it uses are listed in [NOTICE](NOTICE).
+PinPane is open source under [AGPL-3.0-only](LICENSE). The [add-on SDK](crates/pack-sdk) is MIT or Apache-2.0, so anyone can build an add-on with it. The PDF editor add-on is not part of this license. The name and logo have [their own rules](TRADEMARK.md), and the libraries it uses are listed in [NOTICE](NOTICE).

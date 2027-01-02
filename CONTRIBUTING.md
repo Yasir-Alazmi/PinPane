@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **PinPane**! Bug reports, documen
 
 ## License, CLA & Sign-off
 
-- **License:** PinPane is licensed under the **GNU Affero General Public License, version 3 only (`AGPL-3.0-only`)** (see [`LICENSE`](./LICENSE)). The project owner may also offer PinPane under other licenses, including commercial ones.
+- **License:** PinPane is licensed under the **GNU Affero General Public License, version 3 only (`AGPL-3.0-only`)** (see [`LICENSE`](./LICENSE)). The project owner may also offer PinPane under other licenses, including commercial ones. One part differs: [`crates/pack-sdk`](./crates/pack-sdk), used to build add-ons, is **`MIT OR Apache-2.0`**, and so is every contribution to it.
 - **CLA Required:** Every contributor signs the [Contributor License Agreement](./CLA.md) once, before the first pull request is merged. You keep your copyright. You allow the owner to license and sell PinPane with your contribution in it, without payment to you.
 - **Sign-off:** Commits also carry a **Developer Certificate of Origin (DCO 1.1)** line, which states where the work comes from.
 - **How to Sign Off Commits:** Add a `Signed-off-by:` line to your commit messages using `git commit -s`:

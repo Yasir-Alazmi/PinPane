@@ -4454,7 +4454,6 @@ name = "pack-sdk"
 version = "0.8.1"
 dependencies = [
  "blake3",
- "doc-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",

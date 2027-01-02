@@ -6,7 +6,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use doc_core::DocResult;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -47,7 +46,10 @@ impl Default for OfficeConvertConfig {
 }
 
 /// Compute the deterministic cache key `(BLAKE3(content) + size + mtime + options)` for an Office file.
-pub fn office_cache_key_for_path(path: &Path, cfg: &OfficeConvertConfig) -> DocResult<String> {
+pub fn office_cache_key_for_path(
+    path: &Path,
+    cfg: &OfficeConvertConfig,
+) -> std::io::Result<String> {
     let meta = fs::metadata(path)?;
     let size = meta.len();
     let mtime = meta
@@ -621,7 +623,10 @@ mod tests {
         fs::write(&f, b"pinpane-pack-test")?;
 
         let expected = compute_sha256_hex(&f)?;
-        assert_eq!(verify_sha256_hex(&f, &expected.to_ascii_uppercase())?, expected);
+        assert_eq!(
+            verify_sha256_hex(&f, &expected.to_ascii_uppercase())?,
+            expected
+        );
 
         let bad = "0".repeat(64);
         assert!(matches!(
@@ -702,7 +707,10 @@ mod tests {
         assert_eq!(entry.protocol_version, PROTOCOL_VERSION);
         assert_eq!(entry.guide.images["ar"].len(), 1);
         let samples = &entry.guide.samples;
-        assert_eq!(for_locale(samples, "en").map(|f| f.sha256.as_str()), Some("cc"));
+        assert_eq!(
+            for_locale(samples, "en").map(|f| f.sha256.as_str()),
+            Some("cc")
+        );
         assert_eq!(for_locale(samples, "fr"), for_locale(samples, "en"));
         assert_eq!(for_locale(&entry.guide.images, "ar").map(Vec::len), Some(1));
         assert_eq!(for_locale(&entry.guide.images, "en"), None);
@@ -715,5 +723,4 @@ mod tests {
         assert_eq!(artifact.binary_name, "pinpane-pack-office.exe");
         Ok(())
     }
-
 }
